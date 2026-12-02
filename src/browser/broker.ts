@@ -110,6 +110,42 @@ export async function probeCdpEndpoint(cdpUrl: string, timeoutMs = 1500): Promis
   }
 }
 
+export async function ensureCdpPageTarget(
+  cdpUrl: string,
+  targetUrl = `${DEFAULT_QWEN_ORIGIN}/`,
+): Promise<void> {
+  const base = cdpUrl.replace(/\/+$/, "");
+  try {
+    const listRes = await fetch(`${base}/json/list`, {
+      signal: AbortSignal.timeout(2000),
+    });
+    if (listRes.ok) {
+      const targets = (await listRes.json()) as Array<{ type?: string }>;
+      if (Array.isArray(targets) && targets.some((t) => t?.type === "page")) {
+        return;
+      }
+    }
+  } catch {
+    // Fall through and try creating a target anyway
+  }
+
+  const newTargetUrl = `${base}/json/new?${encodeURIComponent(targetUrl)}`;
+  try {
+    const putRes = await fetch(newTargetUrl, {
+      method: "PUT",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (putRes.status === 405) {
+      await fetch(newTargetUrl, {
+        method: "GET",
+        signal: AbortSignal.timeout(3000),
+      });
+    }
+  } catch {
+    // Ignore: connectOverCDP will surface any actual connection failure
+  }
+}
+
 export function findFreeLoopbackPort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -241,6 +277,7 @@ export async function acquireBrowser(opts?: {
         `Cannot reach Chrome CDP endpoint at ${cdpOverride}. Make sure Chrome is running with --remote-debugging-port.`,
       );
     }
+    await ensureCdpPageTarget(cdpOverride, opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`);
     const browser = await chromium.connectOverCDP(cdpOverride);
     return {
       browser,
@@ -255,6 +292,7 @@ export async function acquireBrowser(opts?: {
   return withBrokerLock(async () => {
     const existing = readSavedBrowserState();
     if (existing && (await probeCdpEndpoint(existing.cdpUrl, 1500))) {
+      await ensureCdpPageTarget(existing.cdpUrl, opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`);
       const browser = await chromium.connectOverCDP(existing.cdpUrl);
       return {
         browser,
@@ -321,6 +359,7 @@ export async function acquireBrowser(opts?: {
       createdAt: new Date().toISOString(),
     });
 
+    await ensureCdpPageTarget(cdpUrl, opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`);
     const browser = await chromium.connectOverCDP(cdpUrl);
     return {
       browser,

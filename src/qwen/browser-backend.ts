@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import type { BrowserContext, Page } from "playwright-core";
 import { acquireBrowser, type AcquiredBrowser } from "../browser/broker.js";
@@ -106,7 +106,7 @@ function classifyHttpFailure(status: number, contentType: string, bodyText: stri
 
 export class BrowserQwenBackend implements QwenBackend {
   readonly kind = "browser" as const;
-  readonly bindingName = `__qwenHarnessEmit_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+  readonly bindingName = `__qwenHarnessEmit_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 
   private readonly cdpUrl?: string;
   private readonly headless?: boolean;
@@ -227,13 +227,14 @@ export class BrowserQwenBackend implements QwenBackend {
     json?: unknown;
     text: string;
   }> {
+    const requestId = randomUUID();
     return page.evaluate(
-      async ({ apiPath: targetPath, method, body }) => {
+      async ({ apiPath: targetPath, method, body, requestId: reqIdHeader }) => {
         const headers: Record<string, string> = {
           accept: "application/json, text/plain, */*",
           source: "web",
           timezone: new Date().toString(),
-          "x-request-id": crypto.randomUUID(),
+          "x-request-id": reqIdHeader,
         };
 
         try {
@@ -272,7 +273,7 @@ export class BrowserQwenBackend implements QwenBackend {
           text,
         };
       },
-      { apiPath, method: init?.method ?? "GET", body: init?.body },
+      { apiPath, method: init?.method ?? "GET", body: init?.body, requestId },
     );
   }
 
@@ -294,79 +295,110 @@ export class BrowserQwenBackend implements QwenBackend {
     return { cdpUrl: acquired.cdpUrl, url: page.url() };
   }
 
-  async checkAuthStatus(): Promise<QwenAuthStatus> {
-    const acquired = await this.ensureBrowser();
-    const context = acquired.browser.contexts()[0];
-    if (!context) {
-      return { authenticated: false, reason: "No browser context open." };
-    }
-    let page = context.pages().find((p) => !p.isClosed() && p.url().startsWith(DEFAULT_QWEN_ORIGIN));
-    if (!page) {
-      page = await context.newPage();
-      await page.goto(`${DEFAULT_QWEN_ORIGIN}/`, {
-        waitUntil: "domcontentloaded",
-        timeout: 30_000,
-      });
-    }
+  async checkAuthStatus(opts?: { createTabIfMissing?: boolean }): Promise<QwenAuthStatus> {
+    const createTabIfMissing = opts?.createTabIfMissing ?? true;
+    try {
+      const acquired = await this.ensureBrowser();
+      const context = acquired.browser.contexts()[0];
+      if (!context) {
+        return { authenticated: false, reason: "No browser context open." };
+      }
+      let page = context.pages().find((p) => !p.isClosed() && p.url().startsWith(DEFAULT_QWEN_ORIGIN));
+      if (!page) {
+        if (!createTabIfMissing) {
+          return {
+            authenticated: false,
+            reason: "Waiting for browser tab on chat.qwen.ai (OAuth/login in progress).",
+          };
+        }
+        page = await context.newPage();
+        await page.goto(`${DEFAULT_QWEN_ORIGIN}/`, {
+          waitUntil: "domcontentloaded",
+          timeout: 30_000,
+        });
+      }
 
-    const url = page.url();
-    if (/\/(login|auth|signin|register)/i.test(url)) {
-      return { authenticated: false, reason: `Tab is on login page (${url}).` };
-    }
+      const url = page.url();
+      if (/\/(login|auth|signin|register)/i.test(url)) {
+        return { authenticated: false, reason: `Tab is on login page (${url}).` };
+      }
 
-    const challenge = await page
-      .evaluate(() =>
-        Boolean(
-          document.querySelector(
-            '#nc_1_wrapper, .baxia-dialog, iframe[src*="captcha"], iframe[src*="baxia"], iframe[src*="punish"]',
+      const challenge = await page
+        .evaluate(() =>
+          Boolean(
+            document.querySelector(
+              '#nc_1_wrapper, .baxia-dialog, iframe[src*="captcha"], iframe[src*="baxia"], iframe[src*="punish"]',
+            ),
           ),
-        ),
-      )
-      .catch(() => false);
-    if (challenge) {
-      return {
-        authenticated: false,
-        reason: "Verification challenge visible in browser window.",
-      };
-    }
-
-    const chatsRes = await this.fetchJsonInPage(page, "/api/v2/chats/?page=1&exclude_project=true");
-    if (chatsRes.status === 200 && chatsRes.json && typeof chatsRes.json === "object") {
-      const data = chatsRes.json as Record<string, unknown>;
-      if (data.success === true) {
-        const list = Array.isArray(data.data) ? data.data : [];
+        )
+        .catch(() => false);
+      if (challenge) {
         return {
-          authenticated: true,
-          chatCount: list.length,
+          authenticated: false,
+          reason: "Verification challenge visible in browser window.",
         };
       }
-    }
 
-    if (chatsRes.status === 401 || chatsRes.status === 403 || chatsRes.status === 307) {
+      const chatsRes = await this.fetchJsonInPage(
+        page,
+        "/api/v2/chats/?page=1&exclude_project=true",
+      );
+      if (chatsRes.status === 200 && chatsRes.json && typeof chatsRes.json === "object") {
+        const data = chatsRes.json as Record<string, unknown>;
+        if (data.success === true) {
+          const list = Array.isArray(data.data) ? data.data : [];
+          return {
+            authenticated: true,
+            chatCount: list.length,
+          };
+        }
+        if (data.success === false) {
+          const errData =
+            data.data && typeof data.data === "object"
+              ? (data.data as Record<string, unknown>)
+              : undefined;
+          const detail =
+            (typeof errData?.details === "string" && errData.details) ||
+            (typeof errData?.code === "string" && errData.code) ||
+            "Unauthenticated";
+          return {
+            authenticated: false,
+            reason: detail,
+          };
+        }
+      }
+
+      if (chatsRes.status === 401 || chatsRes.status === 403 || chatsRes.status === 307) {
+        return {
+          authenticated: false,
+          reason: `HTTP ${chatsRes.status} from /api/v2/chats/`,
+        };
+      }
+
+      // Also try /api/v1/auths/ as secondary probe
+      const authRes = await this.fetchJsonInPage(page, "/api/v1/auths/");
+      if (authRes.status === 200 && authRes.json && typeof authRes.json === "object") {
+        const obj = authRes.json as Record<string, unknown>;
+        const userId =
+          (typeof obj.id === "string" && obj.id) ||
+          (obj.data && typeof (obj.data as Record<string, unknown>).id === "string"
+            ? ((obj.data as Record<string, unknown>).id as string)
+            : undefined);
+        if (userId) {
+          return { authenticated: true, userId };
+        }
+      }
+
       return {
         authenticated: false,
-        reason: `HTTP ${chatsRes.status} from /api/v2/chats/`,
+        reason: `Unexpected auth check response (${chatsRes.status} ${chatsRes.contentType}).`,
+      };
+    } catch (err) {
+      return {
+        authenticated: false,
+        reason: (err as Error).message,
       };
     }
-
-    // Also try /api/v1/auths/ as secondary probe
-    const authRes = await this.fetchJsonInPage(page, "/api/v1/auths/");
-    if (authRes.status === 200 && authRes.json && typeof authRes.json === "object") {
-      const obj = authRes.json as Record<string, unknown>;
-      const userId =
-        (typeof obj.id === "string" && obj.id) ||
-        (obj.data && typeof (obj.data as Record<string, unknown>).id === "string"
-          ? ((obj.data as Record<string, unknown>).id as string)
-          : undefined);
-      if (userId) {
-        return { authenticated: true, userId };
-      }
-    }
-
-    return {
-      authenticated: false,
-      reason: `Unexpected auth check response (${chatsRes.status} ${chatsRes.contentType}).`,
-    };
   }
 
   async listModels(forceRefresh = false): Promise<QwenModelInfo[]> {
@@ -379,6 +411,16 @@ export class BrowserQwenBackend implements QwenBackend {
       const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
       for (const endpoint of ["/api/models", "/api/v2/models"]) {
         const res = await this.fetchJsonInPage(page, endpoint);
+        if (
+          res.json &&
+          typeof res.json === "object" &&
+          (res.json as Record<string, unknown>).success === false
+        ) {
+          if (forceRefresh) {
+            throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
+          }
+          break;
+        }
         if (res.status === 200 && res.json) {
           const parsed = parseModelsResponse(res.json);
           if (parsed.length > 0) {
@@ -418,6 +460,13 @@ export class BrowserQwenBackend implements QwenBackend {
     const data = obj.data as Record<string, unknown> | undefined;
     const chatId = typeof data?.id === "string" ? data.id : "";
     if (obj.success !== true || !chatId) {
+      const classified = classifyHttpFailure(res.status, res.contentType, res.text, res.url);
+      if (
+        classified instanceof AuthRequiredError ||
+        classified instanceof VerificationRequiredError
+      ) {
+        throw classified;
+      }
       throw new QwenApiError(`Failed to create Qwen chat: ${res.text.slice(0, 300)}`, {
         status: res.status,
         requestId: typeof obj.request_id === "string" ? obj.request_id : undefined,
@@ -436,7 +485,8 @@ export class BrowserQwenBackend implements QwenBackend {
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
     await this.ensureStreamBinding(page);
 
-    const reqId = crypto.randomUUID();
+    const reqId = randomUUID();
+    const requestId = randomUUID();
     const body = buildCompletionRequest({
       chatId: params.chatId,
       parentId: params.parentId,
@@ -500,7 +550,7 @@ export class BrowserQwenBackend implements QwenBackend {
     // Kick off in-page streaming fetch (do not await reader inside evaluate return; it streams via binding)
     const evalPromise = page
       .evaluate(
-        async ({ reqId: id, chatId, payload, bindingName }) => {
+        async ({ reqId: id, requestId: reqIdHeader, chatId, payload, bindingName }) => {
           const w = window as unknown as Record<string, unknown> & {
             __qwenAborts?: Map<string, AbortController>;
           };
@@ -522,7 +572,7 @@ export class BrowserQwenBackend implements QwenBackend {
               source: "web",
               "x-accel-buffering": "no",
               timezone: new Date().toString(),
-              "x-request-id": crypto.randomUUID(),
+              "x-request-id": reqIdHeader,
             };
 
             try {
@@ -628,7 +678,7 @@ export class BrowserQwenBackend implements QwenBackend {
             w.__qwenAborts.delete(id);
           }
         },
-        { reqId, chatId: params.chatId, payload: body, bindingName: this.bindingName },
+        { reqId, requestId, chatId: params.chatId, payload: body, bindingName: this.bindingName },
       )
       .catch((err: Error) => {
         if (this.streamListeners.has(reqId)) {

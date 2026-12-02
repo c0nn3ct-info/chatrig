@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthRequiredError, QwenApiError } from "../src/errors.js";
 
@@ -84,6 +86,8 @@ function makeFakeBrowserEnv(
 
   return {
     bindings,
+    fakeLocation,
+    fakeContext,
     fakePage,
     acquired: {
       browser: fakeBrowser,
@@ -268,5 +272,101 @@ describe("BrowserQwenBackend CDP edge cases", () => {
         {},
       ),
     ).rejects.toBeInstanceOf(QwenApiError);
+  });
+
+  it("passes UUID x-request-id from Node and has zero crypto*.randomUUID leaks in built dist/cli.js", async () => {
+    let seenRequestId: string | null = null;
+    const env = makeFakeBrowserEnv(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      seenRequestId = headers.get("x-request-id");
+      const sse =
+        'data: {"choices":[{"delta":{"role":"assistant","content":"ok","phase":"answer","status":"finished"}}]}\n\n';
+      return new Response(sse, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    });
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+
+    const backend = new BrowserQwenBackend();
+    await backend.streamTurn(
+      {
+        chatId: "chat-req-id",
+        parentId: null,
+        model: "qwen3.7-plus",
+        content: "hi",
+        thinking: "disabled",
+        autoSearch: false,
+      },
+      {},
+    );
+
+    expect(seenRequestId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
+
+    const distCliPath = path.resolve(import.meta.dirname, "../dist/cli.js");
+    expect(fs.existsSync(distCliPath)).toBe(true);
+    const bundled = fs.readFileSync(distCliPath, "utf8");
+    const evalSlices = bundled
+      .split(".evaluate(")
+      .slice(1)
+      .map((s) => s.slice(0, 1800));
+    expect(evalSlices.length).toBeGreaterThanOrEqual(4);
+    for (const slice of evalSlices) {
+      expect(slice).not.toMatch(/\bcrypto\d*\b/);
+      expect(slice).not.toMatch(/\b__name\b/);
+    }
+  });
+
+  it("throws AuthRequiredError on HTTP 200 Unauthorized payloads in createChat and surfaces reason in checkAuthStatus", async () => {
+    const unauthorizedJson = JSON.stringify({
+      success: false,
+      request_id: "req-unauth-1",
+      data: { code: "Unauthorized", details: "401 Unauthorized" },
+    });
+    const env = makeFakeBrowserEnv(
+      async () =>
+        new Response(unauthorizedJson, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+
+    const backend = new BrowserQwenBackend();
+    const auth = await backend.checkAuthStatus();
+    expect(auth).toEqual({
+      authenticated: false,
+      reason: "401 Unauthorized",
+    });
+
+    await expect(backend.createChat("qwen3.7-plus")).rejects.toBeInstanceOf(AuthRequiredError);
+  });
+
+  it("does not open a new tab during OAuth redirect and survives transient evaluate destruction", async () => {
+    const env = makeFakeBrowserEnv(async () => new Response("{}", { status: 200 }));
+    env.fakeLocation.href = "https://accounts.google.com/o/oauth2/auth";
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+
+    const backend = new BrowserQwenBackend();
+    const oauthStatus = await backend.checkAuthStatus({ createTabIfMissing: false });
+    expect(oauthStatus.authenticated).toBe(false);
+    expect(oauthStatus.reason).toContain("OAuth/login in progress");
+    expect(env.fakeContext.newPage).not.toHaveBeenCalled();
+
+    // Now simulate tab returning to chat.qwen.ai while a navigation destroys execution context
+    env.fakeLocation.href = "https://chat.qwen.ai/";
+    env.fakePage.evaluate.mockRejectedValueOnce(
+      new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation."),
+    );
+    // First evaluate is inside challenge check (.catch(() => false)), so also reject fetchJsonInPage's evaluate
+    env.fakePage.evaluate.mockRejectedValueOnce(
+      new Error("page.evaluate: Execution context was destroyed, most likely because of a navigation."),
+    );
+
+    const navStatus = await backend.checkAuthStatus({ createTabIfMissing: false });
+    expect(navStatus.authenticated).toBe(false);
+    expect(navStatus.reason).toContain("Execution context was destroyed");
   });
 });

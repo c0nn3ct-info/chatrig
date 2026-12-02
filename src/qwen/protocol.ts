@@ -107,7 +107,7 @@ export interface QwenStreamTurnParams {
 
 export interface QwenBackend {
   readonly kind: "browser" | "mock";
-  checkAuthStatus(): Promise<QwenAuthStatus>;
+  checkAuthStatus(opts?: { createTabIfMissing?: boolean }): Promise<QwenAuthStatus>;
   listModels(forceRefresh?: boolean): Promise<QwenModelInfo[]>;
   createChat(modelId: string): Promise<string>;
   streamTurn(

@@ -315,7 +315,7 @@ async function main(): Promise<void> {
         const deadline = Date.now() + timeoutMs;
 
         while (Date.now() < deadline) {
-          const status = await backend.checkAuthStatus();
+          const status = await backend.checkAuthStatus({ createTabIfMissing: false });
           if (status.authenticated) {
             console.log(pc.green("Authenticated on chat.qwen.ai!"));
             const models = await backend.listModels(true);
