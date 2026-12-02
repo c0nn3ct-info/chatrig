@@ -106,6 +106,7 @@ function classifyHttpFailure(status: number, contentType: string, bodyText: stri
 
 export class BrowserQwenBackend implements QwenBackend {
   readonly kind = "browser" as const;
+  readonly bindingName = `__qwenHarnessEmit_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
 
   private readonly cdpUrl?: string;
   private readonly headless?: boolean;
@@ -150,6 +151,7 @@ export class BrowserQwenBackend implements QwenBackend {
       candidate = pages.find((p) => !p.isClosed() && p.url().startsWith(DEFAULT_QWEN_ORIGIN));
     }
 
+    const isFreshNavigation = !candidate;
     if (!candidate) {
       candidate = await context.newPage();
       await candidate.goto(`${DEFAULT_QWEN_ORIGIN}/`, {
@@ -158,6 +160,17 @@ export class BrowserQwenBackend implements QwenBackend {
       });
     } else {
       await candidate.waitForLoadState("domcontentloaded").catch(() => {});
+    }
+
+    const readyState = await candidate.evaluate(() => document.readyState).catch(() => "complete");
+    if (isFreshNavigation || readyState !== "complete") {
+      await candidate.waitForLoadState("load", { timeout: 15_000 }).catch(() => {});
+      await candidate
+        .waitForFunction(() => document.readyState === "complete", undefined, { timeout: 5_000 })
+        .catch(() => {});
+      if (isFreshNavigation) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
     }
 
     await this.assertPageNotBlocked(candidate);
@@ -193,7 +206,7 @@ export class BrowserQwenBackend implements QwenBackend {
 
   private async ensureStreamBinding(page: Page): Promise<void> {
     if (this.boundPages.has(page)) return;
-    await page.exposeBinding("__qwenHarnessEmit", (_source, raw: unknown) => {
+    await page.exposeBinding(this.bindingName, (_source, raw: unknown) => {
       if (!raw || typeof raw !== "object") return;
       const evt = raw as StreamBridgeEvent;
       if (typeof evt.reqId !== "string") return;
@@ -487,11 +500,11 @@ export class BrowserQwenBackend implements QwenBackend {
     // Kick off in-page streaming fetch (do not await reader inside evaluate return; it streams via binding)
     const evalPromise = page
       .evaluate(
-        async ({ reqId: id, chatId, payload }) => {
-          const w = window as unknown as {
+        async ({ reqId: id, chatId, payload, bindingName }) => {
+          const w = window as unknown as Record<string, unknown> & {
             __qwenAborts?: Map<string, AbortController>;
-            __qwenHarnessEmit: (msg: unknown) => Promise<void> | void;
           };
+          const emit = w[bindingName] as (msg: unknown) => Promise<void> | void;
           if (!w.__qwenAborts) {
             w.__qwenAborts = new Map();
           }
@@ -535,7 +548,7 @@ export class BrowserQwenBackend implements QwenBackend {
             const contentType = res.headers.get("content-type") ?? "";
             if (!res.ok || contentType.includes("text/html")) {
               const text = await res.text();
-              await w.__qwenHarnessEmit({
+              await emit({
                 reqId: id,
                 type: "http_error",
                 status: res.status,
@@ -553,8 +566,8 @@ export class BrowserQwenBackend implements QwenBackend {
               } catch {
                 parsed = undefined;
               }
-              if (parsed && parsed.success === false) {
-                await w.__qwenHarnessEmit({
+              if (!parsed || parsed.success === false || parsed.error || parsed.code) {
+                await emit({
                   reqId: id,
                   type: "http_error",
                   status: res.status,
@@ -563,10 +576,13 @@ export class BrowserQwenBackend implements QwenBackend {
                 });
                 return;
               }
+              await emit({ reqId: id, type: "line", line: `data: ${text}` });
+              await emit({ reqId: id, type: "end" });
+              return;
             }
 
             if (!res.body) {
-              await w.__qwenHarnessEmit({
+              await emit({
                 reqId: id,
                 type: "error",
                 message: "Response body stream was empty.",
@@ -586,7 +602,7 @@ export class BrowserQwenBackend implements QwenBackend {
               buf = lines.pop() ?? "";
               for (const line of lines) {
                 if (line.trim().length > 0) {
-                  await w.__qwenHarnessEmit({ reqId: id, type: "line", line });
+                  await emit({ reqId: id, type: "line", line });
                 }
               }
             }
@@ -594,15 +610,15 @@ export class BrowserQwenBackend implements QwenBackend {
             const tail = buf + decoder.decode();
             for (const line of tail.split(/\r?\n/)) {
               if (line.trim().length > 0) {
-                await w.__qwenHarnessEmit({ reqId: id, type: "line", line });
+                await emit({ reqId: id, type: "line", line });
               }
             }
 
-            await w.__qwenHarnessEmit({ reqId: id, type: "end" });
+            await emit({ reqId: id, type: "end" });
           } catch (err) {
             const name = (err as Error)?.name ?? "";
             const message = (err as Error)?.message ?? String(err);
-            await w.__qwenHarnessEmit({
+            await emit({
               reqId: id,
               type: "error",
               message,
@@ -612,7 +628,7 @@ export class BrowserQwenBackend implements QwenBackend {
             w.__qwenAborts.delete(id);
           }
         },
-        { reqId, chatId: params.chatId, payload: body },
+        { reqId, chatId: params.chatId, payload: body, bindingName: this.bindingName },
       )
       .catch((err: Error) => {
         if (this.streamListeners.has(reqId)) {
