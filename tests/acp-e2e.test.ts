@@ -1,0 +1,140 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Readable, Writable } from "node:stream";
+import * as acp from "@agentclientprotocol/sdk";
+import { afterEach, describe, expect, it } from "vitest";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const BIN_PATH = path.join(REPO_ROOT, "bin/qwen-web");
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-acp-e2e-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("qwen-web acp end-to-end", () => {
+  it("handles initialize, session/new, model switch, tool execution, permissions, and cancel over stdio", async () => {
+    const cwd = makeTempDir();
+    const child = spawn(BIN_PATH, ["acp"], {
+      cwd,
+      env: {
+        HOME: os.homedir(),
+        PATH: "/usr/bin:/bin",
+        QWEN_MOCK_BACKEND: "1",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const stderrLogs: string[] = [];
+    child.stderr.on("data", (d: Buffer) => stderrLogs.push(d.toString("utf8")));
+
+    const stream = acp.ndJsonStream(
+      Writable.toWeb(child.stdin) as unknown as WritableStream<Uint8Array>,
+      Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>,
+    );
+
+    const updates: acp.SessionNotification[] = [];
+    const permissionRequests: acp.RequestPermissionRequest[] = [];
+
+    const clientApp = acp
+      .client({ name: "vitest-acp-client" })
+      .onNotification(acp.methods.client.session.update, async ({ params }) => {
+        updates.push(params);
+      })
+      .onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
+        permissionRequests.push(params);
+        return {
+          outcome: {
+            outcome: "selected",
+            optionId: "allow_once",
+          },
+        };
+      });
+
+    try {
+      await clientApp.connectWith(stream, async (agent) => {
+        const initRes = await agent.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: {},
+          clientInfo: { name: "vitest", version: "1.0.0" },
+        });
+        expect(initRes.protocolVersion).toBe(acp.PROTOCOL_VERSION);
+        expect(initRes.agentInfo?.name).toBe("qwen-web");
+
+        const sessionRes = await agent.request(acp.methods.agent.session.new, {
+          cwd,
+          mcpServers: [],
+        });
+        expect(sessionRes.sessionId).toBeTruthy();
+        const modelOpt = sessionRes.configOptions?.find((o) => o.id === "model");
+        expect(modelOpt).toBeDefined();
+        expect(modelOpt?.category).toBe("model");
+
+        const setModelRes = await agent.request(acp.methods.agent.session.setConfigOption, {
+          sessionId: sessionRes.sessionId,
+          configId: "model",
+          value: "qwen4-max",
+        });
+        const updatedModelOpt = setModelRes.configOptions.find((o) => o.id === "model");
+        expect(updatedModelOpt?.type === "select" && updatedModelOpt.currentValue).toBe("qwen4-max");
+
+        // Switch to approval-required so write_file triggers session/request_permission
+        await agent.request(acp.methods.agent.session.setConfigOption, {
+          sessionId: sessionRes.sessionId,
+          configId: "mode",
+          value: "approval-required",
+        });
+
+        updates.length = 0;
+        const promptRes = await agent.request(acp.methods.agent.session.prompt, {
+          sessionId: sessionRes.sessionId,
+          prompt: [{ type: "text", text: "Please [EDIT_FILE]" }],
+        });
+
+        expect(promptRes.stopReason).toBe("end_turn");
+        expect(permissionRequests).toHaveLength(1);
+        expect(fs.readFileSync(path.join(cwd, "hello.txt"), "utf8")).toBe("hello from qwen mock\n");
+
+        const kinds = updates.map((u) => u.update.sessionUpdate);
+        expect(kinds).toContain("agent_thought_chunk");
+        expect(kinds).toContain("tool_call");
+        expect(kinds).toContain("tool_call_update");
+        expect(kinds).toContain("agent_message_chunk");
+
+        const messageText = updates
+          .filter((u) => u.update.sessionUpdate === "agent_message_chunk")
+          .map((u) => (u.update.sessionUpdate === "agent_message_chunk" && u.update.content.type === "text" ? u.update.content.text : ""))
+          .join("");
+        expect(messageText).toContain("qwen4-max");
+        expect(messageText).not.toContain("<tool_call>");
+
+        // Verify session/cancel aborts an active turn cleanly
+        const slowPromise = agent.request(acp.methods.agent.session.prompt, {
+          sessionId: sessionRes.sessionId,
+          prompt: [{ type: "text", text: "Run [CANCEL_SLOW]" }],
+        });
+        await new Promise((r) => setTimeout(r, 150));
+        await agent.notify(acp.methods.agent.session.cancel, {
+          sessionId: sessionRes.sessionId,
+        });
+        const cancelRes = await slowPromise;
+        expect(cancelRes.stopReason).toBe("cancelled");
+      });
+    } finally {
+      child.kill("SIGTERM");
+    }
+
+    expect(stderrLogs.join("")).not.toContain("UnhandledPromiseRejection");
+  }, 20_000);
+});

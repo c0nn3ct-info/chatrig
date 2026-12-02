@@ -1,0 +1,432 @@
+import crypto from "node:crypto";
+import type { AgentPermissionMode, ThinkingSetting } from "../config.js";
+import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
+import type { QwenBackend, QwenUsage } from "../qwen/protocol.js";
+import { buildAgentSystemPreamble } from "./prompt.js";
+import { extractToolCalls, ToolStreamFilter } from "./tool-parser.js";
+import {
+  describeToolCall,
+  executeBuiltinTool,
+  type ToolKind,
+  type ToolLocation,
+} from "./tools.js";
+
+export type PermissionDecision =
+  | "allow_once"
+  | "allow_always"
+  | "reject_once"
+  | "reject_always";
+
+export interface TurnToolStartEvent {
+  toolCallId: string;
+  name: string;
+  title: string;
+  kind: ToolKind;
+  rawInput: Record<string, unknown>;
+  locations?: ToolLocation[];
+}
+
+export interface TurnToolUpdateEvent {
+  toolCallId: string;
+  status: "in_progress" | "completed" | "failed";
+  output?: string;
+  rawOutput?: unknown;
+  locations?: ToolLocation[];
+}
+
+export interface AgentTurnCallbacks {
+  onThoughtDelta?: (delta: string) => void;
+  onTextDelta?: (delta: string) => void;
+  onToolStart?: (event: TurnToolStartEvent) => void;
+  onToolUpdate?: (event: TurnToolUpdateEvent) => void;
+  requestPermission?: (event: TurnToolStartEvent) => Promise<PermissionDecision>;
+  onUsage?: (usage: QwenUsage) => void;
+}
+
+export interface AgentTurnResult {
+  stopReason: "end_turn" | "cancelled" | "max_steps";
+  text: string;
+  thought: string;
+  steps: number;
+  chatId?: string;
+  responseId?: string;
+}
+
+export interface AgentSessionOptions {
+  id?: string;
+  cwd: string;
+  backend: QwenBackend;
+  model: string;
+  thinking?: ThinkingSetting;
+  autoSearch?: boolean;
+  mode?: AgentPermissionMode;
+  maxSteps?: number;
+}
+
+interface TranscriptEntry {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export class AgentSession {
+  readonly id: string;
+  readonly cwd: string;
+  readonly backend: QwenBackend;
+
+  model: string;
+  thinking: ThinkingSetting;
+  autoSearch: boolean;
+  mode: AgentPermissionMode;
+  maxSteps: number;
+
+  chatId?: string;
+  lastResponseId: string | null = null;
+  private initializedPreamble = false;
+  private transcript: TranscriptEntry[] = [];
+  private alwaysAllowedKinds = new Set<ToolKind>();
+  private alwaysRejectedKinds = new Set<ToolKind>();
+  private turnCounter = 0;
+
+  constructor(opts: AgentSessionOptions) {
+    this.id = opts.id ?? `sess_${crypto.randomUUID().slice(0, 12)}`;
+    this.cwd = opts.cwd;
+    this.backend = opts.backend;
+    this.model = opts.model;
+    this.thinking = opts.thinking ?? "enabled";
+    this.autoSearch = opts.autoSearch ?? false;
+    this.mode = opts.mode ?? "full-access";
+    this.maxSteps = opts.maxSteps ?? 40;
+  }
+
+  resetConversation(): void {
+    this.chatId = undefined;
+    this.lastResponseId = null;
+    this.initializedPreamble = false;
+    this.transcript = [];
+  }
+
+  private formatContextReplayPrompt(nextMessage: string): string {
+    const preamble = buildAgentSystemPreamble(this.cwd, this.mode);
+    if (this.transcript.length === 0) {
+      return `${preamble}\n\n${nextMessage}`;
+    }
+
+    const recent = this.transcript.slice(-12).map((item) => {
+      const snippet =
+        item.content.length > 3000
+          ? `${item.content.slice(0, 3000)}\n... [truncated]`
+          : item.content;
+      return `[${item.role.toUpperCase()}]\n${snippet}`;
+    });
+
+    return [
+      preamble,
+      "",
+      "# Previous Conversation Context",
+      recent.join("\n\n"),
+      "",
+      "# Current Input",
+      nextMessage,
+    ].join("\n");
+  }
+
+  private async ensureChatAndStream(
+    messageText: string,
+    callbacks: AgentTurnCallbacks,
+    signal?: AbortSignal,
+  ) {
+    const isFirstMessageInChat = !this.chatId || !this.initializedPreamble;
+    if (!this.chatId) {
+      this.chatId = await this.backend.createChat(this.model);
+      this.lastResponseId = null;
+      this.initializedPreamble = false;
+    }
+
+    const payloadContent = isFirstMessageInChat
+      ? `${buildAgentSystemPreamble(this.cwd, this.mode)}\n\n${messageText}`
+      : messageText;
+
+    const filter = new ToolStreamFilter();
+    const runStream = async (chatId: string, parentId: string | null, content: string) => {
+      let emittedText = "";
+      const res = await this.backend.streamTurn(
+        {
+          chatId,
+          parentId,
+          model: this.model,
+          content,
+          thinking: this.thinking,
+          autoSearch: this.autoSearch,
+        },
+        {
+          onResponseCreated: (info) => {
+            this.chatId = info.chatId;
+            this.lastResponseId = info.responseId;
+          },
+          onThoughtDelta: (delta) => callbacks.onThoughtDelta?.(delta),
+          onTextDelta: (delta) => {
+            const visible = filter.push(delta);
+            if (visible) {
+              emittedText += visible;
+              callbacks.onTextDelta?.(visible);
+            }
+          },
+          onUsage: (usage) => callbacks.onUsage?.(usage),
+        },
+        signal,
+      );
+      const tail = filter.flush();
+      if (tail) {
+        emittedText += tail;
+        callbacks.onTextDelta?.(tail);
+      }
+      return { res, emittedText };
+    };
+
+    try {
+      const outcome = await runStream(this.chatId, this.lastResponseId, payloadContent);
+      this.initializedPreamble = true;
+      if (outcome.res.responseId) {
+        this.lastResponseId = outcome.res.responseId;
+      }
+      return outcome;
+    } catch (err) {
+      if (
+        err instanceof AuthRequiredError ||
+        err instanceof VerificationRequiredError ||
+        signal?.aborted
+      ) {
+        throw err;
+      }
+
+      // If reusing an existing chat failed (e.g. model switched or upstream reset), spin up a fresh chat with replay context once
+      if (!isFirstMessageInChat) {
+        const freshChatId = await this.backend.createChat(this.model);
+        this.chatId = freshChatId;
+        this.lastResponseId = null;
+        this.initializedPreamble = false;
+        const replayContent = this.formatContextReplayPrompt(messageText);
+        const outcome = await runStream(freshChatId, null, replayContent);
+        this.initializedPreamble = true;
+        if (outcome.res.responseId) {
+          this.lastResponseId = outcome.res.responseId;
+        }
+        return outcome;
+      }
+
+      throw err;
+    }
+  }
+
+  private async checkToolPermission(
+    event: TurnToolStartEvent,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<{ allowed: boolean; reason?: string }> {
+    if (this.mode === "plan") {
+      if (event.kind === "read" || event.kind === "search") {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        reason: "Rejected: session is in read-only 'plan' mode; edits and shell execution are disabled.",
+      };
+    }
+
+    if (this.mode === "full-access") {
+      return { allowed: true };
+    }
+
+    if (this.mode === "auto-accept-edits" && event.kind !== "execute") {
+      return { allowed: true };
+    }
+
+    if (this.mode === "approval-required" && (event.kind === "read" || event.kind === "search")) {
+      return { allowed: true };
+    }
+
+    if (this.alwaysAllowedKinds.has(event.kind)) {
+      return { allowed: true };
+    }
+    if (this.alwaysRejectedKinds.has(event.kind)) {
+      return {
+        allowed: false,
+        reason: `Rejected: user previously denied '${event.kind}' tool operations for this session.`,
+      };
+    }
+
+    if (!callbacks.requestPermission) {
+      return { allowed: true };
+    }
+
+    const decision = await callbacks.requestPermission(event);
+    if (decision === "allow_always") {
+      this.alwaysAllowedKinds.add(event.kind);
+      return { allowed: true };
+    }
+    if (decision === "allow_once") {
+      return { allowed: true };
+    }
+    if (decision === "reject_always") {
+      this.alwaysRejectedKinds.add(event.kind);
+    }
+    return {
+      allowed: false,
+      reason: `User denied permission to run '${event.name}'.`,
+    };
+  }
+
+  async runTurn(
+    userPrompt: string,
+    callbacks: AgentTurnCallbacks = {},
+    signal?: AbortSignal,
+  ): Promise<AgentTurnResult> {
+    this.turnCounter += 1;
+    let nextMessage = userPrompt;
+    let aggregatedText = "";
+    let aggregatedThought = "";
+    let steps = 0;
+
+    while (steps < this.maxSteps) {
+      if (signal?.aborted) {
+        return {
+          stopReason: "cancelled",
+          text: aggregatedText,
+          thought: aggregatedThought,
+          steps,
+          chatId: this.chatId,
+          responseId: this.lastResponseId ?? undefined,
+        };
+      }
+
+      steps += 1;
+      this.transcript.push({ role: "user", content: nextMessage });
+
+      const { res, emittedText } = await this.ensureChatAndStream(nextMessage, callbacks, signal);
+      aggregatedThought += res.thought;
+      if (emittedText) {
+        aggregatedText += (aggregatedText ? "\n" : "") + emittedText;
+      }
+
+      this.transcript.push({ role: "assistant", content: res.answer });
+
+      if (res.aborted || signal?.aborted) {
+        return {
+          stopReason: "cancelled",
+          text: aggregatedText,
+          thought: aggregatedThought,
+          steps,
+          chatId: this.chatId,
+          responseId: this.lastResponseId ?? undefined,
+        };
+      }
+
+      const toolCalls = extractToolCalls(res.answer, `t${this.turnCounter}_s${steps}`);
+      if (toolCalls.length === 0) {
+        return {
+          stopReason: "end_turn",
+          text: aggregatedText,
+          thought: aggregatedThought,
+          steps,
+          chatId: this.chatId,
+          responseId: this.lastResponseId ?? undefined,
+        };
+      }
+
+      const responseBlocks: string[] = [];
+
+      for (const call of toolCalls) {
+        if (signal?.aborted) {
+          return {
+            stopReason: "cancelled",
+            text: aggregatedText,
+            thought: aggregatedThought,
+            steps,
+            chatId: this.chatId,
+            responseId: this.lastResponseId ?? undefined,
+          };
+        }
+
+        if (!call.ok) {
+          responseBlocks.push(
+            `<tool_response>\n${JSON.stringify({
+              id: call.id,
+              ok: false,
+              error: call.error,
+            })}\n</tool_response>`,
+          );
+          continue;
+        }
+
+        const meta = describeToolCall(call.name, call.arguments, this.cwd);
+        const startEvent: TurnToolStartEvent = {
+          toolCallId: call.id,
+          name: call.name,
+          title: meta.title,
+          kind: meta.kind,
+          rawInput: call.arguments,
+          locations: meta.locations,
+        };
+
+        callbacks.onToolStart?.(startEvent);
+
+        const perm = await this.checkToolPermission(startEvent, callbacks);
+        if (!perm.allowed) {
+          const msg = perm.reason ?? "Permission denied.";
+          callbacks.onToolUpdate?.({
+            toolCallId: call.id,
+            status: "failed",
+            output: msg,
+            rawOutput: { ok: false, output: msg },
+            locations: meta.locations,
+          });
+          responseBlocks.push(
+            `<tool_response>\n${JSON.stringify({
+              id: call.id,
+              name: call.name,
+              ok: false,
+              output: msg,
+            })}\n</tool_response>`,
+          );
+          continue;
+        }
+
+        callbacks.onToolUpdate?.({
+          toolCallId: call.id,
+          status: "in_progress",
+          locations: meta.locations,
+        });
+
+        const execRes = await executeBuiltinTool(call.name, call.arguments, this.cwd, signal);
+        const finalLocations = execRes.locations ?? meta.locations;
+
+        callbacks.onToolUpdate?.({
+          toolCallId: call.id,
+          status: execRes.ok ? "completed" : "failed",
+          output: execRes.output,
+          rawOutput: execRes,
+          locations: finalLocations,
+        });
+
+        responseBlocks.push(
+          `<tool_response>\n${JSON.stringify({
+            id: call.id,
+            name: call.name,
+            ok: execRes.ok,
+            output: execRes.output,
+          })}\n</tool_response>`,
+        );
+      }
+
+      nextMessage = `${responseBlocks.join("\n\n")}\n\nContinue based on the tool outputs above. If more tool calls are needed, emit <tool_call> blocks; otherwise give your final answer.`;
+    }
+
+    return {
+      stopReason: "max_steps",
+      text: aggregatedText,
+      thought: aggregatedThought,
+      steps,
+      chatId: this.chatId,
+      responseId: this.lastResponseId ?? undefined,
+    };
+  }
+}

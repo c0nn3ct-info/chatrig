@@ -1,0 +1,546 @@
+import crypto from "node:crypto";
+import { Readable, Writable } from "node:stream";
+import * as acp from "@agentclientprotocol/sdk";
+import { AgentSession, type PermissionDecision } from "../agent/session.js";
+import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
+import {
+  getCdpUrlOverride,
+  getDefaultModelId,
+  isMockBackendEnabled,
+  type AgentPermissionMode,
+  type QwenModelInfo,
+  type ThinkingSetting,
+} from "../config.js";
+import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
+import { BrowserQwenBackend, readCachedModelsSync } from "../qwen/browser-backend.js";
+import { MockQwenBackend, type QwenBackend } from "../qwen/protocol.js";
+
+const VALID_MODES: AgentPermissionMode[] = [
+  "full-access",
+  "auto-accept-edits",
+  "approval-required",
+  "plan",
+];
+
+const VALID_THINKING: ThinkingSetting[] = ["enabled", "auto", "disabled"];
+
+interface AcpSessionRecord {
+  session: AgentSession;
+  models: QwenModelInfo[];
+  activeAbort?: AbortController;
+  notifyChain: Promise<void>;
+}
+
+function redirectConsoleToStderr(): void {
+  const writeErr = (...args: unknown[]) => {
+    const line = args
+      .map((a) => (typeof a === "string" ? a : JSON.stringify(a)))
+      .join(" ");
+    process.stderr.write(`${line}\n`);
+  };
+  console.log = writeErr;
+  console.info = writeErr;
+  console.warn = writeErr;
+  console.debug = writeErr;
+}
+
+function mergeCurrentModel(models: QwenModelInfo[], currentModel: string): QwenModelInfo[] {
+  if (models.some((m) => m.id === currentModel)) {
+    return models;
+  }
+  return [
+    {
+      id: currentModel,
+      name: currentModel,
+      supportsThinking: true,
+      supportsVision: false,
+      supportsSearch: true,
+    },
+    ...models,
+  ];
+}
+
+function buildConfigOptions(
+  session: AgentSession,
+  models: QwenModelInfo[],
+): acp.SessionConfigOption[] {
+  const modelList = mergeCurrentModel(models, session.model);
+  return [
+    {
+      id: "model",
+      name: "Model",
+      description: "Qwen Web model",
+      category: "model",
+      type: "select",
+      currentValue: session.model,
+      options: modelList.map((m) => ({
+        value: m.id,
+        name: m.name,
+        description: m.description ?? null,
+      })),
+    },
+    {
+      id: "thinking",
+      name: "Thinking",
+      description: "Reasoning mode sent to chat.qwen.ai",
+      category: "thought_level",
+      type: "select",
+      currentValue: session.thinking,
+      options: [
+        { value: "enabled", name: "Thinking", description: "Always enable thinking" },
+        { value: "auto", name: "Auto", description: "Let Qwen choose automatically" },
+        { value: "disabled", name: "Fast", description: "Disable thinking for faster replies" },
+      ],
+    },
+    {
+      id: "search",
+      name: "Web Search",
+      description: "Allow Qwen Web auto search",
+      category: "model_config",
+      type: "select",
+      currentValue: session.autoSearch ? "on" : "off",
+      options: [
+        { value: "off", name: "Off", description: "Disable web auto_search" },
+        { value: "on", name: "On", description: "Enable web auto_search" },
+      ],
+    },
+    {
+      id: "mode",
+      name: "Mode",
+      description: "Tool approval mode",
+      category: "mode",
+      type: "select",
+      currentValue: session.mode,
+      options: [
+        { value: "full-access", name: "Full Access", description: "Auto-approve all local tools" },
+        {
+          value: "auto-accept-edits",
+          name: "Auto Accept Edits",
+          description: "Auto-approve file edits; ask for shell commands",
+        },
+        {
+          value: "approval-required",
+          name: "Approval Required",
+          description: "Ask before editing files or running shell commands",
+        },
+        { value: "plan", name: "Plan", description: "Read-only inspection and planning" },
+      ],
+    },
+  ];
+}
+
+function buildSessionModeState(currentMode: AgentPermissionMode): acp.SessionModeState {
+  return {
+    currentModeId: currentMode,
+    availableModes: [
+      { id: "full-access", name: "Full Access", description: "Auto-approve all local tools" },
+      {
+        id: "auto-accept-edits",
+        name: "Auto Accept Edits",
+        description: "Auto-approve file edits; ask for shell commands",
+      },
+      {
+        id: "approval-required",
+        name: "Approval Required",
+        description: "Ask before editing files or running shell commands",
+      },
+      { id: "plan", name: "Plan", description: "Read-only inspection and planning" },
+    ],
+  };
+}
+
+function promptBlocksToText(blocks: acp.ContentBlock[]): string {
+  const parts: string[] = [];
+  for (const block of blocks) {
+    if (block.type === "text") {
+      parts.push(block.text);
+    } else if (block.type === "resource") {
+      const res = block.resource;
+      if ("text" in res && typeof res.text === "string") {
+        parts.push(`[Resource: ${res.uri}]\n${res.text}`);
+      } else {
+        parts.push(`[Binary resource: ${res.uri}]`);
+      }
+    } else if (block.type === "resource_link") {
+      parts.push(`[Resource Link: ${block.name} (${block.uri})]`);
+    } else {
+      parts.push(`[Attached ${block.type} content omitted]`);
+    }
+  }
+  return parts.join("\n\n");
+}
+
+function queueSessionUpdate(
+  record: AcpSessionRecord,
+  client: acp.AgentContext,
+  update: acp.SessionUpdate,
+): void {
+  record.notifyChain = record.notifyChain
+    .then(() =>
+      client.notify(acp.methods.client.session.update, {
+        sessionId: record.session.id,
+        update,
+      }),
+    )
+    .catch((err) => {
+      process.stderr.write(`[qwen-web acp] Failed to send session/update: ${String(err)}\n`);
+    });
+}
+
+async function maybeRefreshModelsInBackground(
+  record: AcpSessionRecord,
+  backend: QwenBackend,
+  client: acp.AgentContext,
+): Promise<void> {
+  if (backend.kind !== "browser") return;
+  const cdpOverride = getCdpUrlOverride();
+  const state = readSavedBrowserState();
+  const target = cdpOverride ?? state?.cdpUrl;
+  if (!target) return;
+  const alive = await probeCdpEndpoint(target, 1000);
+  if (!alive) return;
+
+  try {
+    const live = await backend.listModels(false);
+    const prevIds = record.models.map((m) => m.id).join(",");
+    const nextIds = live.map((m) => m.id).join(",");
+    if (live.length > 0 && prevIds !== nextIds) {
+      record.models = live;
+      queueSessionUpdate(record, client, {
+        sessionUpdate: "config_option_update",
+        configOptions: buildConfigOptions(record.session, record.models),
+      });
+    }
+  } catch {
+    // Non-fatal background refresh failure
+  }
+}
+
+export function createAcpAgentApp(opts: {
+  backend: QwenBackend;
+  defaultModel?: string;
+}): acp.AgentApp {
+  const { backend } = opts;
+  const defaultModel = opts.defaultModel ?? getDefaultModelId();
+  const sessions = new Map<string, AcpSessionRecord>();
+
+  return acp
+    .agent({ name: "qwen-web" })
+    .onRequest(acp.methods.agent.initialize, async () => ({
+      protocolVersion: acp.PROTOCOL_VERSION,
+      agentCapabilities: {
+        loadSession: false,
+        promptCapabilities: {
+          embeddedContext: true,
+        },
+      },
+      agentInfo: {
+        name: "qwen-web",
+        title: "Qwen Web Browser Harness",
+        version: "0.1.0",
+      },
+    }))
+    .onRequest(acp.methods.agent.session.new, async ({ params, client }) => {
+      const models =
+        backend.kind === "mock"
+          ? await backend.listModels(false)
+          : readCachedModelsSync().models;
+
+      const selectedModel = models.some((m) => m.id === defaultModel)
+        ? defaultModel
+        : (models[0]?.id ?? defaultModel);
+
+      const sessionId = `qwen_${crypto.randomUUID().slice(0, 12)}`;
+      const session = new AgentSession({
+        id: sessionId,
+        cwd: params.cwd || process.cwd(),
+        backend,
+        model: selectedModel,
+        thinking: "enabled",
+        autoSearch: false,
+        mode: "full-access",
+      });
+
+      const record: AcpSessionRecord = {
+        session,
+        models,
+        notifyChain: Promise.resolve(),
+      };
+      sessions.set(sessionId, record);
+
+      void maybeRefreshModelsInBackground(record, backend, client);
+
+      return {
+        sessionId,
+        modes: buildSessionModeState(session.mode),
+        configOptions: buildConfigOptions(session, models),
+      };
+    })
+    .onRequest(acp.methods.agent.session.setConfigOption, async ({ params, client }) => {
+      const record = sessions.get(params.sessionId);
+      if (!record) {
+        throw acp.RequestError.sessionNotFound(params.sessionId);
+      }
+
+      if (typeof params.value !== "string" || !params.value.trim()) {
+        throw acp.RequestError.invalidParams(
+          { configId: params.configId },
+          "Expected a non-empty string value.",
+        );
+      }
+      const val = params.value.trim();
+
+      switch (params.configId) {
+        case "model": {
+          record.session.model = val;
+          record.models = mergeCurrentModel(record.models, val);
+          break;
+        }
+        case "thinking": {
+          if (!VALID_THINKING.includes(val as ThinkingSetting)) {
+            throw acp.RequestError.invalidParams(
+              { configId: params.configId, value: val },
+              `Invalid thinking value '${val}'. Expected one of: ${VALID_THINKING.join(", ")}`,
+            );
+          }
+          record.session.thinking = val as ThinkingSetting;
+          break;
+        }
+        case "search": {
+          if (val !== "on" && val !== "off") {
+            throw acp.RequestError.invalidParams(
+              { configId: params.configId, value: val },
+              "Invalid search value. Expected 'on' or 'off'.",
+            );
+          }
+          record.session.autoSearch = val === "on";
+          break;
+        }
+        case "mode": {
+          if (!VALID_MODES.includes(val as AgentPermissionMode)) {
+            throw acp.RequestError.invalidParams(
+              { configId: params.configId, value: val },
+              `Invalid mode '${val}'. Expected one of: ${VALID_MODES.join(", ")}`,
+            );
+          }
+          record.session.mode = val as AgentPermissionMode;
+          queueSessionUpdate(record, client, {
+            sessionUpdate: "current_mode_update",
+            currentModeId: record.session.mode,
+          });
+          break;
+        }
+        default:
+          throw acp.RequestError.invalidParams(
+            { configId: params.configId },
+            `Unknown config option '${params.configId}'.`,
+          );
+      }
+
+      const configOptions = buildConfigOptions(record.session, record.models);
+      queueSessionUpdate(record, client, {
+        sessionUpdate: "config_option_update",
+        configOptions,
+      });
+      await record.notifyChain;
+      return { configOptions };
+    })
+    .onRequest(acp.methods.agent.session.setMode, async ({ params, client }) => {
+      const record = sessions.get(params.sessionId);
+      if (!record) {
+        throw acp.RequestError.sessionNotFound(params.sessionId);
+      }
+      if (!VALID_MODES.includes(params.modeId as AgentPermissionMode)) {
+        throw acp.RequestError.invalidParams(
+          { modeId: params.modeId },
+          `Invalid modeId '${params.modeId}'.`,
+        );
+      }
+      record.session.mode = params.modeId as AgentPermissionMode;
+      queueSessionUpdate(record, client, {
+        sessionUpdate: "current_mode_update",
+        currentModeId: record.session.mode,
+      });
+      queueSessionUpdate(record, client, {
+        sessionUpdate: "config_option_update",
+        configOptions: buildConfigOptions(record.session, record.models),
+      });
+      await record.notifyChain;
+      return {};
+    })
+    .onRequest(acp.methods.agent.session.prompt, async ({ params, client, signal }) => {
+      const record = sessions.get(params.sessionId);
+      if (!record) {
+        throw acp.RequestError.sessionNotFound(params.sessionId);
+      }
+
+      const ac = new AbortController();
+      record.activeAbort = ac;
+      const onReqAbort = () => ac.abort();
+      if (signal.aborted) ac.abort();
+      else signal.addEventListener("abort", onReqAbort, { once: true });
+
+      const userText = promptBlocksToText(params.prompt);
+
+      try {
+        const result = await record.session.runTurn(
+          userText,
+          {
+            onThoughtDelta: (delta) => {
+              queueSessionUpdate(record, client, {
+                sessionUpdate: "agent_thought_chunk",
+                content: { type: "text", text: delta },
+              });
+            },
+            onTextDelta: (delta) => {
+              queueSessionUpdate(record, client, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: delta },
+              });
+            },
+            onToolStart: (ev) => {
+              queueSessionUpdate(record, client, {
+                sessionUpdate: "tool_call",
+                toolCallId: ev.toolCallId,
+                title: ev.title,
+                name: ev.name,
+                kind: ev.kind,
+                status: "pending",
+                rawInput: ev.rawInput,
+                locations: ev.locations?.map((loc) => ({
+                  path: loc.path,
+                  line: loc.line ?? null,
+                })),
+              });
+            },
+            onToolUpdate: (ev) => {
+              queueSessionUpdate(record, client, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: ev.toolCallId,
+                status: ev.status,
+                content: ev.output
+                  ? [
+                      {
+                        type: "content",
+                        content: { type: "text", text: ev.output },
+                      },
+                    ]
+                  : undefined,
+                rawOutput: ev.rawOutput,
+                locations: ev.locations?.map((loc) => ({
+                  path: loc.path,
+                  line: loc.line ?? null,
+                })),
+              });
+            },
+            requestPermission: async (ev): Promise<PermissionDecision> => {
+              // Ensure tool_call notification lands before permission prompt
+              await record.notifyChain;
+              const permReq: acp.RequestPermissionRequest = {
+                sessionId: record.session.id,
+                toolCall: {
+                  toolCallId: ev.toolCallId,
+                  title: ev.title,
+                  name: ev.name,
+                  kind: ev.kind,
+                  rawInput: ev.rawInput,
+                  locations: ev.locations?.map((loc) => ({
+                    path: loc.path,
+                    line: loc.line ?? null,
+                  })),
+                },
+                options: [
+                  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                  { optionId: "allow_always", name: "Always allow", kind: "allow_always" },
+                  { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+                ],
+              };
+              const resp = await client.request<
+                acp.RequestPermissionResponse,
+                acp.RequestPermissionRequest
+              >(
+                acp.CLIENT_METHODS.session_request_permission,
+                permReq,
+                { cancellationSignal: ac.signal, stopWaitingOnCancel: true },
+              );
+
+              if (resp.outcome.outcome === "cancelled") {
+                return "reject_once";
+              }
+              const optId = resp.outcome.optionId;
+              if (
+                optId === "allow_once" ||
+                optId === "allow_always" ||
+                optId === "reject_once" ||
+                optId === "reject_always"
+              ) {
+                return optId;
+              }
+              return "reject_once";
+            },
+          },
+          ac.signal,
+        );
+
+        await record.notifyChain;
+
+        if (result.stopReason === "cancelled") {
+          return { stopReason: "cancelled" as const };
+        }
+        if (result.stopReason === "max_steps") {
+          return { stopReason: "max_turn_requests" as const };
+        }
+        return { stopReason: "end_turn" as const };
+      } catch (err) {
+        if (err instanceof AuthRequiredError || err instanceof VerificationRequiredError) {
+          queueSessionUpdate(record, client, {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: `\n\n**Qwen Web Login / Verification Required**\n\n${err.message}\n\nRun \`qwen-web login\` in your terminal (or complete sign-in/verification directly in the Chrome window), then retry your message.\n`,
+            },
+          });
+          await record.notifyChain;
+          return { stopReason: "end_turn" as const };
+        }
+
+        if (ac.signal.aborted) {
+          await record.notifyChain;
+          return { stopReason: "cancelled" as const };
+        }
+
+        throw acp.RequestError.internalError(undefined, (err as Error).message);
+      } finally {
+        signal.removeEventListener("abort", onReqAbort);
+        if (record.activeAbort === ac) {
+          record.activeAbort = undefined;
+        }
+      }
+    })
+    .onNotification(acp.methods.agent.session.cancel, async ({ params }) => {
+      const record = sessions.get(params.sessionId);
+      record?.activeAbort?.abort();
+    });
+}
+
+export async function runAcpServer(opts?: {
+  cdpUrl?: string;
+  headless?: boolean;
+  defaultModel?: string;
+}): Promise<void> {
+  redirectConsoleToStderr();
+
+  const backend: QwenBackend = isMockBackendEnabled()
+    ? new MockQwenBackend()
+    : new BrowserQwenBackend({ cdpUrl: opts?.cdpUrl, headless: opts?.headless });
+
+  const app = createAcpAgentApp({ backend, defaultModel: opts?.defaultModel });
+
+  const stdoutWeb = Writable.toWeb(process.stdout) as unknown as WritableStream<Uint8Array>;
+  const stdinWeb = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>;
+  const stream = acp.ndJsonStream(stdoutWeb, stdinWeb);
+
+  const connection = app.connect(stream);
+  await connection.closed;
+  await backend.close?.();
+}

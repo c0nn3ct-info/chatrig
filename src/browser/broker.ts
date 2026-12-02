@@ -1,0 +1,334 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { chromium, type Browser } from "playwright-core";
+import {
+  DEFAULT_QWEN_ORIGIN,
+  ensureHarnessDirs,
+  getCdpUrlOverride,
+  getChromePathOverride,
+  getHarnessPaths,
+  isHeadlessMode,
+} from "../config.js";
+import { BrowserUnavailableError } from "../errors.js";
+
+export interface BrowserState {
+  cdpUrl: string;
+  port: number;
+  pid?: number;
+  userDataDir: string;
+  createdAt: string;
+}
+
+export interface AcquiredBrowser {
+  browser: Browser;
+  cdpUrl: string;
+  launchedNew: boolean;
+  close(): Promise<void>;
+}
+
+const MAC_CHROME_CANDIDATES = [
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function findChromeExecutable(): string {
+  const override = getChromePathOverride();
+  if (override) {
+    if (fs.existsSync(override)) return override;
+    throw new BrowserUnavailableError(
+      `QWEN_CHROME_PATH points to non-existent binary: ${override}`,
+    );
+  }
+
+  for (const candidate of MAC_CHROME_CANDIDATES) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  try {
+    const pwPath = chromium.executablePath();
+    if (pwPath && fs.existsSync(pwPath)) {
+      return pwPath;
+    }
+  } catch {
+    // ignore
+  }
+
+  // Fallback check for cached Playwright Chromium binaries on macOS
+  const pwCacheDir = path.join(os.homedir(), "Library/Caches/ms-playwright");
+  if (fs.existsSync(pwCacheDir)) {
+    const dirs = fs
+      .readdirSync(pwCacheDir)
+      .filter((d) => d.startsWith("chromium-"))
+      .sort()
+      .reverse();
+    for (const dir of dirs) {
+      const candidates = [
+        path.join(
+          pwCacheDir,
+          dir,
+          "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        ),
+        path.join(
+          pwCacheDir,
+          dir,
+          "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+        ),
+      ];
+      for (const c of candidates) {
+        if (fs.existsSync(c)) return c;
+      }
+    }
+  }
+
+  throw new BrowserUnavailableError(
+    "Could not find Google Chrome or Playwright Chromium. Install Google Chrome or set QWEN_CHROME_PATH.",
+  );
+}
+
+export async function probeCdpEndpoint(cdpUrl: string, timeoutMs = 1500): Promise<boolean> {
+  try {
+    const base = cdpUrl.replace(/\/+$/, "");
+    const res = await fetch(`${base}/json/version`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return false;
+    const json = (await res.json()) as Record<string, unknown>;
+    return typeof json.webSocketDebuggerUrl === "string" || typeof json.Browser === "string";
+  } catch {
+    return false;
+  }
+}
+
+export function findFreeLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") {
+        server.close(() => reject(new Error("Failed to allocate loopback port.")));
+        return;
+      }
+      const { port } = addr;
+      server.close((err) => {
+        if (err) reject(err);
+        else resolve(port);
+      });
+    });
+  });
+}
+
+export function readSavedBrowserState(): BrowserState | null {
+  const { browserStatePath } = getHarnessPaths();
+  if (!fs.existsSync(browserStatePath)) return null;
+  try {
+    const raw = fs.readFileSync(browserStatePath, "utf8");
+    const parsed = JSON.parse(raw) as BrowserState;
+    if (parsed && typeof parsed.cdpUrl === "string" && typeof parsed.port === "number") {
+      return parsed;
+    }
+  } catch {
+    // ignore corrupt state
+  }
+  return null;
+}
+
+function writeSavedBrowserState(state: BrowserState): void {
+  const paths = ensureHarnessDirs();
+  fs.writeFileSync(paths.browserStatePath, JSON.stringify(state, null, 2), {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  try {
+    fs.chmodSync(paths.browserStatePath, 0o600);
+  } catch {
+    // ignore
+  }
+}
+
+async function withBrokerLock<T>(fn: () => Promise<T>): Promise<T> {
+  const paths = ensureHarnessDirs();
+  const lockPath = path.join(paths.home, "browser.lock");
+  const deadline = Date.now() + 20_000;
+
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, "wx", 0o600);
+      try {
+        fs.writeFileSync(fd, `${process.pid}\n`);
+      } finally {
+        fs.closeSync(fd);
+      }
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST") throw err;
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > 20_000) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        // retry
+      }
+      if (Date.now() > deadline) {
+        try {
+          fs.unlinkSync(lockPath);
+        } catch {
+          // ignore
+        }
+        break;
+      }
+      await sleep(150);
+    }
+  }
+
+  try {
+    return await fn();
+  } finally {
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function getBrokerDiagnostics(): Promise<{
+  chromeExecutable?: string;
+  chromeError?: string;
+  state: BrowserState | null;
+  alive: boolean;
+}> {
+  let chromeExecutable: string | undefined;
+  let chromeError: string | undefined;
+  try {
+    chromeExecutable = findChromeExecutable();
+  } catch (err) {
+    chromeError = (err as Error).message;
+  }
+
+  const cdpOverride = getCdpUrlOverride();
+  const state = readSavedBrowserState();
+  const targetUrl = cdpOverride ?? state?.cdpUrl;
+  const alive = targetUrl ? await probeCdpEndpoint(targetUrl) : false;
+  return { chromeExecutable, chromeError, state, alive };
+}
+
+export async function acquireBrowser(opts?: {
+  cdpUrl?: string;
+  headless?: boolean;
+  initialUrl?: string;
+}): Promise<AcquiredBrowser> {
+  const cdpOverride = opts?.cdpUrl?.trim() || getCdpUrlOverride();
+  if (cdpOverride) {
+    const alive = await probeCdpEndpoint(cdpOverride, 3000);
+    if (!alive) {
+      throw new BrowserUnavailableError(
+        `Cannot reach Chrome CDP endpoint at ${cdpOverride}. Make sure Chrome is running with --remote-debugging-port.`,
+      );
+    }
+    const browser = await chromium.connectOverCDP(cdpOverride);
+    return {
+      browser,
+      cdpUrl: cdpOverride,
+      launchedNew: false,
+      close: async () => {
+        await browser.close().catch(() => {});
+      },
+    };
+  }
+
+  return withBrokerLock(async () => {
+    const existing = readSavedBrowserState();
+    if (existing && (await probeCdpEndpoint(existing.cdpUrl, 1500))) {
+      const browser = await chromium.connectOverCDP(existing.cdpUrl);
+      return {
+        browser,
+        cdpUrl: existing.cdpUrl,
+        launchedNew: false,
+        close: async () => {
+          await browser.close().catch(() => {});
+        },
+      };
+    }
+
+    const paths = ensureHarnessDirs();
+    const executablePath = findChromeExecutable();
+    const port = await findFreeLoopbackPort();
+    const cdpUrl = `http://127.0.0.1:${port}`;
+    const headless = opts?.headless ?? isHeadlessMode();
+
+    const args = [
+      "--remote-debugging-address=127.0.0.1",
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${paths.chromeProfileDir}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-background-timer-throttling",
+      "--disable-renderer-backgrounding",
+      ...(headless ? ["--headless=new"] : []),
+      opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`,
+    ];
+
+    const logFd = fs.openSync(path.join(paths.logsDir, "chrome.log"), "a", 0o600);
+    let childPid: number | undefined;
+    try {
+      const child = spawn(executablePath, args, {
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+      });
+      childPid = child.pid;
+      child.unref();
+    } finally {
+      fs.closeSync(logFd);
+    }
+
+    const deadline = Date.now() + 15_000;
+    let ready = false;
+    while (Date.now() < deadline) {
+      if (await probeCdpEndpoint(cdpUrl, 1000)) {
+        ready = true;
+        break;
+      }
+      await sleep(250);
+    }
+
+    if (!ready) {
+      throw new BrowserUnavailableError(
+        `Launched Chrome (${executablePath}) on port ${port}, but CDP did not become ready within 15s. Check ${path.join(paths.logsDir, "chrome.log")}.`,
+      );
+    }
+
+    writeSavedBrowserState({
+      cdpUrl,
+      port,
+      pid: childPid,
+      userDataDir: paths.chromeProfileDir,
+      createdAt: new Date().toISOString(),
+    });
+
+    const browser = await chromium.connectOverCDP(cdpUrl);
+    return {
+      browser,
+      cdpUrl,
+      launchedNew: true,
+      close: async () => {
+        await browser.close().catch(() => {});
+      },
+    };
+  });
+}
