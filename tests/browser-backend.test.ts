@@ -369,4 +369,175 @@ describe("BrowserQwenBackend CDP edge cases", () => {
     expect(navStatus.authenticated).toBe(false);
     expect(navStatus.reason).toContain("Execution context was destroyed");
   });
+
+  it("sends version 0.3.55, stripped timezone header, and qwen_access_token_state fallback token", async () => {
+    const seenHeaders: Headers[] = [];
+    const env = makeFakeBrowserEnv(async (_url, init) => {
+      seenHeaders.push(new Headers(init?.headers));
+      if (String(_url).includes("/api/v2/chats/new")) {
+        return new Response(
+          JSON.stringify({ success: true, data: { id: "chat-hdr-1" } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      const sse =
+        'data: {"choices":[{"delta":{"role":"assistant","content":"pong","phase":"answer","status":"finished"}}]}\n\n';
+      return new Response(sse, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    });
+
+    // Inject token only in qwen_access_token_state (simulating TokenManager state)
+    const storageMap = new Map<string, string>([
+      [
+        "qwen_access_token_state",
+        JSON.stringify({ version: 1, token: "jwt-from-state-123", expiresAt: Date.now() + 600_000 }),
+      ],
+    ]);
+    (env.fakePage.evaluate as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      async (fn: (arg?: unknown) => unknown, arg?: unknown) => {
+        const prevWindow = (globalThis as Record<string, unknown>).window;
+        const prevDocument = (globalThis as Record<string, unknown>).document;
+        (globalThis as Record<string, unknown>).window = {
+          location: env.fakeLocation,
+          history: { replaceState: vi.fn() },
+          localStorage: {
+            getItem: (k: string) => storageMap.get(k) ?? null,
+          },
+          fetch: async (u: string, init?: RequestInit) => {
+            seenHeaders.push(new Headers(init?.headers));
+            if (u.includes("/api/v2/chats/new")) {
+              return new Response(
+                JSON.stringify({ success: true, data: { id: "chat-hdr-1" } }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(
+              'data: {"choices":[{"delta":{"role":"assistant","content":"pong","phase":"answer","status":"finished"}}]}\n\n',
+              { status: 200, headers: { "content-type": "text/event-stream" } },
+            );
+          },
+          ...Object.fromEntries(env.bindings.entries()),
+        };
+        (globalThis as Record<string, unknown>).document = {
+          readyState: "complete",
+          querySelector: () => null,
+        };
+        try {
+          return await fn(arg);
+        } finally {
+          (globalThis as Record<string, unknown>).window = prevWindow;
+          (globalThis as Record<string, unknown>).document = prevDocument;
+        }
+      },
+    );
+
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+    const backend = new BrowserQwenBackend();
+    const chatId = await backend.createChat("qwen3.7-plus");
+    expect(chatId).toBe("chat-hdr-1");
+
+    const turn = await backend.streamTurn(
+      {
+        chatId,
+        parentId: null,
+        model: "qwen3.7-plus",
+        content: "ping",
+        thinking: "disabled",
+        autoSearch: false,
+      },
+      {},
+    );
+    expect(turn.answer).toBe("pong");
+    expect(seenHeaders.length).toBe(2);
+
+    for (const h of seenHeaders) {
+      expect(h.get("version")).toBe("0.3.55");
+      expect(h.get("source")).toBe("web");
+      expect(h.get("authorization")).toBe("Bearer jwt-from-state-123");
+      const tz = h.get("timezone") ?? "";
+      expect(tz).toMatch(/GMT[+-]\d{4}$/);
+      expect(tz).not.toContain("(");
+      expect(tz).not.toContain(")");
+    }
+  });
+
+  it("proactively refreshes expired 15-minute access token via https://auth.qwen.ai/api/v2/auths/refresh", async () => {
+    const requestedUrls: string[] = [];
+    const seenAuthHeaders: Array<string | null> = [];
+    const env = makeFakeBrowserEnv(async () => new Response("{}", { status: 200 }));
+
+    const storageMap = new Map<string, string>([
+      ["token", "expired-jwt-old"],
+      [
+        "qwen_access_token_state",
+        JSON.stringify({ version: 1, token: "expired-jwt-old", expiresAt: Date.now() - 10_000 }),
+      ],
+    ]);
+
+    (env.fakePage.evaluate as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      async (fn: (arg?: unknown) => unknown, arg?: unknown) => {
+        const prevWindow = (globalThis as Record<string, unknown>).window;
+        const prevDocument = (globalThis as Record<string, unknown>).document;
+        (globalThis as Record<string, unknown>).window = {
+          location: {
+            href: "https://chat.qwen.ai/",
+            pathname: "/",
+            hostname: "chat.qwen.ai",
+            origin: "https://chat.qwen.ai",
+          },
+          history: { replaceState: vi.fn() },
+          localStorage: {
+            getItem: (k: string) => storageMap.get(k) ?? null,
+            setItem: (k: string, v: string) => {
+              storageMap.set(k, v);
+            },
+          },
+          fetch: async (u: string, init?: RequestInit) => {
+            requestedUrls.push(u);
+            const h = new Headers(init?.headers);
+            seenAuthHeaders.push(h.get("authorization"));
+            if (u === "https://auth.qwen.ai/api/v2/auths/refresh") {
+              expect(h.get("x-request-origin")).toBe("https://chat.qwen.ai");
+              return new Response(
+                JSON.stringify({
+                  success: true,
+                  data: {
+                    access_token: "refreshed-jwt-new",
+                    expires_at: Math.floor(Date.now() / 1000) + 900,
+                  },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(
+              JSON.stringify({ success: true, data: [{ id: "c1" }] }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          },
+        };
+        (globalThis as Record<string, unknown>).document = {
+          readyState: "complete",
+          cookie: "aui=user-1",
+          querySelector: () => null,
+        };
+        try {
+          return await fn(arg);
+        } finally {
+          (globalThis as Record<string, unknown>).window = prevWindow;
+          (globalThis as Record<string, unknown>).document = prevDocument;
+        }
+      },
+    );
+
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+    const backend = new BrowserQwenBackend();
+    const auth = await backend.checkAuthStatus();
+    expect(auth).toEqual({ authenticated: true, chatCount: 1 });
+    expect(requestedUrls[0]).toBe("https://auth.qwen.ai/api/v2/auths/refresh");
+    expect(seenAuthHeaders[0]).toBeNull();
+    expect(seenAuthHeaders[1]).toBe("Bearer refreshed-jwt-new");
+    expect(storageMap.get("token")).toBe("refreshed-jwt-new");
+  });
 });

@@ -20,14 +20,11 @@ function detectGitSummary(cwd: string): string | null {
 
 export function formatToolsBlock(tools: ToolSpec[]): string {
   const specs = tools.map((t) => ({
-    type: "function",
-    function: {
-      name: t.name,
-      description: t.description,
-      parameters: t.parameters,
-    },
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
   }));
-  return `<tools>\n${specs.map((s) => JSON.stringify(s)).join("\n")}\n</tools>`;
+  return `<local_tools>\n${specs.map((s) => JSON.stringify(s)).join("\n")}\n</local_tools>`;
 }
 
 export function buildAgentSystemPreamble(
@@ -62,14 +59,14 @@ export function buildAgentSystemPreamble(
     "",
     "Rules:",
     "- Base every claim strictly on observed file contents and tool outputs; never invent file paths, symbol names, or command results.",
-    "- When you need to inspect files, edit code, search, or run commands, emit `<tool_call>` blocks and wait for `<tool_response>` results before continuing or giving your final answer.",
-    "- Emit ONE OR MORE `<tool_call>` blocks using raw XML tags (do NOT wrap `<tool_call>` in markdown code fences):",
-    "<tool_call>",
+    "- IMPORTANT: Local workspace tools are executed by the client harness, NOT by the remote web server. NEVER invoke built-in/native function calls or `<tool_call>` tags — those fail on the remote server. Always use `<local_tool_call>` XML tags as shown below.",
+    "- When you need to inspect files, edit code, search, or run commands, emit ONE OR MORE `<local_tool_call>` blocks using raw XML tags (do NOT wrap them in markdown code fences) and stop immediately to wait for `<local_tool_response>`:",
+    "<local_tool_call>",
     '{"name": "tool_name", "arguments": {"param": "value"}}',
-    "</tool_call>",
+    "</local_tool_call>",
     "- Keep your final response concise and accurate.",
     "",
-    "# Available Tools",
+    "# Available Local Tools",
     formatToolsBlock(activeTools),
   ].join("\n");
 }

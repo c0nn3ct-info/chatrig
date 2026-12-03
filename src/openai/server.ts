@@ -60,17 +60,23 @@ function flattenOpenAiMessages(
   const parts: string[] = [];
 
   if (Array.isArray(tools) && tools.length > 0) {
+    const normalizedTools = tools.map((t) => {
+      if (t && typeof t === "object" && "function" in (t as Record<string, unknown>)) {
+        return (t as Record<string, unknown>).function;
+      }
+      return t;
+    });
     parts.push(
       [
-        "# Tools",
-        "You may call one or more functions to assist with the user query.",
-        "When calling a function, output raw XML tags (do not wrap in markdown fences):",
-        "<tool_call>",
+        "# Local Client Tools",
+        "You may call one or more client functions to assist with the user query.",
+        "IMPORTANT: Do NOT invoke native server function calls or `<tool_call>` tags — emit raw `<local_tool_call>` XML tags (not wrapped in markdown fences) and stop to wait for `<local_tool_response>`:",
+        "<local_tool_call>",
         '{"name": "<function-name>", "arguments": {<args-json-object>}}',
-        "</tool_call>",
-        "<tools>",
-        ...tools.map((t) => JSON.stringify(t)),
-        "</tools>",
+        "</local_tool_call>",
+        "<local_tools>",
+        ...normalizedTools.map((t) => JSON.stringify(t)),
+        "</local_tools>",
       ].join("\n"),
     );
   }
@@ -86,11 +92,11 @@ function flattenOpenAiMessages(
 
     if (role === "tool") {
       parts.push(
-        `<tool_response>\n${JSON.stringify({
+        `<local_tool_response>\n${JSON.stringify({
           tool_call_id: msg.tool_call_id,
           name: msg.name,
           output: text,
-        })}\n</tool_response>`,
+        })}\n</local_tool_response>`,
       );
       continue;
     }
@@ -107,7 +113,9 @@ function flattenOpenAiMessages(
           } catch {
             argsObj = tc.function?.arguments ?? {};
           }
-          blocks.push(`<tool_call>\n${JSON.stringify({ name, arguments: argsObj })}\n</tool_call>`);
+          blocks.push(
+            `<local_tool_call>\n${JSON.stringify({ name, arguments: argsObj })}\n</local_tool_call>`,
+          );
         }
       }
       if (blocks.length > 0) {

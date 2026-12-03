@@ -18,6 +18,7 @@ export interface BrowserState {
   cdpUrl: string;
   port: number;
   pid?: number;
+  headless?: boolean;
   userDataDir: string;
   createdAt: string;
 }
@@ -291,17 +292,33 @@ export async function acquireBrowser(opts?: {
 
   return withBrokerLock(async () => {
     const existing = readSavedBrowserState();
+    const wantsVisibleWindow = opts?.headless === false;
     if (existing && (await probeCdpEndpoint(existing.cdpUrl, 1500))) {
-      await ensureCdpPageTarget(existing.cdpUrl, opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`);
-      const browser = await chromium.connectOverCDP(existing.cdpUrl);
-      return {
-        browser,
-        cdpUrl: existing.cdpUrl,
-        launchedNew: false,
-        close: async () => {
-          await browser.close().catch(() => {});
-        },
-      };
+      if (wantsVisibleWindow && existing.headless === true && existing.pid) {
+        try {
+          process.kill(existing.pid, "SIGTERM");
+        } catch {
+          // ignore
+        }
+        const stopDeadline = Date.now() + 4000;
+        while (Date.now() < stopDeadline) {
+          if (!(await probeCdpEndpoint(existing.cdpUrl, 400))) {
+            break;
+          }
+          await sleep(150);
+        }
+      } else {
+        await ensureCdpPageTarget(existing.cdpUrl, opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`);
+        const browser = await chromium.connectOverCDP(existing.cdpUrl);
+        return {
+          browser,
+          cdpUrl: existing.cdpUrl,
+          launchedNew: false,
+          close: async () => {
+            await browser.close().catch(() => {});
+          },
+        };
+      }
     }
 
     const paths = ensureHarnessDirs();
@@ -355,6 +372,7 @@ export async function acquireBrowser(opts?: {
       cdpUrl,
       port,
       pid: childPid,
+      headless,
       userDataDir: paths.chromeProfileDir,
       createdAt: new Date().toISOString(),
     });

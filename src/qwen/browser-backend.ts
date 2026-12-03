@@ -18,6 +18,7 @@ import {
   buildCompletionRequest,
   buildNewChatRequest,
   parseModelsResponse,
+  QWEN_WEB_CLIENT_VERSION,
   type QwenAuthStatus,
   type QwenBackend,
   type QwenStreamCallbacks,
@@ -228,52 +229,191 @@ export class BrowserQwenBackend implements QwenBackend {
     text: string;
   }> {
     const requestId = randomUUID();
-    return page.evaluate(
-      async ({ apiPath: targetPath, method, body, requestId: reqIdHeader }) => {
-        const headers: Record<string, string> = {
-          accept: "application/json, text/plain, */*",
-          source: "web",
-          timezone: new Date().toString(),
-          "x-request-id": reqIdHeader,
-        };
+    const retryRequestId = randomUUID();
+    const refreshRequestId = randomUUID();
 
-        try {
-          const token = window.localStorage?.getItem("token");
+    return page.evaluate(
+      async ({
+        apiPath: targetPath,
+        method,
+        body,
+        requestId: reqId1,
+        retryRequestId: reqId2,
+        refreshRequestId: refreshReqId,
+        clientVersion,
+      }) => {
+        let forceRefresh = false;
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          let token = "";
+          let expiresAtMs: number | null = null;
+
+          try {
+            const rawToken = window.localStorage?.getItem("token")?.trim() ?? "";
+            if (rawToken && rawToken !== "null" && rawToken !== "undefined") {
+              token =
+                rawToken.startsWith('"') && rawToken.endsWith('"') && rawToken.length > 2
+                  ? rawToken.slice(1, -1).trim()
+                  : rawToken;
+            }
+            const stateRaw = window.localStorage?.getItem("qwen_access_token_state");
+            if (stateRaw) {
+              const parsed = JSON.parse(stateRaw) as { token?: unknown; expiresAt?: unknown };
+              if (!token && typeof parsed?.token === "string") {
+                token = parsed.token.trim();
+              }
+              if (typeof parsed?.expiresAt === "number" && Number.isFinite(parsed.expiresAt)) {
+                expiresAtMs = parsed.expiresAt;
+              }
+            }
+            if (expiresAtMs === null) {
+              const rawAtExp = Number(window.localStorage?.getItem("at_expire_time"));
+              if (Number.isFinite(rawAtExp) && rawAtExp > 0) {
+                expiresAtMs = rawAtExp;
+              }
+            }
+            if (expiresAtMs === null && token && token.split(".").length === 3) {
+              const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+              const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), "=");
+              const jwtPayload = JSON.parse(atob(padded)) as { exp?: unknown };
+              if (typeof jwtPayload?.exp === "number" && Number.isFinite(jwtPayload.exp)) {
+                expiresAtMs = jwtPayload.exp * 1000;
+              }
+            }
+          } catch {
+            // ignore storage/JWT decode errors
+          }
+
+          const cookieStr =
+            typeof document !== "undefined" && typeof document.cookie === "string"
+              ? document.cookie
+              : "";
+          const hasAuthCookie = /(?:^|;\s*)(?:aui|cnaui)=/.test(cookieStr);
+          const isExpiringSoon =
+            Boolean(token) && expiresAtMs !== null && expiresAtMs - Date.now() < 180_000;
+
+          if (forceRefresh || isExpiringSoon || (!token && hasAuthCookie)) {
+            try {
+              const host = window.location?.hostname ?? "chat.qwen.ai";
+              const authOrigin = host.endsWith(".com")
+                ? "https://auth.qwen.com"
+                : "https://auth.qwen.ai";
+              const reqOrigin = window.location?.origin ?? "https://chat.qwen.ai";
+              const rRes = await window.fetch(`${authOrigin}/api/v2/auths/refresh`, {
+                method: "GET",
+                credentials: "include",
+                headers: {
+                  accept: "application/json",
+                  version: clientVersion,
+                  source: "web",
+                  timezone: new Date().toString().replace(/\s*\(.+\)$/, ""),
+                  "x-request-id": refreshReqId,
+                  "x-request-origin": reqOrigin,
+                },
+              });
+              if (rRes.ok) {
+                const rJson = (await rRes.json()) as {
+                  success?: unknown;
+                  data?: { access_token?: unknown; expires_at?: unknown };
+                };
+                const newToken =
+                  rJson?.success === true && typeof rJson?.data?.access_token === "string"
+                    ? rJson.data.access_token.trim()
+                    : "";
+                if (newToken) {
+                  token = newToken;
+                  let newExpMs =
+                    typeof rJson?.data?.expires_at === "number"
+                      ? rJson.data.expires_at * 1000
+                      : 0;
+                  if (!newExpMs && newToken.split(".").length === 3) {
+                    try {
+                      const b64 = newToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+                      const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), "=");
+                      const jwtPayload = JSON.parse(atob(padded)) as { exp?: unknown };
+                      if (typeof jwtPayload?.exp === "number") {
+                        newExpMs = jwtPayload.exp * 1000;
+                      }
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  if (!newExpMs) newExpMs = Date.now() + 900_000;
+                  window.localStorage?.setItem("token", newToken);
+                  window.localStorage?.setItem("at_expire_time", String(newExpMs));
+                  window.localStorage?.setItem(
+                    "qwen_access_token_state",
+                    JSON.stringify({
+                      version: 1,
+                      stateId: refreshReqId,
+                      token: newToken,
+                      expiresAt: newExpMs,
+                      updatedAt: Date.now(),
+                      sourceId: "qwen-browser-harness",
+                    }),
+                  );
+                }
+              }
+            } catch {
+              // ignore refresh network errors
+            }
+          }
+
+          const headers: Record<string, string> = {
+            accept: "application/json, text/plain, */*",
+            version: clientVersion,
+            source: "web",
+            timezone: new Date().toString().replace(/\s*\(.+\)$/, ""),
+            "x-request-id": attempt === 0 ? reqId1 : reqId2,
+          };
+
           if (token && token !== "null" && token !== "undefined") {
             headers.authorization = token.startsWith("Bearer ") ? token : `Bearer ${token}`;
           }
-        } catch {
-          // ignore localStorage access errors
+          if (method === "POST") {
+            headers["content-type"] = "application/json";
+          }
+
+          const res = await window.fetch(targetPath, {
+            method: method ?? "GET",
+            credentials: "include",
+            headers,
+            body: body !== undefined ? JSON.stringify(body) : undefined,
+          });
+
+          const contentType = res.headers.get("content-type") ?? "";
+          const text = await res.text();
+          if (attempt === 0 && text.toLowerCase().includes("token has expired")) {
+            forceRefresh = true;
+            continue;
+          }
+
+          let json: unknown;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            json = undefined;
+          }
+          return {
+            status: res.status,
+            contentType,
+            url: res.url,
+            json,
+            text,
+          };
         }
 
-        if (method === "POST") {
-          headers["content-type"] = "application/json";
-        }
-
-        const res = await window.fetch(targetPath, {
-          method: method ?? "GET",
-          credentials: "include",
-          headers,
-          body: body !== undefined ? JSON.stringify(body) : undefined,
-        });
-
-        const contentType = res.headers.get("content-type") ?? "";
-        const text = await res.text();
-        let json: unknown;
-        try {
-          json = JSON.parse(text);
-        } catch {
-          json = undefined;
-        }
-        return {
-          status: res.status,
-          contentType,
-          url: res.url,
-          json,
-          text,
-        };
+        throw new Error("Unreachable fetch loop exit");
       },
-      { apiPath, method: init?.method ?? "GET", body: init?.body, requestId },
+      {
+        apiPath,
+        method: init?.method ?? "GET",
+        body: init?.body,
+        requestId,
+        retryRequestId,
+        refreshRequestId,
+        clientVersion: QWEN_WEB_CLIENT_VERSION,
+      },
     );
   }
 
@@ -487,6 +627,8 @@ export class BrowserQwenBackend implements QwenBackend {
 
     const reqId = randomUUID();
     const requestId = randomUUID();
+    const retryRequestId = randomUUID();
+    const refreshRequestId = randomUUID();
     const body = buildCompletionRequest({
       chatId: params.chatId,
       parentId: params.parentId,
@@ -550,7 +692,16 @@ export class BrowserQwenBackend implements QwenBackend {
     // Kick off in-page streaming fetch (do not await reader inside evaluate return; it streams via binding)
     const evalPromise = page
       .evaluate(
-        async ({ reqId: id, requestId: reqIdHeader, chatId, payload, bindingName }) => {
+        async ({
+          reqId: id,
+          requestId: reqId1,
+          retryRequestId: reqId2,
+          refreshRequestId: refreshReqId,
+          chatId,
+          payload,
+          bindingName,
+          clientVersion,
+        }) => {
           const w = window as unknown as Record<string, unknown> & {
             __qwenAborts?: Map<string, AbortController>;
           };
@@ -566,57 +717,160 @@ export class BrowserQwenBackend implements QwenBackend {
               window.history.replaceState(null, "", `/c/${chatId}`);
             }
 
-            const headers: Record<string, string> = {
-              accept: "application/json",
-              "content-type": "application/json",
-              source: "web",
-              "x-accel-buffering": "no",
-              timezone: new Date().toString(),
-              "x-request-id": reqIdHeader,
-            };
+            let res: Response | null = null;
+            let contentType = "";
+            let forceRefresh = false;
 
-            try {
-              const token = window.localStorage?.getItem("token");
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              let token = "";
+              let expiresAtMs: number | null = null;
+
+              try {
+                const rawToken = window.localStorage?.getItem("token")?.trim() ?? "";
+                if (rawToken && rawToken !== "null" && rawToken !== "undefined") {
+                  token =
+                    rawToken.startsWith('"') && rawToken.endsWith('"') && rawToken.length > 2
+                      ? rawToken.slice(1, -1).trim()
+                      : rawToken;
+                }
+                const stateRaw = window.localStorage?.getItem("qwen_access_token_state");
+                if (stateRaw) {
+                  const parsedState = JSON.parse(stateRaw) as {
+                    token?: unknown;
+                    expiresAt?: unknown;
+                  };
+                  if (!token && typeof parsedState?.token === "string") {
+                    token = parsedState.token.trim();
+                  }
+                  if (
+                    typeof parsedState?.expiresAt === "number" &&
+                    Number.isFinite(parsedState.expiresAt)
+                  ) {
+                    expiresAtMs = parsedState.expiresAt;
+                  }
+                }
+                if (expiresAtMs === null) {
+                  const rawAtExp = Number(window.localStorage?.getItem("at_expire_time"));
+                  if (Number.isFinite(rawAtExp) && rawAtExp > 0) {
+                    expiresAtMs = rawAtExp;
+                  }
+                }
+                if (expiresAtMs === null && token && token.split(".").length === 3) {
+                  const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+                  const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), "=");
+                  const jwtPayload = JSON.parse(atob(padded)) as { exp?: unknown };
+                  if (typeof jwtPayload?.exp === "number" && Number.isFinite(jwtPayload.exp)) {
+                    expiresAtMs = jwtPayload.exp * 1000;
+                  }
+                }
+              } catch {
+                // ignore
+              }
+
+              const cookieStr =
+                typeof document !== "undefined" && typeof document.cookie === "string"
+                  ? document.cookie
+                  : "";
+              const hasAuthCookie = /(?:^|;\s*)(?:aui|cnaui)=/.test(cookieStr);
+              const isExpiringSoon =
+                Boolean(token) && expiresAtMs !== null && expiresAtMs - Date.now() < 180_000;
+
+              if (forceRefresh || isExpiringSoon || (!token && hasAuthCookie)) {
+                try {
+                  const host = window.location?.hostname ?? "chat.qwen.ai";
+                  const authOrigin = host.endsWith(".com")
+                    ? "https://auth.qwen.com"
+                    : "https://auth.qwen.ai";
+                  const reqOrigin = window.location?.origin ?? "https://chat.qwen.ai";
+                  const rRes = await window.fetch(`${authOrigin}/api/v2/auths/refresh`, {
+                    method: "GET",
+                    credentials: "include",
+                    headers: {
+                      accept: "application/json",
+                      version: clientVersion,
+                      source: "web",
+                      timezone: new Date().toString().replace(/\s*\(.+\)$/, ""),
+                      "x-request-id": refreshReqId,
+                      "x-request-origin": reqOrigin,
+                    },
+                    signal: ac.signal,
+                  });
+                  if (rRes.ok) {
+                    const rJson = (await rRes.json()) as {
+                      success?: unknown;
+                      data?: { access_token?: unknown; expires_at?: unknown };
+                    };
+                    const newToken =
+                      rJson?.success === true && typeof rJson?.data?.access_token === "string"
+                        ? rJson.data.access_token.trim()
+                        : "";
+                    if (newToken) {
+                      token = newToken;
+                      let newExpMs =
+                        typeof rJson?.data?.expires_at === "number"
+                          ? rJson.data.expires_at * 1000
+                          : 0;
+                      if (!newExpMs && newToken.split(".").length === 3) {
+                        try {
+                          const b64 = newToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+                          const padded = b64.padEnd(b64.length + ((4 - (b64.length % 4)) % 4), "=");
+                          const jwtPayload = JSON.parse(atob(padded)) as { exp?: unknown };
+                          if (typeof jwtPayload?.exp === "number") {
+                            newExpMs = jwtPayload.exp * 1000;
+                          }
+                        } catch {
+                          // ignore
+                        }
+                      }
+                      if (!newExpMs) newExpMs = Date.now() + 900_000;
+                      window.localStorage?.setItem("token", newToken);
+                      window.localStorage?.setItem("at_expire_time", String(newExpMs));
+                      window.localStorage?.setItem(
+                        "qwen_access_token_state",
+                        JSON.stringify({
+                          version: 1,
+                          stateId: refreshReqId,
+                          token: newToken,
+                          expiresAt: newExpMs,
+                          updatedAt: Date.now(),
+                          sourceId: "qwen-browser-harness",
+                        }),
+                      );
+                    }
+                  }
+                } catch {
+                  // ignore refresh errors
+                }
+              }
+
+              const headers: Record<string, string> = {
+                accept: "application/json",
+                "content-type": "application/json",
+                version: clientVersion,
+                source: "web",
+                "x-accel-buffering": "no",
+                timezone: new Date().toString().replace(/\s*\(.+\)$/, ""),
+                "x-request-id": attempt === 0 ? reqId1 : reqId2,
+              };
+
               if (token && token !== "null" && token !== "undefined") {
                 headers.authorization = token.startsWith("Bearer ") ? token : `Bearer ${token}`;
               }
-            } catch {
-              // ignore
-            }
 
-            const res = await window.fetch(
-              `/api/v2/chat/completions?chat_id=${encodeURIComponent(chatId)}`,
-              {
-                method: "POST",
-                credentials: "include",
-                headers,
-                body: JSON.stringify(payload),
-                signal: ac.signal,
-              },
-            );
+              res = await window.fetch(
+                `/api/v2/chat/completions?chat_id=${encodeURIComponent(chatId)}`,
+                {
+                  method: "POST",
+                  credentials: "include",
+                  headers,
+                  body: JSON.stringify(payload),
+                  signal: ac.signal,
+                },
+              );
 
-            const contentType = res.headers.get("content-type") ?? "";
-            if (!res.ok || contentType.includes("text/html")) {
-              const text = await res.text();
-              await emit({
-                reqId: id,
-                type: "http_error",
-                status: res.status,
-                contentType,
-                body: text.slice(0, 4000),
-              });
-              return;
-            }
-
-            if (contentType.includes("application/json")) {
-              const text = await res.text();
-              let parsed: Record<string, unknown> | undefined;
-              try {
-                parsed = JSON.parse(text) as Record<string, unknown>;
-              } catch {
-                parsed = undefined;
-              }
-              if (!parsed || parsed.success === false || parsed.error || parsed.code) {
+              contentType = res.headers.get("content-type") ?? "";
+              if (!res.ok || contentType.includes("text/html")) {
+                const text = await res.text();
                 await emit({
                   reqId: id,
                   type: "http_error",
@@ -626,12 +880,38 @@ export class BrowserQwenBackend implements QwenBackend {
                 });
                 return;
               }
-              await emit({ reqId: id, type: "line", line: `data: ${text}` });
-              await emit({ reqId: id, type: "end" });
-              return;
+
+              if (contentType.includes("application/json")) {
+                const text = await res.text();
+                if (attempt === 0 && text.toLowerCase().includes("token has expired")) {
+                  forceRefresh = true;
+                  continue;
+                }
+                let parsed: Record<string, unknown> | undefined;
+                try {
+                  parsed = JSON.parse(text) as Record<string, unknown>;
+                } catch {
+                  parsed = undefined;
+                }
+                if (!parsed || parsed.success === false || parsed.error || parsed.code) {
+                  await emit({
+                    reqId: id,
+                    type: "http_error",
+                    status: res.status,
+                    contentType,
+                    body: text.slice(0, 4000),
+                  });
+                  return;
+                }
+                await emit({ reqId: id, type: "line", line: `data: ${text}` });
+                await emit({ reqId: id, type: "end" });
+                return;
+              }
+
+              break;
             }
 
-            if (!res.body) {
+            if (!res || !res.body) {
               await emit({
                 reqId: id,
                 type: "error",
@@ -678,7 +958,16 @@ export class BrowserQwenBackend implements QwenBackend {
             w.__qwenAborts.delete(id);
           }
         },
-        { reqId, requestId, chatId: params.chatId, payload: body, bindingName: this.bindingName },
+        {
+          reqId,
+          requestId,
+          retryRequestId,
+          refreshRequestId,
+          chatId: params.chatId,
+          payload: body,
+          bindingName: this.bindingName,
+          clientVersion: QWEN_WEB_CLIENT_VERSION,
+        },
       )
       .catch((err: Error) => {
         if (this.streamListeners.has(reqId)) {

@@ -482,6 +482,10 @@ export function createAcpAgentApp(opts: {
           ac.signal,
         );
 
+        if (backend.kind === "browser" && !readCachedModelsSync().fresh) {
+          void maybeRefreshModelsInBackground(record, backend, client);
+        }
+
         await record.notifyChain;
 
         if (result.stopReason === "cancelled") {

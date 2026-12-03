@@ -15,8 +15,10 @@ export interface ToolParseError {
 
 export type ExtractedToolCall = ParsedToolCall | ToolParseError;
 
-const OPEN_TAG = "<tool_call>";
-const CLOSE_TAG = "</tool_call>";
+const TAG_PAIRS = [
+  { open: "<local_tool_call>", close: "</local_tool_call>" },
+  { open: "<tool_call>", close: "</tool_call>" },
+] as const;
 
 function longestSuffixPrefixMatch(text: string, prefixTarget: string): number {
   const maxLen = Math.min(text.length, prefixTarget.length - 1);
@@ -29,12 +31,12 @@ function longestSuffixPrefixMatch(text: string, prefixTarget: string): number {
 }
 
 /**
- * Incrementally strips `<tool_call>...</tool_call>` blocks from streamed assistant
- * text so raw tool-call XML/JSON never leaks into user-facing prose output.
+ * Incrementally strips `<local_tool_call>...</local_tool_call>` and `<tool_call>...</tool_call>`
+ * blocks from streamed assistant text so raw tool-call XML/JSON never leaks into user-facing prose.
  */
 export class ToolStreamFilter {
   private buffer = "";
-  private inToolCall = false;
+  private activeCloseTag: string | null = null;
 
   push(chunk: string): string {
     if (!chunk) return "";
@@ -42,26 +44,40 @@ export class ToolStreamFilter {
     let output = "";
 
     while (this.buffer.length > 0) {
-      if (!this.inToolCall) {
-        const openIdx = this.buffer.toLowerCase().indexOf(OPEN_TAG);
-        if (openIdx !== -1) {
-          output += this.buffer.slice(0, openIdx);
-          this.buffer = this.buffer.slice(openIdx + OPEN_TAG.length);
-          this.inToolCall = true;
+      const lower = this.buffer.toLowerCase();
+      if (!this.activeCloseTag) {
+        let earliestIdx = -1;
+        let matchedPair: (typeof TAG_PAIRS)[number] | null = null;
+        for (const pair of TAG_PAIRS) {
+          const idx = lower.indexOf(pair.open);
+          if (idx !== -1 && (earliestIdx === -1 || idx < earliestIdx)) {
+            earliestIdx = idx;
+            matchedPair = pair;
+          }
+        }
+
+        if (earliestIdx !== -1 && matchedPair) {
+          output += this.buffer.slice(0, earliestIdx);
+          this.buffer = this.buffer.slice(earliestIdx + matchedPair.open.length);
+          this.activeCloseTag = matchedPair.close;
           continue;
         }
-        const holdLen = longestSuffixPrefixMatch(this.buffer.toLowerCase(), OPEN_TAG);
+
+        let holdLen = 0;
+        for (const pair of TAG_PAIRS) {
+          holdLen = Math.max(holdLen, longestSuffixPrefixMatch(lower, pair.open));
+        }
         output += this.buffer.slice(0, this.buffer.length - holdLen);
         this.buffer = this.buffer.slice(this.buffer.length - holdLen);
         break;
       } else {
-        const closeIdx = this.buffer.toLowerCase().indexOf(CLOSE_TAG);
+        const closeIdx = lower.indexOf(this.activeCloseTag);
         if (closeIdx !== -1) {
-          this.buffer = this.buffer.slice(closeIdx + CLOSE_TAG.length);
-          this.inToolCall = false;
+          this.buffer = this.buffer.slice(closeIdx + this.activeCloseTag.length);
+          this.activeCloseTag = null;
           continue;
         }
-        const keep = Math.max(0, CLOSE_TAG.length - 1);
+        const keep = Math.max(0, this.activeCloseTag.length - 1);
         if (this.buffer.length > keep) {
           this.buffer = this.buffer.slice(this.buffer.length - keep);
         }
@@ -73,9 +89,9 @@ export class ToolStreamFilter {
   }
 
   flush(): string {
-    if (this.inToolCall) {
+    if (this.activeCloseTag) {
       this.buffer = "";
-      this.inToolCall = false;
+      this.activeCloseTag = null;
       return "";
     }
     const rest = this.buffer;
@@ -121,7 +137,7 @@ function parseXmlFunctionCall(body: string): { name: string; arguments: Record<s
 
 export function extractToolCalls(fullText: string, idPrefix = "tc"): ExtractedToolCall[] {
   const results: ExtractedToolCall[] = [];
-  const regex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  const regex = /<(?:local_)?tool_call>\s*([\s\S]*?)\s*<\/(?:local_)?tool_call>/gi;
   let match: RegExpExecArray | null;
   let index = 0;
 

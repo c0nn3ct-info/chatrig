@@ -81,6 +81,7 @@ export class AgentSession {
 
   chatId?: string;
   lastResponseId: string | null = null;
+  private chatModel?: string;
   private initializedPreamble = false;
   private transcript: TranscriptEntry[] = [];
   private alwaysAllowedKinds = new Set<ToolKind>();
@@ -100,6 +101,7 @@ export class AgentSession {
 
   resetConversation(): void {
     this.chatId = undefined;
+    this.chatModel = undefined;
     this.lastResponseId = null;
     this.initializedPreamble = false;
     this.transcript = [];
@@ -135,19 +137,29 @@ export class AgentSession {
     callbacks: AgentTurnCallbacks,
     signal?: AbortSignal,
   ) {
+    const modelChanged = Boolean(this.chatId && this.chatModel && this.chatModel !== this.model);
+    if (modelChanged) {
+      this.chatId = undefined;
+      this.chatModel = undefined;
+      this.lastResponseId = null;
+      this.initializedPreamble = false;
+    }
+
+    const hadExistingChat = Boolean(this.chatId);
     const isFirstMessageInChat = !this.chatId || !this.initializedPreamble;
     if (!this.chatId) {
       this.chatId = await this.backend.createChat(this.model);
+      this.chatModel = this.model;
       this.lastResponseId = null;
       this.initializedPreamble = false;
     }
 
     const payloadContent = isFirstMessageInChat
-      ? `${buildAgentSystemPreamble(this.cwd, this.mode)}\n\n${messageText}`
+      ? this.formatContextReplayPrompt(messageText)
       : messageText;
 
-    const filter = new ToolStreamFilter();
     const runStream = async (chatId: string, parentId: string | null, content: string) => {
+      const filter = new ToolStreamFilter();
       let emittedText = "";
       const res = await this.backend.streamTurn(
         {
@@ -186,6 +198,7 @@ export class AgentSession {
     try {
       const outcome = await runStream(this.chatId, this.lastResponseId, payloadContent);
       this.initializedPreamble = true;
+      this.chatModel = this.model;
       if (outcome.res.responseId) {
         this.lastResponseId = outcome.res.responseId;
       }
@@ -196,24 +209,44 @@ export class AgentSession {
         err instanceof VerificationRequiredError ||
         signal?.aborted
       ) {
+        if (!this.initializedPreamble) {
+          this.chatId = undefined;
+          this.chatModel = undefined;
+          this.lastResponseId = null;
+        }
         throw err;
       }
 
-      // If reusing an existing chat failed (e.g. model switched or upstream reset), spin up a fresh chat with replay context once
-      if (!isFirstMessageInChat) {
-        const freshChatId = await this.backend.createChat(this.model);
-        this.chatId = freshChatId;
+      // If reusing an existing chat failed (e.g. deleted chat or upstream reset), spin up a fresh chat with replay context once
+      if (hadExistingChat) {
+        this.chatId = undefined;
+        this.chatModel = undefined;
         this.lastResponseId = null;
         this.initializedPreamble = false;
+        const freshChatId = await this.backend.createChat(this.model);
+        this.chatId = freshChatId;
+        this.chatModel = this.model;
         const replayContent = this.formatContextReplayPrompt(messageText);
-        const outcome = await runStream(freshChatId, null, replayContent);
-        this.initializedPreamble = true;
-        if (outcome.res.responseId) {
-          this.lastResponseId = outcome.res.responseId;
+        try {
+          const outcome = await runStream(freshChatId, null, replayContent);
+          this.initializedPreamble = true;
+          if (outcome.res.responseId) {
+            this.lastResponseId = outcome.res.responseId;
+          }
+          return outcome;
+        } catch (retryErr) {
+          this.chatId = undefined;
+          this.chatModel = undefined;
+          this.lastResponseId = null;
+          this.initializedPreamble = false;
+          throw retryErr;
         }
-        return outcome;
       }
 
+      this.chatId = undefined;
+      this.chatModel = undefined;
+      this.lastResponseId = null;
+      this.initializedPreamble = false;
       throw err;
     }
   }
@@ -299,7 +332,6 @@ export class AgentSession {
       }
 
       steps += 1;
-      this.transcript.push({ role: "user", content: nextMessage });
 
       const { res, emittedText } = await this.ensureChatAndStream(nextMessage, callbacks, signal);
       aggregatedThought += res.thought;
@@ -307,6 +339,7 @@ export class AgentSession {
         aggregatedText += (aggregatedText ? "\n" : "") + emittedText;
       }
 
+      this.transcript.push({ role: "user", content: nextMessage });
       this.transcript.push({ role: "assistant", content: res.answer });
 
       if (res.aborted || signal?.aborted) {
@@ -348,11 +381,11 @@ export class AgentSession {
 
         if (!call.ok) {
           responseBlocks.push(
-            `<tool_response>\n${JSON.stringify({
+            `<local_tool_response>\n${JSON.stringify({
               id: call.id,
               ok: false,
               error: call.error,
-            })}\n</tool_response>`,
+            })}\n</local_tool_response>`,
           );
           continue;
         }
@@ -380,12 +413,12 @@ export class AgentSession {
             locations: meta.locations,
           });
           responseBlocks.push(
-            `<tool_response>\n${JSON.stringify({
+            `<local_tool_response>\n${JSON.stringify({
               id: call.id,
               name: call.name,
               ok: false,
               output: msg,
-            })}\n</tool_response>`,
+            })}\n</local_tool_response>`,
           );
           continue;
         }
@@ -408,16 +441,16 @@ export class AgentSession {
         });
 
         responseBlocks.push(
-          `<tool_response>\n${JSON.stringify({
+          `<local_tool_response>\n${JSON.stringify({
             id: call.id,
             name: call.name,
             ok: execRes.ok,
             output: execRes.output,
-          })}\n</tool_response>`,
+          })}\n</local_tool_response>`,
         );
       }
 
-      nextMessage = `${responseBlocks.join("\n\n")}\n\nContinue based on the tool outputs above. If more tool calls are needed, emit <tool_call> blocks; otherwise give your final answer.`;
+      nextMessage = `${responseBlocks.join("\n\n")}\n\nContinue based on the tool outputs above. If more tool calls are needed, emit <local_tool_call> blocks (never native function calls); otherwise give your final answer.`;
     }
 
     return {

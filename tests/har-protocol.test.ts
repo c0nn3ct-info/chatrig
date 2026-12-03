@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
+import { extractToolCalls } from "../src/agent/tool-parser.js";
 import {
   buildCompletionRequest,
   buildNewChatRequest,
+  formatQwenTimezoneHeader,
   parseModelsResponse,
   QwenSseAccumulator,
 } from "../src/qwen/protocol.js";
@@ -138,5 +140,47 @@ describe("chat.qwen.ai HAR protocol fidelity", () => {
     });
     expect(variantB).toHaveLength(1);
     expect(variantB[0].id).toBe("qwen4-max");
+  });
+
+  it("strips parenthetical timezone names in formatQwenTimezoneHeader", () => {
+    const fakeDate = {
+      toString: () => "Thu Dec 03 2026 12:08:34 GMT+0100 (Central European Standard Time)",
+    } as unknown as Date;
+    expect(formatQwenTimezoneHeader(fakeDate)).toBe("Thu Dec 03 2026 12:08:34 GMT+0100");
+  });
+
+  it("accumulates streaming delta.function_call chunks (including wrapped arguments) without leaking to onTextDelta", () => {
+    const lines = [
+      'data: {"response.created":{"chat_id":"c1","parent_id":"p1","response_id":"r1"}}',
+      'data: {"choices":[{"delta":{"role":"assistant","content":"","phase":"answer","status":"typing","function_call":{"name":"list_dir","arguments":""}}}],"response_id":"r1"}',
+      'data: {"choices":[{"delta":{"role":"assistant","content":"","phase":"answer","status":"typing","function_call":{"name":"list_dir","arguments":"{\\"arguments\\": "}}}],"response_id":"r1"}',
+      'data: {"choices":[{"delta":{"role":"assistant","content":"","phase":"answer","status":"typing","function_call":{"name":"list_dir","arguments":"{\\"path\\": \\"src\\"}}"}}}],"response_id":"r1"}',
+      'data: {"choices":[{"delta":{"role":"assistant","content":"","phase":"answer","status":"typing","function_call":{"name":"list_dir","arguments":""}}}],"response_id":"r1"}',
+      'data: {"choices":[{"delta":{"role":"assistant","content":"","phase":"answer","status":"typing","function_call":{"name":"list_dir","arguments":"{\\"path\\": \\"tests\\"}"}}}],"response_id":"r1"}',
+      'data: {"choices":[{"delta":{"role":"assistant","content":"","phase":"answer","status":"finished"}}],"response_id":"r1"}',
+    ];
+
+    const streamedText: string[] = [];
+    const acc = new QwenSseAccumulator("c1");
+    for (const line of lines) {
+      acc.feedLine(line, { onTextDelta: (d) => streamedText.push(d) });
+    }
+
+    const res = acc.result();
+    expect(streamedText.join("")).toBe("");
+    expect(res.functionCalls).toHaveLength(2);
+
+    const parsedCalls = extractToolCalls(res.answer);
+    expect(parsedCalls).toHaveLength(2);
+    expect(parsedCalls[0]).toMatchObject({
+      ok: true,
+      name: "list_dir",
+      arguments: { path: "src" },
+    });
+    expect(parsedCalls[1]).toMatchObject({
+      ok: true,
+      name: "list_dir",
+      arguments: { path: "tests" },
+    });
   });
 });

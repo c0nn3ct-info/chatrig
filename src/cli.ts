@@ -146,6 +146,10 @@ async function runSingleTurnCli(
     } else if (result.stopReason === "max_steps") {
       process.stderr.write(pc.yellow("[stopped: reached max tool steps]\n"));
     }
+
+    if (session.backend.kind === "browser" && !readCachedModelsSync().fresh) {
+      await session.backend.listModels(false).catch(() => {});
+    }
   } finally {
     process.off("SIGINT", onSigInt);
   }
@@ -339,7 +343,26 @@ async function main(): Promise<void> {
     .action(async (cmdOpts: { cdp?: string }) => {
       const paths = getHarnessPaths();
       const diag = await getBrokerDiagnostics();
-      const cached = readCachedModelsSync();
+      let cached = readCachedModelsSync();
+      let authLine = "run `qwen-web login` to verify/sign in";
+
+      if (isMockBackendEnabled()) {
+        authLine = pc.green("mock backend active");
+      } else if (diag.alive || cmdOpts.cdp) {
+        const backend = new BrowserQwenBackend({ cdpUrl: cmdOpts.cdp });
+        try {
+          const auth = await backend.checkAuthStatus();
+          if (auth.authenticated && !cached.fresh) {
+            await backend.listModels(true).catch(() => {});
+            cached = readCachedModelsSync();
+          }
+          authLine = auth.authenticated
+            ? pc.green("authenticated")
+            : pc.yellow(`not authenticated (${auth.reason ?? "unknown"})`);
+        } finally {
+          await backend.close();
+        }
+      }
 
       console.log(pc.bold("Qwen Browser Harness Status"));
       console.log(`Harness home:   ${paths.home}`);
@@ -353,22 +376,7 @@ async function main(): Promise<void> {
       console.log(
         `Cached models:  ${cached.models.length} (${cached.fresh ? "fresh" : "fallback/stale"})`,
       );
-
-      if (isMockBackendEnabled()) {
-        console.log(`Auth status:    ${pc.green("mock backend active")}`);
-      } else if (diag.alive || cmdOpts.cdp) {
-        const backend = new BrowserQwenBackend({ cdpUrl: cmdOpts.cdp });
-        try {
-          const auth = await backend.checkAuthStatus();
-          console.log(
-            `Auth status:    ${auth.authenticated ? pc.green("authenticated") : pc.yellow(`not authenticated (${auth.reason ?? "unknown"})`)}`,
-          );
-        } finally {
-          await backend.close();
-        }
-      } else {
-        console.log("Auth status:    run `qwen-web login` to verify/sign in");
-      }
+      console.log(`Auth status:    ${authLine}`);
 
       console.log("");
       console.log(pc.bold("T3 Code Local ACP Provider Setup:"));

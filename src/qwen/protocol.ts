@@ -5,6 +5,12 @@ import {
   type ThinkingSetting,
 } from "../config.js";
 
+export const QWEN_WEB_CLIENT_VERSION = "0.3.55";
+
+export function formatQwenTimezoneHeader(date: Date = new Date()): string {
+  return date.toString().replace(/\s*\(.+\)$/, "");
+}
+
 export interface QwenFeatureConfig {
   thinking_enabled: boolean;
   output_schema: "phase";
@@ -73,11 +79,18 @@ export interface QwenUsage {
   };
 }
 
+export interface QwenNativeFunctionCall {
+  id?: string;
+  name: string;
+  arguments: string;
+}
+
 export interface QwenTurnResult {
   chatId: string;
   responseId?: string;
   thought: string;
   answer: string;
+  functionCalls?: QwenNativeFunctionCall[];
   usage?: QwenUsage;
   aborted?: boolean;
 }
@@ -221,6 +234,13 @@ export function buildCompletionRequest(opts: {
   };
 }
 
+export interface QwenDeltaFunctionCallChunk {
+  index?: number;
+  id?: string;
+  name?: string;
+  arguments?: string;
+}
+
 export type ParsedQwenSseEvent =
   | { type: "done" }
   | {
@@ -236,6 +256,7 @@ export type ParsedQwenSseEvent =
       content: string;
       summaryTitle?: string;
       summaryThought?: string;
+      functionCalls?: QwenDeltaFunctionCallChunk[];
       responseId?: string;
       usage?: QwenUsage;
       errorMessage?: string;
@@ -343,6 +364,40 @@ export function parseQwenSseLine(rawLine: string): ParsedQwenSseEvent {
   const responseId = typeof obj.response_id === "string" ? obj.response_id : undefined;
   const usage = obj.usage && typeof obj.usage === "object" ? (obj.usage as QwenUsage) : undefined;
 
+  const functionCalls: QwenDeltaFunctionCallChunk[] = [];
+  if (delta.function_call && typeof delta.function_call === "object") {
+    const fc = delta.function_call as Record<string, unknown>;
+    const id =
+      (typeof fc.id === "string" && fc.id) ||
+      (typeof delta.function_id === "string" && delta.function_id) ||
+      undefined;
+    const name =
+      (typeof fc.name === "string" && fc.name) ||
+      (typeof delta.tool_name === "string" && delta.tool_name) ||
+      undefined;
+    const args = typeof fc.arguments === "string" ? fc.arguments : undefined;
+    if (name !== undefined || args !== undefined) {
+      functionCalls.push({ id, name, arguments: args });
+    }
+  }
+  if (Array.isArray(delta.tool_calls)) {
+    for (const item of delta.tool_calls) {
+      if (!item || typeof item !== "object") continue;
+      const tc = item as Record<string, unknown>;
+      const fn =
+        tc.function && typeof tc.function === "object"
+          ? (tc.function as Record<string, unknown>)
+          : undefined;
+      const index = typeof tc.index === "number" ? tc.index : undefined;
+      const id = typeof tc.id === "string" ? tc.id : undefined;
+      const name = typeof fn?.name === "string" ? fn.name : undefined;
+      const args = typeof fn?.arguments === "string" ? fn.arguments : undefined;
+      if (name !== undefined || args !== undefined || id !== undefined) {
+        functionCalls.push({ index, id, name, arguments: args });
+      }
+    }
+  }
+
   return {
     type: "delta",
     phase,
@@ -350,9 +405,57 @@ export function parseQwenSseLine(rawLine: string): ParsedQwenSseEvent {
     content,
     summaryTitle,
     summaryThought,
+    functionCalls: functionCalls.length > 0 ? functionCalls : undefined,
     responseId,
     usage,
   };
+}
+
+const SERVER_INTERNAL_PHASES = new Set([
+  "thinking_summary",
+  "think",
+  "thinking",
+  "web_search",
+  "search",
+  "code_interpreter",
+]);
+
+function isCompleteJsonObject(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed));
+  } catch {
+    return false;
+  }
+}
+
+function normalizeNativeFunctionCallObject(fc: QwenNativeFunctionCall): Record<string, unknown> {
+  const raw = fc.arguments.trim();
+  if (!raw) {
+    return { name: fc.name, arguments: {} };
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      const keys = Object.keys(obj);
+      if (
+        (keys.length === 1 && keys[0] === "arguments") ||
+        (keys.length === 2 && obj.name === fc.name && "arguments" in obj)
+      ) {
+        const inner = obj.arguments;
+        if (inner && typeof inner === "object" && !Array.isArray(inner)) {
+          return { name: fc.name, arguments: inner };
+        }
+      }
+      return { name: fc.name, arguments: obj };
+    }
+  } catch {
+    // Keep raw string so extractToolCalls reports a self-correcting ToolParseError
+  }
+  return { name: fc.name, arguments: raw };
 }
 
 export class QwenSseAccumulator {
@@ -368,6 +471,10 @@ export class QwenSseAccumulator {
   private lastSummaryThought = "";
   private emittedSummaryBlock = false;
   private finishedAnswer = false;
+  private completedFunctionCalls: QwenNativeFunctionCall[] = [];
+  private activeFunctionCall: QwenNativeFunctionCall | null = null;
+  private indexedToolCalls = new Map<number, QwenNativeFunctionCall>();
+  private splitFunctionCallOnNextArgs = false;
 
   constructor(chatId: string) {
     this.chatId = chatId;
@@ -383,6 +490,98 @@ export class QwenSseAccumulator {
     if (!delta) return;
     this.answer += delta;
     callbacks?.onTextDelta?.(delta);
+  }
+
+  private accumulateFunctionCallChunks(
+    chunks: QwenDeltaFunctionCallChunk[],
+    status?: string,
+  ): void {
+    for (const chunk of chunks) {
+      if (typeof chunk.index === "number") {
+        let existing = this.indexedToolCalls.get(chunk.index);
+        if (!existing) {
+          existing = {
+            id: chunk.id,
+            name: chunk.name ?? "",
+            arguments: "",
+          };
+          this.indexedToolCalls.set(chunk.index, existing);
+        } else {
+          if (chunk.id && !existing.id) existing.id = chunk.id;
+          if (chunk.name && !existing.name) existing.name = chunk.name;
+        }
+        if (chunk.arguments) {
+          existing.arguments += chunk.arguments;
+        }
+        continue;
+      }
+
+      const name = chunk.name?.trim();
+      const argsDelta = chunk.arguments ?? "";
+
+      if (!this.activeFunctionCall) {
+        if (!name) continue;
+        this.activeFunctionCall = {
+          id: chunk.id,
+          name,
+          arguments: argsDelta,
+        };
+        this.splitFunctionCallOnNextArgs = false;
+      } else {
+        const idChanged = Boolean(
+          chunk.id && this.activeFunctionCall.id && chunk.id !== this.activeFunctionCall.id,
+        );
+        const nameChanged = Boolean(name && name !== this.activeFunctionCall.name);
+
+        if (idChanged || nameChanged) {
+          this.completedFunctionCalls.push(this.activeFunctionCall);
+          this.activeFunctionCall = {
+            id: chunk.id,
+            name: name ?? this.activeFunctionCall.name,
+            arguments: argsDelta,
+          };
+          this.splitFunctionCallOnNextArgs = false;
+        } else if (argsDelta === "" && isCompleteJsonObject(this.activeFunctionCall.arguments)) {
+          // Empty arguments after a complete JSON object marks either a trailing status chunk
+          // or the opening frame of a second call to the same function.
+          this.splitFunctionCallOnNextArgs = true;
+        } else if (this.splitFunctionCallOnNextArgs && argsDelta.length > 0) {
+          this.completedFunctionCalls.push(this.activeFunctionCall);
+          this.activeFunctionCall = {
+            id: chunk.id,
+            name: name ?? this.activeFunctionCall.name,
+            arguments: argsDelta,
+          };
+          this.splitFunctionCallOnNextArgs = false;
+        } else {
+          if (chunk.id && !this.activeFunctionCall.id) {
+            this.activeFunctionCall.id = chunk.id;
+          }
+          this.activeFunctionCall.arguments += argsDelta;
+        }
+      }
+
+      if (status === "finished" && this.activeFunctionCall) {
+        this.completedFunctionCalls.push(this.activeFunctionCall);
+        this.activeFunctionCall = null;
+        this.splitFunctionCallOnNextArgs = false;
+      }
+    }
+  }
+
+  private collectFunctionCalls(): QwenNativeFunctionCall[] {
+    const all: QwenNativeFunctionCall[] = [...this.completedFunctionCalls];
+    if (this.activeFunctionCall && this.activeFunctionCall.name) {
+      all.push(this.activeFunctionCall);
+    }
+    const sortedIndices = [...this.indexedToolCalls.keys()].sort((a, b) => a - b);
+    for (const idx of sortedIndices) {
+      const tc = this.indexedToolCalls.get(idx);
+      if (tc && tc.name) {
+        all.push(tc);
+      }
+    }
+    return all;
   }
 
   feedLine(rawLine: string, callbacks?: QwenStreamCallbacks): ParsedQwenSseEvent {
@@ -423,6 +622,10 @@ export class QwenSseAccumulator {
       callbacks?.onUsage?.(evt.usage);
     }
 
+    if (evt.functionCalls && !SERVER_INTERNAL_PHASES.has(evt.phase)) {
+      this.accumulateFunctionCallChunks(evt.functionCalls, evt.status);
+    }
+
     if (evt.phase === "thinking_summary") {
       if (evt.summaryTitle && evt.summaryTitle !== this.lastSummaryTitle) {
         if (evt.summaryTitle.startsWith(this.lastSummaryTitle) && this.lastSummaryTitle.length > 0) {
@@ -457,6 +660,10 @@ export class QwenSseAccumulator {
       return evt;
     }
 
+    if (evt.phase === "web_search" || evt.phase === "search") {
+      return evt;
+    }
+
     if (evt.phase === "answer") {
       if (evt.content) {
         this.emitAnswer(evt.content, callbacks);
@@ -468,7 +675,7 @@ export class QwenSseAccumulator {
       return evt;
     }
 
-    // Other phases (e.g. search / function / custom): preserve answer content if present
+    // Other phases (e.g. tool_call / function_call / custom): preserve answer content if present
     if (evt.content && !this.finishedAnswer) {
       this.emitAnswer(evt.content, callbacks);
     }
@@ -476,11 +683,23 @@ export class QwenSseAccumulator {
   }
 
   result(aborted = false): QwenTurnResult {
+    const functionCalls = this.collectFunctionCalls();
+    let finalAnswer = this.answer;
+    if (functionCalls.length > 0 && !/<(?:local_)?tool_call>/i.test(finalAnswer)) {
+      const blocks = functionCalls.map(
+        (fc) => `<local_tool_call>\n${JSON.stringify(normalizeNativeFunctionCallObject(fc))}\n</local_tool_call>`,
+      );
+      finalAnswer = finalAnswer
+        ? `${finalAnswer}\n${blocks.join("\n")}`
+        : blocks.join("\n");
+    }
+
     return {
       chatId: this.chatId,
       responseId: this.responseId,
       thought: this.thought,
-      answer: this.answer,
+      answer: finalAnswer,
+      functionCalls: functionCalls.length > 0 ? functionCalls : undefined,
       usage: this.usage,
       aborted,
     };
@@ -648,7 +867,9 @@ export class MockQwenBackend implements QwenBackend {
       return acc.result(false);
     }
 
-    const toolRespMatch = /<tool_response>\s*([\s\S]*?)\s*<\/tool_response>/.exec(content);
+    const toolRespMatch = /<(?:local_)?tool_response>\s*([\s\S]*?)\s*<\/(?:local_)?tool_response>/.exec(
+      content,
+    );
     if (toolRespMatch) {
       emitThought("Reviewing tool output.\n");
       const summary = toolRespMatch[1].slice(0, 200);
@@ -665,7 +886,7 @@ export class MockQwenBackend implements QwenBackend {
           content: "hello from qwen mock\n",
         },
       });
-      emitText(`<tool_call>\n${toolJson}\n</tool_call>`);
+      emitText(`<local_tool_call>\n${toolJson}\n</local_tool_call>`);
       return acc.result(false);
     }
 
@@ -677,7 +898,7 @@ export class MockQwenBackend implements QwenBackend {
           command: "echo mock_bash_ok",
         },
       });
-      emitText(`<tool_call>\n${toolJson}\n</tool_call>`);
+      emitText(`<local_tool_call>\n${toolJson}\n</local_tool_call>`);
       return acc.result(false);
     }
 
@@ -687,7 +908,7 @@ export class MockQwenBackend implements QwenBackend {
         name: "get_weather",
         arguments: { city: "Lisbon" },
       });
-      emitText(`<tool_call>\n${toolJson}\n</tool_call>`);
+      emitText(`<local_tool_call>\n${toolJson}\n</local_tool_call>`);
       return acc.result(false);
     }
 

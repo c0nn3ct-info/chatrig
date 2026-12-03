@@ -118,6 +118,7 @@ describe("qwen-web acp end-to-end", () => {
           .join("");
         expect(messageText).toContain("qwen4-max");
         expect(messageText).not.toContain("<tool_call>");
+        expect(messageText).not.toContain("<local_tool_call>");
 
         // Verify session/cancel aborts an active turn cleanly
         const slowPromise = agent.request(acp.methods.agent.session.prompt, {
