@@ -70,3 +70,22 @@ export function buildAgentSystemPreamble(
     formatToolsBlock(activeTools),
   ].join("\n");
 }
+
+export function buildToolFollowUpMessage(
+  userPrompt: string,
+  latestResponses: string[],
+  previousTools: string[],
+): string {
+  const sections = [
+    latestResponses.join("\n\n"),
+    `# Original user request\n${userPrompt}`,
+  ];
+  if (previousTools.length > 0) {
+    sections.push(`# Recent earlier tool calls in this turn\n${previousTools.slice(-12).join("\n")}`);
+  }
+  sections.push(
+    "Continue the original request using the tool results from this turn. Reuse successful results unless you need fresh output. " +
+      "If you still need a tool, emit raw <local_tool_call> blocks instead of native function calls. Otherwise give the final answer.",
+  );
+  return sections.join("\n\n");
+}

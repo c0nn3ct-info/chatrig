@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { AgentPermissionMode, ThinkingSetting } from "../config.js";
 import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
 import type { QwenBackend, QwenUsage } from "../qwen/protocol.js";
-import { buildAgentSystemPreamble } from "./prompt.js";
+import { buildAgentSystemPreamble, buildToolFollowUpMessage } from "./prompt.js";
 import { extractToolCalls, ToolStreamFilter } from "./tool-parser.js";
 import {
   describeToolCall,
@@ -318,6 +318,7 @@ export class AgentSession {
     let aggregatedText = "";
     let aggregatedThought = "";
     let steps = 0;
+    const previousTools: string[] = [];
 
     while (steps < this.maxSteps) {
       if (signal?.aborted) {
@@ -366,6 +367,7 @@ export class AgentSession {
       }
 
       const responseBlocks: string[] = [];
+      const currentTools: string[] = [];
 
       for (const call of toolCalls) {
         if (signal?.aborted) {
@@ -380,6 +382,7 @@ export class AgentSession {
         }
 
         if (!call.ok) {
+          currentTools.push(`${call.id} (invalid tool call)`);
           responseBlocks.push(
             `<local_tool_response>\n${JSON.stringify({
               id: call.id,
@@ -405,6 +408,7 @@ export class AgentSession {
         const perm = await this.checkToolPermission(startEvent, callbacks);
         if (!perm.allowed) {
           const msg = perm.reason ?? "Permission denied.";
+          currentTools.push(`${meta.title} (denied)`);
           callbacks.onToolUpdate?.({
             toolCallId: call.id,
             status: "failed",
@@ -416,6 +420,7 @@ export class AgentSession {
             `<local_tool_response>\n${JSON.stringify({
               id: call.id,
               name: call.name,
+              arguments: call.arguments,
               ok: false,
               output: msg,
             })}\n</local_tool_response>`,
@@ -430,6 +435,7 @@ export class AgentSession {
         });
 
         const execRes = await executeBuiltinTool(call.name, call.arguments, this.cwd, signal);
+        currentTools.push(`${meta.title} (${execRes.ok ? "succeeded" : "failed"})`);
         const finalLocations = execRes.locations ?? meta.locations;
 
         callbacks.onToolUpdate?.({
@@ -444,13 +450,15 @@ export class AgentSession {
           `<local_tool_response>\n${JSON.stringify({
             id: call.id,
             name: call.name,
+            arguments: call.arguments,
             ok: execRes.ok,
             output: execRes.output,
           })}\n</local_tool_response>`,
         );
       }
 
-      nextMessage = `${responseBlocks.join("\n\n")}\n\nContinue based on the tool outputs above. If more tool calls are needed, emit <local_tool_call> blocks (never native function calls); otherwise give your final answer.`;
+      nextMessage = buildToolFollowUpMessage(userPrompt, responseBlocks, previousTools);
+      previousTools.push(...currentTools);
     }
 
     return {

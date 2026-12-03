@@ -116,9 +116,16 @@ describe("Built-in coding tools", () => {
 });
 
 describe("AgentSession multi-step tool loop", () => {
-  it("chains parentId from response_id across tool steps", async () => {
+  it("preserves the task, tool results, and parentId across tool steps", async () => {
     const cwd = makeTempDir();
+    const task = "Read note.txt and run the check command, then report both results.";
+    fs.writeFileSync(path.join(cwd, "note.txt"), "marker: 4217\n");
     const seenCalls: Array<{ chatId: string; parentId: string | null; content: string }> = [];
+    const answers = [
+      'Checking the file.\n<tool_call>\n{"name":"read_file","arguments":{"path":"note.txt"}}\n</tool_call>',
+      '<local_tool_call>\n{"name":"bash","arguments":{"command":"echo check-ok"}}\n</local_tool_call>',
+      "4217 check-ok",
+    ];
 
     const stubBackend: QwenBackend = {
       kind: "mock",
@@ -141,18 +148,11 @@ describe("AgentSession multi-step tool loop", () => {
           content: params.content,
         });
 
-        if (seenCalls.length === 1) {
-          callbacks.onResponseCreated?.({ chatId: params.chatId, responseId: "resp-step-1" });
-          const answer =
-            'Working on it.\n<tool_call>\n{"name":"write_file","arguments":{"path":"out.txt","content":"42"}}\n</tool_call>';
-          callbacks.onTextDelta?.(answer);
-          return { chatId: params.chatId, responseId: "resp-step-1", thought: "", answer };
-        }
-
-        callbacks.onResponseCreated?.({ chatId: params.chatId, responseId: "resp-step-2" });
-        const answer = "All done.";
+        const responseId = `resp-step-${seenCalls.length}`;
+        const answer = answers[seenCalls.length - 1];
+        callbacks.onResponseCreated?.({ chatId: params.chatId, responseId });
         callbacks.onTextDelta?.(answer);
-        return { chatId: params.chatId, responseId: "resp-step-2", thought: "", answer };
+        return { chatId: params.chatId, responseId, thought: "", answer };
       },
     };
 
@@ -163,20 +163,26 @@ describe("AgentSession multi-step tool loop", () => {
     });
 
     const visibleChunks: string[] = [];
-    const res = await session.runTurn("Write out.txt", {
+    const res = await session.runTurn(task, {
       onTextDelta: (d) => visibleChunks.push(d),
     });
 
     expect(res.stopReason).toBe("end_turn");
-    expect(res.steps).toBe(2);
-    expect(seenCalls).toHaveLength(2);
-    expect(seenCalls[0].parentId).toBeNull();
-    expect(seenCalls[1].parentId).toBe("resp-step-1");
-    expect(seenCalls[1].content).toContain("<local_tool_response>");
-    expect(fs.readFileSync(path.join(cwd, "out.txt"), "utf8")).toBe("42");
+    expect(res.steps).toBe(3);
+    expect(seenCalls.map(({ parentId }) => parentId)).toEqual([null, "resp-step-1", "resp-step-2"]);
+    expect(seenCalls.map(({ chatId }) => chatId)).toEqual(["chat-xyz", "chat-xyz", "chat-xyz"]);
+    for (const { content } of seenCalls.slice(1)) {
+      expect(content).toContain(task);
+      expect(content).toContain("<local_tool_response>");
+    }
+    expect(seenCalls[1].content).toContain('"arguments":{"path":"note.txt"}');
+    expect(seenCalls[1].content).toContain("marker: 4217");
+    expect(seenCalls[2].content).toContain("Read note.txt (succeeded)");
+    expect(seenCalls[2].content).toContain('"arguments":{"command":"echo check-ok"}');
+    expect(seenCalls[2].content).toContain("STDOUT:\\ncheck-ok");
     expect(visibleChunks.join("")).not.toContain("<tool_call>");
     expect(visibleChunks.join("")).not.toContain("<local_tool_call>");
-    expect(visibleChunks.join("")).toContain("All done.");
+    expect(visibleChunks.join("")).toContain("4217 check-ok");
   });
 
   it("resets broken chatId after a failed first turn and replays context without duplication on model switch", async () => {
