@@ -138,4 +138,94 @@ describe("qwen-web acp end-to-end", () => {
 
     expect(stderrLogs.join("")).not.toContain("UnhandledPromiseRejection");
   }, 20_000);
+
+  it("resumes an existing chat via the chat config option and renders generated images", async () => {
+    const cwd = makeTempDir();
+    const child = spawn(BIN_PATH, ["acp"], {
+      cwd,
+      env: {
+        HOME: os.homedir(),
+        PATH: "/usr/bin:/bin",
+        QWEN_MOCK_BACKEND: "1",
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const stderrLogs: string[] = [];
+    child.stderr.on("data", (d: Buffer) => stderrLogs.push(d.toString("utf8")));
+
+    const stream = acp.ndJsonStream(
+      Writable.toWeb(child.stdin) as unknown as WritableStream<Uint8Array>,
+      Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>,
+    );
+
+    const updates: acp.SessionNotification[] = [];
+    const clientApp = acp
+      .client({ name: "vitest-acp-client" })
+      .onNotification(acp.methods.client.session.update, async ({ params }) => {
+        updates.push(params);
+      });
+
+    try {
+      await clientApp.connectWith(stream, async (agent) => {
+        await agent.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: {},
+          clientInfo: { name: "vitest", version: "1.0.0" },
+        });
+
+        const sessionRes = await agent.request(acp.methods.agent.session.new, {
+          cwd,
+          mcpServers: [],
+        });
+        const chatOpt = sessionRes.configOptions?.find((o) => o.id === "chat");
+        expect(chatOpt).toBeDefined();
+        expect(chatOpt?.type === "select" && chatOpt.currentValue).toBe("");
+
+        const resumeRes = await agent.request(acp.methods.agent.session.setConfigOption, {
+          sessionId: sessionRes.sessionId,
+          configId: "chat",
+          value: "mock-existing-chat",
+        });
+        const resumedChatOpt = resumeRes.configOptions.find((o) => o.id === "chat");
+        expect(resumedChatOpt?.type === "select" && resumedChatOpt.currentValue).toBe("mock-existing-chat");
+        const resumedModelOpt = resumeRes.configOptions.find((o) => o.id === "model");
+        expect(resumedModelOpt?.type === "select" && resumedModelOpt.currentValue).toBe("qwen3.7-plus");
+
+        updates.length = 0;
+        const promptRes = await agent.request(acp.methods.agent.session.prompt, {
+          sessionId: sessionRes.sessionId,
+          prompt: [{ type: "text", text: "continue the previous topic" }],
+        });
+        expect(promptRes.stopReason).toBe("end_turn");
+        const messageText = updates
+          .filter((u) => u.update.sessionUpdate === "agent_message_chunk")
+          .map((u) => (u.update.sessionUpdate === "agent_message_chunk" && u.update.content.type === "text" ? u.update.content.text : ""))
+          .join("");
+        expect(messageText).toContain("Mock response from qwen3.7-plus");
+
+        // New chat + image generation marker: images must arrive as markdown chunks
+        await agent.request(acp.methods.agent.session.setConfigOption, {
+          sessionId: sessionRes.sessionId,
+          configId: "chat",
+          value: "",
+        });
+        updates.length = 0;
+        const imgRes = await agent.request(acp.methods.agent.session.prompt, {
+          sessionId: sessionRes.sessionId,
+          prompt: [{ type: "text", text: "[GENERATE_IMAGE] a red circle" }],
+        });
+        expect(imgRes.stopReason).toBe("end_turn");
+        const imgText = updates
+          .filter((u) => u.update.sessionUpdate === "agent_message_chunk")
+          .map((u) => (u.update.sessionUpdate === "agent_message_chunk" && u.update.content.type === "text" ? u.update.content.text : ""))
+          .join("");
+        expect(imgText).toContain("![generated image](https://cdn.qwenlm.ai/mock/t2i/");
+      });
+    } finally {
+      child.kill("SIGTERM");
+    }
+
+    expect(stderrLogs.join("")).not.toContain("UnhandledPromiseRejection");
+  }, 20_000);
 });

@@ -17,10 +17,15 @@ import {
 import {
   buildCompletionRequest,
   buildNewChatRequest,
+  parseChatHistoryResponse,
+  parseChatsResponse,
   parseModelsResponse,
   QWEN_WEB_CLIENT_VERSION,
   type QwenAuthStatus,
   type QwenBackend,
+  type QwenChatHistory,
+  type QwenChatSummary,
+  type QwenChatType,
   type QwenStreamCallbacks,
   type QwenStreamTurnParams,
   type QwenTurnResult,
@@ -192,11 +197,14 @@ export class BrowserQwenBackend implements QwenBackend {
         if (href.includes("punish") || href.includes("captcha") || href.includes("baxia")) {
           return true;
         }
-        return Boolean(
-          document.querySelector(
-            '#nc_1_wrapper, .baxia-dialog, iframe[src*="captcha"], iframe[src*="baxia"], iframe[src*="punish"]',
-          ),
+        const el = document.querySelector(
+          '#nc_1_wrapper, .baxia-dialog, iframe[src*="captcha"], iframe[src*="baxia"], iframe[src*="punish"]',
         );
+        if (!el) return false;
+        const style = getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden") return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
       })
       .catch(() => false);
 
@@ -464,13 +472,16 @@ export class BrowserQwenBackend implements QwenBackend {
       }
 
       const challenge = await page
-        .evaluate(() =>
-          Boolean(
-            document.querySelector(
-              '#nc_1_wrapper, .baxia-dialog, iframe[src*="captcha"], iframe[src*="baxia"], iframe[src*="punish"]',
-            ),
-          ),
-        )
+        .evaluate(() => {
+          const el = document.querySelector(
+            '#nc_1_wrapper, .baxia-dialog, iframe[src*="captcha"], iframe[src*="baxia"], iframe[src*="punish"]',
+          );
+          if (!el) return false;
+          const style = getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden") return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        })
         .catch(() => false);
       if (challenge) {
         return {
@@ -584,9 +595,9 @@ export class BrowserQwenBackend implements QwenBackend {
     return cached.models;
   }
 
-  async createChat(modelId: string): Promise<string> {
+  async createChat(modelId: string, chatType: QwenChatType = "t2t"): Promise<string> {
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
-    const reqBody = buildNewChatRequest(modelId);
+    const reqBody = buildNewChatRequest(modelId, Date.now(), chatType);
     const res = await this.fetchJsonInPage(page, "/api/v2/chats/new", {
       method: "POST",
       body: reqBody,
@@ -617,6 +628,70 @@ export class BrowserQwenBackend implements QwenBackend {
     return chatId;
   }
 
+  async listChats(opts?: { page?: number }): Promise<QwenChatSummary[]> {
+    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    const pageNum = Math.max(1, Math.trunc(opts?.page ?? 1));
+    const res = await this.fetchJsonInPage(
+      page,
+      `/api/v2/chats/?page=${pageNum}&exclude_project=true`,
+    );
+    if (res.status !== 200 || !res.json || typeof res.json !== "object") {
+      throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
+    }
+    if ((res.json as Record<string, unknown>).success === false) {
+      throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
+    }
+    return parseChatsResponse(res.json);
+  }
+
+  async getChatHistory(chatId: string): Promise<QwenChatHistory> {
+    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    const res = await this.fetchJsonInPage(
+      page,
+      `/api/v2/chats/${encodeURIComponent(chatId)}`,
+    );
+    if (res.status !== 200 || !res.json || typeof res.json !== "object") {
+      throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
+    }
+    if ((res.json as Record<string, unknown>).success === false) {
+      throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
+    }
+    return parseChatHistoryResponse(res.json, chatId);
+  }
+
+  async downloadImage(url: string): Promise<Buffer> {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+      if (res.ok) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.byteLength > 0) {
+          return buf;
+        }
+      }
+    } catch {
+      // fall through to in-page fetch (CDN may require browser cookies/referer)
+    }
+
+    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    const base64 = await page.evaluate(async (target: string) => {
+      const res = await window.fetch(target, { credentials: "include" });
+      if (!res.ok) {
+        throw new Error(`Image download failed: HTTP ${res.status}`);
+      }
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.byteLength > 25 * 1024 * 1024) {
+        throw new Error("Image is larger than 25 MB.");
+      }
+      let binary = "";
+      const chunkSize = 0x8000;
+      for (let i = 0; i < buf.length; i += chunkSize) {
+        binary += String.fromCharCode(...buf.subarray(i, i + chunkSize));
+      }
+      return btoa(binary);
+    }, url);
+    return Buffer.from(base64, "base64");
+  }
+
   async streamTurn(
     params: QwenStreamTurnParams,
     callbacks: QwenStreamCallbacks,
@@ -636,9 +711,13 @@ export class BrowserQwenBackend implements QwenBackend {
       content: params.content,
       thinking: params.thinking,
       autoSearch: params.autoSearch,
+      chatType: params.chatType,
+      imageModel: params.imageModel,
+      imageSize: params.imageSize,
     });
 
     const acc = new QwenSseAccumulator(params.chatId);
+    acc.imageMode = params.chatType === "t2i";
 
     const onAbort = () => {
       page
@@ -659,31 +738,59 @@ export class BrowserQwenBackend implements QwenBackend {
     let wasAborted = false;
     let resolveStreamDone!: () => void;
 
+    // Some responses (e.g. held/baxed streams) never close after the final frame;
+    // once the accumulator is done, give the stream a short grace period then abort.
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    let graceCompleted = false;
+    const armGrace = () => {
+      if (graceTimer || graceCompleted) return;
+      graceTimer = setTimeout(() => {
+        graceCompleted = true;
+        onAbort();
+      }, 5000);
+    };
+    const clearGrace = () => {
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+    };
+
     const streamDone = new Promise<void>((resolve) => {
       resolveStreamDone = resolve;
       this.streamListeners.set(reqId, (evt) => {
         if (evt.type === "line") {
           acc.feedLine(evt.line, callbacks);
+          if (acc.done) {
+            armGrace();
+          }
           return;
         }
         if (evt.type === "http_error") {
           bridgeError = classifyHttpFailure(evt.status, evt.contentType, evt.body);
           this.streamListeners.delete(reqId);
+          clearGrace();
           resolve();
           return;
         }
         if (evt.type === "error") {
-          if (evt.aborted || signal?.aborted) {
+          if (signal?.aborted) {
+            wasAborted = true;
+          } else if (evt.aborted && graceCompleted) {
+            // grace abort after a complete response: treat as normal end
+          } else if (evt.aborted) {
             wasAborted = true;
           } else {
             bridgeError = new QwenApiError(evt.message);
           }
           this.streamListeners.delete(reqId);
+          clearGrace();
           resolve();
           return;
         }
         if (evt.type === "end") {
           this.streamListeners.delete(reqId);
+          clearGrace();
           resolve();
         }
       });
@@ -974,10 +1081,12 @@ export class BrowserQwenBackend implements QwenBackend {
           bridgeError = new QwenApiError(`Browser execution failed: ${err.message}`);
           this.streamListeners.delete(reqId);
         }
+        clearGrace();
         resolveStreamDone();
       });
 
     await Promise.all([streamDone, evalPromise]);
+    clearGrace();
     signal?.removeEventListener("abort", onAbort);
 
     if (wasAborted || signal?.aborted) {

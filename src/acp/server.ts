@@ -13,7 +13,11 @@ import {
 } from "../config.js";
 import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "../qwen/browser-backend.js";
-import { MockQwenBackend, type QwenBackend } from "../qwen/protocol.js";
+import {
+  MockQwenBackend,
+  type QwenBackend,
+  type QwenChatSummary,
+} from "../qwen/protocol.js";
 
 const VALID_MODES: AgentPermissionMode[] = [
   "full-access",
@@ -27,6 +31,7 @@ const VALID_THINKING: ThinkingSetting[] = ["enabled", "auto", "disabled"];
 interface AcpSessionRecord {
   session: AgentSession;
   models: QwenModelInfo[];
+  chats: QwenChatSummary[];
   activeAbort?: AbortController;
   notifyChain: Promise<void>;
 }
@@ -63,8 +68,31 @@ function mergeCurrentModel(models: QwenModelInfo[], currentModel: string): QwenM
 function buildConfigOptions(
   session: AgentSession,
   models: QwenModelInfo[],
+  chats: QwenChatSummary[],
 ): acp.SessionConfigOption[] {
   const modelList = mergeCurrentModel(models, session.model);
+  const chatOptions: Array<{ value: string; name: string; description: string | null }> = [
+    { value: "", name: "New chat", description: "Start a fresh chat.qwen.ai conversation" },
+  ];
+  const listed = chats.slice(0, 15);
+  if (session.chatId && !listed.some((c) => c.id === session.chatId)) {
+    listed.unshift({
+      id: session.chatId,
+      title: `Current chat (${session.chatId.slice(0, 8)}…)`,
+      chatType: session.chatType,
+    });
+  }
+  for (const c of listed) {
+    const title = c.title.length > 60 ? `${c.title.slice(0, 57)}…` : c.title;
+    const updated = c.updatedAt
+      ? new Date(c.updatedAt * 1000).toISOString().slice(0, 10)
+      : undefined;
+    chatOptions.push({
+      value: c.id,
+      name: title,
+      description: [c.chatType, updated].filter(Boolean).join(" · "),
+    });
+  }
   return [
     {
       id: "model",
@@ -78,6 +106,15 @@ function buildConfigOptions(
         name: m.name,
         description: m.description ?? null,
       })),
+    },
+    {
+      id: "chat",
+      name: "Chat",
+      description: "Continue an existing chat.qwen.ai conversation or start a new one",
+      category: "model_config",
+      type: "select",
+      currentValue: session.chatId ?? "",
+      options: chatOptions,
     },
     {
       id: "thinking",
@@ -192,27 +229,48 @@ async function maybeRefreshModelsInBackground(
   backend: QwenBackend,
   client: acp.AgentContext,
 ): Promise<void> {
-  if (backend.kind !== "browser") return;
-  const cdpOverride = getCdpUrlOverride();
-  const state = readSavedBrowserState();
-  const target = cdpOverride ?? state?.cdpUrl;
-  if (!target) return;
-  const alive = await probeCdpEndpoint(target, 1000);
-  if (!alive) return;
+  if (backend.kind === "browser") {
+    const cdpOverride = getCdpUrlOverride();
+    const state = readSavedBrowserState();
+    const target = cdpOverride ?? state?.cdpUrl;
+    if (!target) return;
+    const alive = await probeCdpEndpoint(target, 1000);
+    if (!alive) return;
 
-  try {
-    const live = await backend.listModels(false);
-    const prevIds = record.models.map((m) => m.id).join(",");
-    const nextIds = live.map((m) => m.id).join(",");
-    if (live.length > 0 && prevIds !== nextIds) {
-      record.models = live;
-      queueSessionUpdate(record, client, {
-        sessionUpdate: "config_option_update",
-        configOptions: buildConfigOptions(record.session, record.models),
-      });
+    try {
+      const live = await backend.listModels(false);
+      const prevIds = record.models.map((m) => m.id).join(",");
+      const nextIds = live.map((m) => m.id).join(",");
+      if (live.length > 0 && prevIds !== nextIds) {
+        record.models = live;
+        queueSessionUpdate(record, client, {
+          sessionUpdate: "config_option_update",
+          configOptions: buildConfigOptions(record.session, record.models, record.chats),
+        });
+      }
+    } catch {
+      // Non-fatal background refresh failure
     }
-  } catch {
-    // Non-fatal background refresh failure
+  }
+
+  if (backend.listChats) {
+    try {
+      const chats = await backend.listChats();
+      const prevIds = record.chats.map((c) => c.id).join(",");
+      const nextIds = chats.map((c) => c.id).join(",");
+      const currentMissing = Boolean(
+        record.session.chatId && !chats.some((c) => c.id === record.session.chatId),
+      );
+      if (nextIds !== prevIds || currentMissing) {
+        record.chats = chats;
+        queueSessionUpdate(record, client, {
+          sessionUpdate: "config_option_update",
+          configOptions: buildConfigOptions(record.session, record.models, record.chats),
+        });
+      }
+    } catch {
+      // Non-fatal background chat list refresh failure
+    }
   }
 }
 
@@ -264,6 +322,7 @@ export function createAcpAgentApp(opts: {
       const record: AcpSessionRecord = {
         session,
         models,
+        chats: [],
         notifyChain: Promise.resolve(),
       };
       sessions.set(sessionId, record);
@@ -273,7 +332,7 @@ export function createAcpAgentApp(opts: {
       return {
         sessionId,
         modes: buildSessionModeState(session.mode),
-        configOptions: buildConfigOptions(session, models),
+        configOptions: buildConfigOptions(session, models, record.chats),
       };
     })
     .onRequest(acp.methods.agent.session.setConfigOption, async ({ params, client }) => {
@@ -282,7 +341,10 @@ export function createAcpAgentApp(opts: {
         throw acp.RequestError.sessionNotFound(params.sessionId);
       }
 
-      if (typeof params.value !== "string" || !params.value.trim()) {
+      if (
+        typeof params.value !== "string" ||
+        (!params.value.trim() && params.configId !== "chat")
+      ) {
         throw acp.RequestError.invalidParams(
           { configId: params.configId },
           "Expected a non-empty string value.",
@@ -316,6 +378,32 @@ export function createAcpAgentApp(opts: {
           record.session.autoSearch = val === "on";
           break;
         }
+        case "chat": {
+          if (val === "" || val === "new") {
+            record.session.resetConversation();
+            break;
+          }
+          try {
+            const history = await record.session.attachChat(val);
+            if (!record.chats.some((c) => c.id === history.chatId)) {
+              record.chats = [
+                {
+                  id: history.chatId,
+                  title: history.title,
+                  chatType: history.chatType,
+                },
+                ...record.chats,
+              ];
+            }
+            record.models = mergeCurrentModel(record.models, record.session.model);
+          } catch (err) {
+            throw acp.RequestError.internalError(
+              { configId: params.configId, value: val },
+              `Failed to resume chat: ${(err as Error).message}`,
+            );
+          }
+          break;
+        }
         case "mode": {
           if (!VALID_MODES.includes(val as AgentPermissionMode)) {
             throw acp.RequestError.invalidParams(
@@ -337,7 +425,7 @@ export function createAcpAgentApp(opts: {
           );
       }
 
-      const configOptions = buildConfigOptions(record.session, record.models);
+      const configOptions = buildConfigOptions(record.session, record.models, record.chats);
       queueSessionUpdate(record, client, {
         sessionUpdate: "config_option_update",
         configOptions,
@@ -363,7 +451,7 @@ export function createAcpAgentApp(opts: {
       });
       queueSessionUpdate(record, client, {
         sessionUpdate: "config_option_update",
-        configOptions: buildConfigOptions(record.session, record.models),
+        configOptions: buildConfigOptions(record.session, record.models, record.chats),
       });
       await record.notifyChain;
       return {};
@@ -482,9 +570,17 @@ export function createAcpAgentApp(opts: {
           ac.signal,
         );
 
-        if (backend.kind === "browser" && !readCachedModelsSync().fresh) {
-          void maybeRefreshModelsInBackground(record, backend, client);
+        if (result.images && result.images.length > 0) {
+          queueSessionUpdate(record, client, {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: `\n\n${result.images.map((url) => `![generated image](${url})`).join("\n")}\n`,
+            },
+          });
         }
+
+        void maybeRefreshModelsInBackground(record, backend, client);
 
         await record.notifyChain;
 

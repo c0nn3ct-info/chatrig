@@ -7,6 +7,11 @@ import {
 
 export const QWEN_WEB_CLIENT_VERSION = "0.3.55";
 
+export const DEFAULT_IMAGE_MODEL = "qwen-image-3.0-pro";
+export const DEFAULT_IMAGE_SIZE = "1:1";
+
+export type QwenChatType = "t2t" | "t2i";
+
 export function formatQwenTimezoneHeader(date: Date = new Date()): string {
   return date.toString().replace(/\s*\(.+\)$/, "");
 }
@@ -17,7 +22,7 @@ export interface QwenFeatureConfig {
   research_mode: "normal";
   auto_thinking: boolean;
   thinking_mode: "Thinking" | "Auto" | "Fast";
-  thinking_format: "summary";
+  thinking_format?: "summary";
   auto_search: boolean;
 }
 
@@ -26,7 +31,7 @@ export interface QwenNewChatRequest {
   models: [string];
   project_id: "";
   timestamp: number;
-  chat_type: "t2t";
+  chat_type: QwenChatType;
   chat_mode: "normal";
 }
 
@@ -42,10 +47,10 @@ export interface QwenCompletionMessage {
   timestamp: number;
   models: [string];
   model: "";
-  chat_type: "t2t";
+  chat_type: QwenChatType;
   feature_config: QwenFeatureConfig;
-  extra: { meta: { subChatType: "t2t" } };
-  sub_chat_type: "t2t";
+  extra: { meta: { subChatType: QwenChatType; size?: string; model?: string } };
+  sub_chat_type: QwenChatType;
   parent_id: string | null;
 }
 
@@ -61,6 +66,7 @@ export interface QwenCompletionRequest {
   parent_id: string | null;
   messages: [QwenCompletionMessage];
   timestamp: number;
+  size?: string;
 }
 
 export interface QwenUsage {
@@ -91,6 +97,7 @@ export interface QwenTurnResult {
   thought: string;
   answer: string;
   functionCalls?: QwenNativeFunctionCall[];
+  images?: string[];
   usage?: QwenUsage;
   aborted?: boolean;
 }
@@ -116,13 +123,50 @@ export interface QwenStreamTurnParams {
   content: string;
   thinking: ThinkingSetting;
   autoSearch: boolean;
+  chatType?: QwenChatType;
+  imageModel?: string;
+  imageSize?: string;
+}
+
+export interface QwenChatSummary {
+  id: string;
+  title: string;
+  chatType: string;
+  updatedAt?: number;
+  createdAt?: number;
+  pinned?: boolean;
+}
+
+export interface QwenChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  parentId: string | null;
+  childrenIds: string[];
+  model?: string;
+  timestamp?: number;
+  images?: string[];
+  extraMeta?: Record<string, unknown>;
+}
+
+export interface QwenChatHistory {
+  chatId: string;
+  title: string;
+  chatType: string;
+  models: string[];
+  currentId: string | null;
+  currentResponseIds: string[];
+  messages: QwenChatMessage[];
 }
 
 export interface QwenBackend {
   readonly kind: "browser" | "mock";
   checkAuthStatus(opts?: { createTabIfMissing?: boolean }): Promise<QwenAuthStatus>;
   listModels(forceRefresh?: boolean): Promise<QwenModelInfo[]>;
-  createChat(modelId: string): Promise<string>;
+  createChat(modelId: string, chatType?: QwenChatType): Promise<string>;
+  listChats?(opts?: { page?: number }): Promise<QwenChatSummary[]>;
+  getChatHistory?(chatId: string): Promise<QwenChatHistory>;
+  downloadImage?(url: string): Promise<Buffer>;
   streamTurn(
     params: QwenStreamTurnParams,
     callbacks: QwenStreamCallbacks,
@@ -171,13 +215,14 @@ export function buildFeatureConfig(
 export function buildNewChatRequest(
   modelId: string,
   nowMs: number = Date.now(),
+  chatType: QwenChatType = "t2t",
 ): QwenNewChatRequest {
   return {
     chatId: "",
     models: [modelId],
     project_id: "",
     timestamp: Math.trunc(nowMs),
-    chat_type: "t2t",
+    chat_type: chatType,
     chat_mode: "normal",
   };
 }
@@ -192,15 +237,30 @@ export function buildCompletionRequest(opts: {
   nowMs?: number;
   fid?: string;
   childId?: string;
+  chatType?: QwenChatType;
+  imageModel?: string;
+  imageSize?: string;
 }): QwenCompletionRequest {
   const nowSec = Math.floor((opts.nowMs ?? Date.now()) / 1000);
   const parentNullable = opts.parentId && opts.parentId.length > 0 ? opts.parentId : null;
   const parentStr = parentNullable ?? "";
   const fid = opts.fid ?? crypto.randomUUID();
   const childId = opts.childId ?? crypto.randomUUID();
-  const featureConfig = buildFeatureConfig(opts.thinking ?? "enabled", opts.autoSearch ?? false);
+  const chatType = opts.chatType ?? "t2t";
+  const isImage = chatType === "t2i";
+  const imageSize = opts.imageSize ?? DEFAULT_IMAGE_SIZE;
+  const featureConfig: QwenFeatureConfig = isImage
+    ? {
+        thinking_enabled: false,
+        output_schema: "phase",
+        research_mode: "normal",
+        auto_thinking: false,
+        thinking_mode: "Fast",
+        auto_search: opts.autoSearch ?? true,
+      }
+    : buildFeatureConfig(opts.thinking ?? "enabled", opts.autoSearch ?? false);
 
-  return {
+  const request: QwenCompletionRequest = {
     stream: true,
     version: "2.1",
     incremental_output: true,
@@ -223,15 +283,27 @@ export function buildCompletionRequest(opts: {
         timestamp: nowSec,
         models: [opts.model],
         model: "",
-        chat_type: "t2t",
+        chat_type: chatType,
         feature_config: featureConfig,
-        extra: { meta: { subChatType: "t2t" } },
-        sub_chat_type: "t2t",
+        extra: {
+          meta: isImage
+            ? {
+                subChatType: "t2i",
+                size: imageSize,
+                model: opts.imageModel ?? DEFAULT_IMAGE_MODEL,
+              }
+            : { subChatType: "t2t" },
+        },
+        sub_chat_type: chatType,
         parent_id: parentNullable,
       },
     ],
     timestamp: nowSec,
   };
+  if (isImage) {
+    request.size = imageSize;
+  }
+  return request;
 }
 
 export interface QwenDeltaFunctionCallChunk {
@@ -257,6 +329,7 @@ export type ParsedQwenSseEvent =
       summaryTitle?: string;
       summaryThought?: string;
       functionCalls?: QwenDeltaFunctionCallChunk[];
+      imageUrls?: string[];
       responseId?: string;
       usage?: QwenUsage;
       errorMessage?: string;
@@ -273,6 +346,33 @@ function joinStringArray(value: unknown): string | undefined {
     return parts.length > 0 ? parts.join("\n") : undefined;
   }
   return undefined;
+}
+
+export function extractImageUrls(extra: unknown): string[] {
+  const urls: string[] = [];
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    const obj = node as Record<string, unknown>;
+    const infos = obj.resource_infos;
+    if (Array.isArray(infos)) {
+      for (const item of infos) {
+        if (item && typeof item === "object") {
+          const image = (item as Record<string, unknown>).image;
+          if (typeof image === "string" && image.trim()) {
+            urls.push(image.trim());
+          }
+        }
+      }
+    }
+    if (obj.tool_result && typeof obj.tool_result === "object") {
+      visit(obj.tool_result);
+    }
+    if (obj.wanx && typeof obj.wanx === "object") {
+      visit(obj.wanx);
+    }
+  };
+  visit(extra);
+  return [...new Set(urls)];
 }
 
 export function parseQwenSseLine(rawLine: string): ParsedQwenSseEvent {
@@ -398,6 +498,8 @@ export function parseQwenSseLine(rawLine: string): ParsedQwenSseEvent {
     }
   }
 
+  const imageUrls = extractImageUrls(extra);
+
   return {
     type: "delta",
     phase,
@@ -406,6 +508,7 @@ export function parseQwenSseLine(rawLine: string): ParsedQwenSseEvent {
     summaryTitle,
     summaryThought,
     functionCalls: functionCalls.length > 0 ? functionCalls : undefined,
+    imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
     responseId,
     usage,
   };
@@ -466,6 +569,9 @@ export class QwenSseAccumulator {
   usage?: QwenUsage;
   done = false;
   error?: string;
+  // t2i streams carry the server's internal generate_image function_call deltas;
+  // those are the web UI's own image pipeline, not client tool requests.
+  imageMode = false;
 
   private lastSummaryTitle = "";
   private lastSummaryThought = "";
@@ -475,9 +581,32 @@ export class QwenSseAccumulator {
   private activeFunctionCall: QwenNativeFunctionCall | null = null;
   private indexedToolCalls = new Map<number, QwenNativeFunctionCall>();
   private splitFunctionCallOnNextArgs = false;
+  private imageBuffer = "";
+  private collectedImages: string[] = [];
 
   constructor(chatId: string) {
     this.chatId = chatId;
+  }
+
+  private pushImage(url: string): void {
+    const trimmed = url.trim();
+    if (trimmed && !this.collectedImages.includes(trimmed)) {
+      this.collectedImages.push(trimmed);
+    }
+  }
+
+  private flushImageBuffer(): void {
+    const text = this.imageBuffer.trim();
+    this.imageBuffer = "";
+    if (!text) return;
+    const urls = text.match(/https?:\/\/[^\s"'<>]+/g);
+    if (urls && urls.length > 0) {
+      for (const url of urls) {
+        this.pushImage(url);
+      }
+    } else {
+      this.pushImage(text);
+    }
   }
 
   private emitThought(delta: string, callbacks?: QwenStreamCallbacks): void {
@@ -602,6 +731,11 @@ export class QwenSseAccumulator {
     }
 
     if (evt.type === "response.created") {
+      // Some turns stream multiple candidate responses (response_index 0/1);
+      // keep only the first one, which the server also marks as current.
+      if (this.responseId && evt.responseId !== this.responseId) {
+        return { type: "ignore" };
+      }
       if (evt.chatId) {
         this.chatId = evt.chatId;
       }
@@ -614,6 +748,9 @@ export class QwenSseAccumulator {
       return evt;
     }
 
+    if (evt.responseId && this.responseId && evt.responseId !== this.responseId) {
+      return { type: "ignore" };
+    }
     if (evt.responseId && !this.responseId) {
       this.responseId = evt.responseId;
     }
@@ -622,8 +759,21 @@ export class QwenSseAccumulator {
       callbacks?.onUsage?.(evt.usage);
     }
 
-    if (evt.functionCalls && !SERVER_INTERNAL_PHASES.has(evt.phase)) {
+    if (evt.functionCalls && !this.imageMode && !SERVER_INTERNAL_PHASES.has(evt.phase)) {
       this.accumulateFunctionCallChunks(evt.functionCalls, evt.status);
+    }
+
+    if (evt.phase === "image_gen") {
+      if (evt.content) {
+        this.imageBuffer += evt.content;
+      }
+      for (const url of evt.imageUrls ?? []) {
+        this.pushImage(url);
+      }
+      if (evt.status === "finished") {
+        this.flushImageBuffer();
+      }
+      return evt;
     }
 
     if (evt.phase === "thinking_summary") {
@@ -683,6 +833,7 @@ export class QwenSseAccumulator {
   }
 
   result(aborted = false): QwenTurnResult {
+    this.flushImageBuffer();
     const functionCalls = this.collectFunctionCalls();
     let finalAnswer = this.answer;
     if (functionCalls.length > 0 && !/<(?:local_)?tool_call>/i.test(finalAnswer)) {
@@ -700,6 +851,7 @@ export class QwenSseAccumulator {
       thought: this.thought,
       answer: finalAnswer,
       functionCalls: functionCalls.length > 0 ? functionCalls : undefined,
+      images: this.collectedImages.length > 0 ? [...this.collectedImages] : undefined,
       usage: this.usage,
       aborted,
     };
@@ -800,16 +952,212 @@ export function parseModelsResponse(payload: unknown): QwenModelInfo[] {
   return models;
 }
 
+export function parseChatsResponse(payload: unknown): QwenChatSummary[] {
+  let rawItems: unknown[] = [];
+  if (Array.isArray(payload)) {
+    rawItems = payload;
+  } else if (payload && typeof payload === "object") {
+    const data = (payload as Record<string, unknown>).data;
+    if (Array.isArray(data)) {
+      rawItems = data;
+    }
+  }
+
+  const chats: QwenChatSummary[] = [];
+  const seen = new Set<string>();
+  for (const item of rawItems) {
+    if (!item || typeof item !== "object") continue;
+    const c = item as Record<string, unknown>;
+    const id = typeof c.id === "string" ? c.id.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    chats.push({
+      id,
+      title: (typeof c.title === "string" && c.title.trim()) || "Untitled chat",
+      chatType: typeof c.chat_type === "string" ? c.chat_type : "t2t",
+      updatedAt: typeof c.updated_at === "number" ? c.updated_at : undefined,
+      createdAt: typeof c.created_at === "number" ? c.created_at : undefined,
+      pinned: c.pinned === true,
+    });
+  }
+  return chats;
+}
+
+function parseHistoryMessage(raw: Record<string, unknown>): QwenChatMessage | null {
+  const id = typeof raw.id === "string" ? raw.id : "";
+  const role = raw.role === "user" || raw.role === "assistant" ? raw.role : null;
+  if (!id || !role) return null;
+
+  const parentId = typeof raw.parentId === "string" ? raw.parentId : null;
+  const childrenIds = Array.isArray(raw.childrenIds)
+    ? raw.childrenIds.filter((x): x is string => typeof x === "string")
+    : [];
+  const timestamp = typeof raw.timestamp === "number" ? raw.timestamp : undefined;
+  const extraMeta =
+    raw.extra && typeof raw.extra === "object"
+      ? ((raw.extra as Record<string, unknown>).meta as Record<string, unknown> | undefined)
+      : undefined;
+
+  if (role === "user") {
+    const models = Array.isArray(raw.models)
+      ? raw.models.filter((x): x is string => typeof x === "string")
+      : [];
+    return {
+      id,
+      role,
+      content: typeof raw.content === "string" ? raw.content : "",
+      parentId,
+      childrenIds,
+      model: models[0],
+      timestamp,
+      extraMeta: extraMeta && typeof extraMeta === "object" ? extraMeta : undefined,
+    };
+  }
+
+  const contentList = Array.isArray(raw.content_list) ? raw.content_list : [];
+  const answerParts: string[] = [];
+  const images: string[] = [];
+  for (const entry of contentList) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as Record<string, unknown>;
+    const phase = typeof e.phase === "string" ? e.phase : "";
+    const content = typeof e.content === "string" ? e.content : "";
+    if (phase === "image_gen") {
+      if (content.trim()) images.push(content.trim());
+      images.push(...extractImageUrls(e.extra));
+    } else if (phase === "answer" || phase === "") {
+      if (content) answerParts.push(content);
+    }
+  }
+  let content = answerParts.join("");
+  if (!content && typeof raw.content === "string") {
+    content = raw.content;
+  }
+  if (images.length === 0 && typeof raw.content === "string" && /^https?:\/\//.test(raw.content.trim())) {
+    images.push(raw.content.trim());
+  }
+
+  return {
+    id,
+    role,
+    content,
+    parentId,
+    childrenIds,
+    model: typeof raw.model === "string" ? raw.model : undefined,
+    timestamp,
+    images: images.length > 0 ? [...new Set(images)] : undefined,
+  };
+}
+
+export function parseChatHistoryResponse(payload: unknown, chatId: string): QwenChatHistory {
+  const obj = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
+  const data = obj.data && typeof obj.data === "object" ? (obj.data as Record<string, unknown>) : {};
+  const chat = data.chat && typeof data.chat === "object" ? (data.chat as Record<string, unknown>) : {};
+  const history =
+    chat.history && typeof chat.history === "object" ? (chat.history as Record<string, unknown>) : {};
+  const rawMessages =
+    history.messages && typeof history.messages === "object"
+      ? (history.messages as Record<string, unknown>)
+      : {};
+
+  const parsedById = new Map<string, QwenChatMessage>();
+  for (const [key, value] of Object.entries(rawMessages)) {
+    if (!value || typeof value !== "object") continue;
+    const msg = parseHistoryMessage(value as Record<string, unknown>);
+    if (msg) {
+      parsedById.set(msg.id || key, msg);
+    }
+  }
+
+  const currentId = typeof history.currentId === "string" ? history.currentId : null;
+  const currentResponseIds = Array.isArray(history.currentResponseIds)
+    ? history.currentResponseIds.filter((x): x is string => typeof x === "string")
+    : [];
+
+  const branch: QwenChatMessage[] = [];
+  const visited = new Set<string>();
+  let cursor: string | null = currentId ?? currentResponseIds[0] ?? null;
+  while (cursor && parsedById.has(cursor) && !visited.has(cursor)) {
+    visited.add(cursor);
+    const msg: QwenChatMessage = parsedById.get(cursor)!;
+    branch.push(msg);
+    cursor = msg.parentId;
+  }
+  branch.reverse();
+
+  const models = Array.isArray(data.models)
+    ? data.models.filter((x): x is string => typeof x === "string")
+    : Array.isArray(chat.models)
+      ? chat.models.filter((x): x is string => typeof x === "string")
+      : [];
+
+  return {
+    chatId: (typeof data.id === "string" && data.id) || chatId,
+    title: (typeof data.title === "string" && data.title) || "Untitled chat",
+    chatType: typeof data.chat_type === "string" ? data.chat_type : "t2t",
+    models,
+    currentId,
+    currentResponseIds,
+    messages: branch,
+  };
+}
+
+interface MockChatRecord {
+  id: string;
+  title: string;
+  chatType: QwenChatType;
+  model: string;
+  messages: QwenChatMessage[];
+  currentId: string | null;
+  currentResponseIds: string[];
+}
+
+const MOCK_PNG_1PX = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
 export class MockQwenBackend implements QwenBackend {
   readonly kind = "mock" as const;
   private chatSeq = 0;
   private turnSeq = 0;
+  private chats = new Map<string, MockChatRecord>([
+    [
+      "mock-existing-chat",
+      {
+        id: "mock-existing-chat",
+        title: "Existing mock chat",
+        chatType: "t2t",
+        model: "qwen3.7-plus",
+        messages: [
+          {
+            id: "mock-user-existing",
+            role: "user",
+            content: "previous question",
+            parentId: null,
+            childrenIds: ["mock-resp-existing"],
+            model: "qwen3.7-plus",
+          },
+          {
+            id: "mock-resp-existing",
+            role: "assistant",
+            content: "previous answer",
+            parentId: "mock-user-existing",
+            childrenIds: [],
+            model: "qwen3.7-plus",
+          },
+        ],
+        currentId: "mock-resp-existing",
+        currentResponseIds: ["mock-resp-existing"],
+      },
+    ],
+  ]);
 
   async checkAuthStatus(): Promise<QwenAuthStatus> {
     return {
       authenticated: true,
       userId: "mock-user",
-      chatCount: this.chatSeq,
+      chatCount: this.chats.size,
     };
   }
 
@@ -817,9 +1165,83 @@ export class MockQwenBackend implements QwenBackend {
     return [...DEFAULT_FALLBACK_MODELS];
   }
 
-  async createChat(): Promise<string> {
+  async createChat(modelId: string, chatType: QwenChatType = "t2t"): Promise<string> {
     this.chatSeq += 1;
-    return `mock-chat-${this.chatSeq}`;
+    const id = `mock-chat-${this.chatSeq}`;
+    this.chats.set(id, {
+      id,
+      title: "New chat",
+      chatType,
+      model: modelId,
+      messages: [],
+      currentId: null,
+      currentResponseIds: [],
+    });
+    return id;
+  }
+
+  async listChats(): Promise<QwenChatSummary[]> {
+    return [...this.chats.values()].map((c) => ({
+      id: c.id,
+      title: c.title,
+      chatType: c.chatType,
+    }));
+  }
+
+  async getChatHistory(chatId: string): Promise<QwenChatHistory> {
+    const record = this.chats.get(chatId);
+    if (!record) {
+      throw new Error(`Mock chat not found: ${chatId}`);
+    }
+    return {
+      chatId: record.id,
+      title: record.title,
+      chatType: record.chatType,
+      models: [record.model],
+      currentId: record.currentId,
+      currentResponseIds: record.currentResponseIds,
+      messages: record.messages,
+    };
+  }
+
+  async downloadImage(_url: string): Promise<Buffer> {
+    return Buffer.from(MOCK_PNG_1PX);
+  }
+
+  private recordTurn(params: QwenStreamTurnParams, responseId: string, result: QwenTurnResult): void {
+    const record = this.chats.get(params.chatId);
+    if (!record) return;
+    const userId = `mock-user-${this.turnSeq}`;
+    record.messages.push({
+      id: userId,
+      role: "user",
+      content: params.content,
+      parentId: params.parentId,
+      childrenIds: [responseId],
+      model: params.model,
+      extraMeta:
+        params.chatType === "t2i"
+          ? {
+              subChatType: "t2i",
+              size: params.imageSize ?? DEFAULT_IMAGE_SIZE,
+              model: params.imageModel ?? DEFAULT_IMAGE_MODEL,
+            }
+          : undefined,
+    });
+    record.messages.push({
+      id: responseId,
+      role: "assistant",
+      content: result.answer,
+      parentId: userId,
+      childrenIds: [],
+      model: params.model,
+      images: result.images,
+    });
+    record.currentId = responseId;
+    record.currentResponseIds = [responseId];
+    if (record.title === "New chat") {
+      record.title = params.content.split("\n").pop()?.slice(0, 60) || "New chat";
+    }
   }
 
   async streamTurn(
@@ -848,23 +1270,40 @@ export class MockQwenBackend implements QwenBackend {
       acc.answer += chunk;
       callbacks.onTextDelta?.(chunk);
     };
+    const finish = (aborted: boolean): QwenTurnResult => {
+      const result = acc.result(aborted);
+      this.recordTurn(params, responseId, result);
+      return result;
+    };
 
     const content = params.content;
+
+    if (params.chatType === "t2i" || content.includes("[GENERATE_IMAGE]")) {
+      const result: QwenTurnResult = {
+        chatId: params.chatId,
+        responseId,
+        thought: "",
+        answer: "",
+        images: [`https://cdn.qwenlm.ai/mock/t2i/${responseId}.png`],
+      };
+      this.recordTurn(params, responseId, result);
+      return result;
+    }
 
     if (content.includes("[CANCEL_SLOW]")) {
       emitThought("Thinking through slow task...\n");
       emitText("Starting slow operation");
       for (let i = 0; i < 40; i += 1) {
         if (signal?.aborted) {
-          return acc.result(true);
+          return finish(true);
         }
         await new Promise((resolve) => setTimeout(resolve, 100));
         if (signal?.aborted) {
-          return acc.result(true);
+          return finish(true);
         }
       }
       emitText(" finished.");
-      return acc.result(false);
+      return finish(false);
     }
 
     const toolRespMatch = /<(?:local_)?tool_response>\s*([\s\S]*?)\s*<\/(?:local_)?tool_response>/.exec(
@@ -874,7 +1313,7 @@ export class MockQwenBackend implements QwenBackend {
       emitThought("Reviewing tool output.\n");
       const summary = toolRespMatch[1].slice(0, 200);
       emitText(`Completed using model ${params.model}. Tool summary: ${summary}`);
-      return acc.result(false);
+      return finish(false);
     }
 
     if (content.includes("[EDIT_FILE]")) {
@@ -887,7 +1326,7 @@ export class MockQwenBackend implements QwenBackend {
         },
       });
       emitText(`<local_tool_call>\n${toolJson}\n</local_tool_call>`);
-      return acc.result(false);
+      return finish(false);
     }
 
     if (content.includes("[RUN_BASH]")) {
@@ -899,7 +1338,7 @@ export class MockQwenBackend implements QwenBackend {
         },
       });
       emitText(`<local_tool_call>\n${toolJson}\n</local_tool_call>`);
-      return acc.result(false);
+      return finish(false);
     }
 
     if (content.includes("[OPENAI_TOOL_CALL]")) {
@@ -909,11 +1348,11 @@ export class MockQwenBackend implements QwenBackend {
         arguments: { city: "Lisbon" },
       });
       emitText(`<local_tool_call>\n${toolJson}\n</local_tool_call>`);
-      return acc.result(false);
+      return finish(false);
     }
 
     emitThought("Analyzing user request.\n");
     emitText(`Mock response from ${params.model}: ${content.split("\n").pop() ?? content}`);
-    return acc.result(false);
+    return finish(false);
   }
 }

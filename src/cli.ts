@@ -16,7 +16,7 @@ import {
 import { AuthRequiredError, VerificationRequiredError } from "./errors.js";
 import { OpenAiProxyServer } from "./openai/server.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "./qwen/browser-backend.js";
-import { MockQwenBackend, type QwenBackend } from "./qwen/protocol.js";
+import { MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
 
 function createBackend(opts?: { cdp?: string; headless?: boolean }): QwenBackend {
   if (isMockBackendEnabled()) {
@@ -41,6 +41,50 @@ function formatModelsTable(models: QwenModelInfo[]): string {
     );
   }
   return lines.join("\n");
+}
+
+function formatChatsTable(chats: QwenChatSummary[]): string {
+  const lines = [
+    `${"#".padStart(3)}  ${"ID".padEnd(36)}  ${"TYPE".padEnd(4)}  ${"UPDATED".padEnd(16)}  TITLE`,
+    `${"-".repeat(3)}  ${"-".repeat(36)}  ${"-".repeat(4)}  ${"-".repeat(16)}  -----`,
+  ];
+  chats.forEach((c, i) => {
+    const updated = c.updatedAt ? new Date(c.updatedAt * 1000).toISOString().slice(0, 16).replace("T", " ") : "-";
+    const title = c.title.length > 60 ? `${c.title.slice(0, 57)}...` : c.title;
+    lines.push(
+      `${String(i + 1).padStart(3)}  ${c.id.padEnd(36)}  ${c.chatType.padEnd(4)}  ${updated.padEnd(16)}  ${title}`,
+    );
+  });
+  return lines.join("\n");
+}
+
+async function resolveResumeTarget(
+  backend: QwenBackend,
+  opts: { resume?: string; continueLatest?: boolean },
+): Promise<string | undefined> {
+  if (opts.resume && opts.resume.trim()) {
+    return opts.resume.trim();
+  }
+  if (opts.continueLatest) {
+    if (!backend.listChats) {
+      throw new Error("This backend does not support listing chats.");
+    }
+    const chats = await backend.listChats();
+    if (chats.length === 0) {
+      throw new Error("No existing chats found on chat.qwen.ai.");
+    }
+    return chats[0].id;
+  }
+  return undefined;
+}
+
+async function attachAndReport(session: AgentSession, chatId: string): Promise<void> {
+  const history = await session.attachChat(chatId);
+  process.stderr.write(
+    pc.cyan(
+      `Resumed chat ${history.chatId} ("${history.title}", type=${history.chatType}, model=${session.model}, ${history.messages.length} messages)\n`,
+    ),
+  );
 }
 
 function parseThinking(raw?: string): ThinkingSetting {
@@ -141,6 +185,11 @@ async function runSingleTurnCli(
     if (wroteAnswerHeader && !result.text.endsWith("\n")) {
       process.stdout.write("\n");
     }
+    if (result.images && result.images.length > 0) {
+      for (const url of result.images) {
+        process.stdout.write(`[image] ${url}\n`);
+      }
+    }
     if (result.stopReason === "cancelled") {
       process.stderr.write(pc.yellow("[turn cancelled]\n"));
     } else if (result.stopReason === "max_steps") {
@@ -164,6 +213,8 @@ async function runInteractiveChat(opts: {
   cdp?: string;
   headless?: boolean;
   maxSteps: number;
+  resume?: string;
+  continueLatest?: boolean;
 }): Promise<void> {
   const backend = createBackend({ cdp: opts.cdp, headless: opts.headless });
   const session = new AgentSession({
@@ -189,7 +240,14 @@ async function runInteractiveChat(opts: {
       pc.dim("Type /help for commands, /exit to quit.\n\n"),
   );
 
+  let lastChatList: QwenChatSummary[] = [];
+
   try {
+    const resumeTarget = await resolveResumeTarget(backend, opts);
+    if (resumeTarget) {
+      await attachAndReport(session, resumeTarget);
+    }
+
     while (true) {
       let line: string;
       try {
@@ -212,6 +270,8 @@ async function runInteractiveChat(opts: {
             "/thinking <mode>       Set thinking: enabled | auto | disabled",
             "/search <on|off>       Toggle Qwen web auto_search",
             "/mode <mode>           Set mode: full-access | auto-accept-edits | approval-required | plan",
+            "/chats                 List existing chat.qwen.ai chats",
+            "/resume <id|#>         Continue an existing chat (id or number from /chats)",
             "/new                   Start a fresh chat.qwen.ai conversation",
             "/exit                  Quit",
           ].join("\n") + "\n",
@@ -264,6 +324,41 @@ async function runInteractiveChat(opts: {
         process.stderr.write(pc.cyan("Started fresh chat session.\n"));
         continue;
       }
+      if (trimmed === "/chats" || trimmed.startsWith("/chats ")) {
+        if (!backend.listChats) {
+          process.stderr.write(pc.red("This backend does not support listing chats.\n"));
+          continue;
+        }
+        try {
+          lastChatList = await backend.listChats();
+          process.stderr.write(`${formatChatsTable(lastChatList.slice(0, 30))}\n`);
+        } catch (err) {
+          process.stderr.write(pc.red(`Failed to list chats: ${(err as Error).message}\n`));
+        }
+        continue;
+      }
+      if (trimmed.startsWith("/resume ")) {
+        const arg = trimmed.slice(8).trim();
+        if (!arg) {
+          process.stderr.write(pc.red("Usage: /resume <chatId|#>\n"));
+          continue;
+        }
+        let targetId = arg;
+        if (/^\d+$/.test(arg)) {
+          const idx = Number(arg) - 1;
+          if (idx < 0 || idx >= lastChatList.length) {
+            process.stderr.write(pc.red("Invalid chat number. Run /chats first.\n"));
+            continue;
+          }
+          targetId = lastChatList[idx].id;
+        }
+        try {
+          await attachAndReport(session, targetId);
+        } catch (err) {
+          process.stderr.write(pc.red(`Failed to resume chat: ${(err as Error).message}\n`));
+        }
+        continue;
+      }
 
       try {
         await runSingleTurnCli(session, trimmed, rl);
@@ -299,7 +394,9 @@ async function main(): Promise<void> {
     .option("-w, --cwd <dir>", "Working directory", process.cwd())
     .option("--cdp <url>", "Connect to an existing Chrome CDP URL (e.g. http://127.0.0.1:9222)")
     .option("--headless", "Launch Chrome in headless mode", false)
-    .option("--max-steps <n>", "Max tool-loop steps per turn", "40");
+    .option("--max-steps <n>", "Max tool-loop steps per turn", "40")
+    .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
+    .option("--continue", "Continue the most recent chat.qwen.ai chat", false);
 
   program
     .command("login")
@@ -414,6 +511,31 @@ async function main(): Promise<void> {
     });
 
   program
+    .command("chats")
+    .description("List existing chat.qwen.ai chats (for --resume / /resume)")
+    .option("--page <n>", "Page number", "1")
+    .option("--limit <n>", "Max chats to show", "20")
+    .option("--json", "Output JSON", false)
+    .option("--cdp <url>", "Existing Chrome CDP URL")
+    .action(async (cmdOpts: { page: string; limit: string; json: boolean; cdp?: string }) => {
+      const backend = createBackend({ cdp: cmdOpts.cdp });
+      try {
+        if (!backend.listChats) {
+          throw new Error("This backend does not support listing chats.");
+        }
+        const chats = await backend.listChats({ page: Number(cmdOpts.page) || 1 });
+        const limited = chats.slice(0, Math.max(1, Number(cmdOpts.limit) || 20));
+        if (cmdOpts.json) {
+          console.log(JSON.stringify(limited, null, 2));
+        } else {
+          console.log(formatChatsTable(limited));
+        }
+      } finally {
+        await backend.close?.();
+      }
+    });
+
+  program
     .command("run <prompt...>")
     .description("Run a one-shot coding agent prompt")
     .option("-m, --model <model>", "Qwen Web model id")
@@ -424,6 +546,8 @@ async function main(): Promise<void> {
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .option("--headless", "Headless Chrome")
     .option("--max-steps <n>", "Max tool-loop steps")
+    .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
+    .option("--continue", "Continue the most recent chat.qwen.ai chat", false)
     .action(async (promptParts: string[], cmdOpts) => {
       const rootOpts = program.opts();
       const backend = createBackend({
@@ -441,6 +565,13 @@ async function main(): Promise<void> {
       });
 
       try {
+        const resumeTarget = await resolveResumeTarget(backend, {
+          resume: cmdOpts.resume ?? rootOpts.resume,
+          continueLatest: Boolean(cmdOpts.continue ?? rootOpts.continue),
+        });
+        if (resumeTarget) {
+          await attachAndReport(session, resumeTarget);
+        }
         await runSingleTurnCli(session, promptParts.join(" "));
       } finally {
         await backend.close?.();
@@ -450,7 +581,9 @@ async function main(): Promise<void> {
   program
     .command("chat")
     .description("Start interactive Qwen Web coding agent REPL")
-    .action(async () => {
+    .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
+    .option("--continue", "Continue the most recent chat.qwen.ai chat", false)
+    .action(async (cmdOpts: { resume?: string; continue?: boolean }) => {
       const rootOpts = program.opts();
       await runInteractiveChat({
         model: rootOpts.model,
@@ -461,6 +594,8 @@ async function main(): Promise<void> {
         cdp: rootOpts.cdp,
         headless: Boolean(rootOpts.headless),
         maxSteps: Number(rootOpts.maxSteps) || 40,
+        resume: cmdOpts.resume ?? rootOpts.resume,
+        continueLatest: Boolean(cmdOpts.continue ?? rootOpts.continue),
       });
     });
 
@@ -536,6 +671,13 @@ async function main(): Promise<void> {
         maxSteps: Number(opts.maxSteps) || 40,
       });
       try {
+        const resumeTarget = await resolveResumeTarget(backend, {
+          resume: opts.resume,
+          continueLatest: Boolean(opts.continue),
+        });
+        if (resumeTarget) {
+          await attachAndReport(session, resumeTarget);
+        }
         await runSingleTurnCli(session, opts.print);
       } finally {
         await backend.close?.();
@@ -552,6 +694,8 @@ async function main(): Promise<void> {
       cdp: opts.cdp,
       headless: Boolean(opts.headless),
       maxSteps: Number(opts.maxSteps) || 40,
+      resume: opts.resume,
+      continueLatest: Boolean(opts.continue),
     });
   });
 

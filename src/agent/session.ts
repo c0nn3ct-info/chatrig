@@ -1,7 +1,14 @@
 import crypto from "node:crypto";
 import type { AgentPermissionMode, ThinkingSetting } from "../config.js";
-import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
-import type { QwenBackend, QwenUsage } from "../qwen/protocol.js";
+import { AuthRequiredError, QwenApiError, VerificationRequiredError } from "../errors.js";
+import {
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_IMAGE_SIZE,
+  type QwenBackend,
+  type QwenChatHistory,
+  type QwenChatType,
+  type QwenUsage,
+} from "../qwen/protocol.js";
 import { buildAgentSystemPreamble, buildToolFollowUpMessage } from "./prompt.js";
 import { extractToolCalls, ToolStreamFilter } from "./tool-parser.js";
 import {
@@ -50,6 +57,7 @@ export interface AgentTurnResult {
   steps: number;
   chatId?: string;
   responseId?: string;
+  images?: string[];
 }
 
 export interface AgentSessionOptions {
@@ -81,6 +89,9 @@ export class AgentSession {
 
   chatId?: string;
   lastResponseId: string | null = null;
+  chatType: QwenChatType = "t2t";
+  imageModel: string = DEFAULT_IMAGE_MODEL;
+  imageSize: string = DEFAULT_IMAGE_SIZE;
   private chatModel?: string;
   private initializedPreamble = false;
   private transcript: TranscriptEntry[] = [];
@@ -103,8 +114,50 @@ export class AgentSession {
     this.chatId = undefined;
     this.chatModel = undefined;
     this.lastResponseId = null;
+    this.chatType = "t2t";
+    this.imageModel = DEFAULT_IMAGE_MODEL;
+    this.imageSize = DEFAULT_IMAGE_SIZE;
     this.initializedPreamble = false;
     this.transcript = [];
+  }
+
+  async attachChat(chatId: string): Promise<QwenChatHistory> {
+    if (!this.backend.getChatHistory) {
+      throw new QwenApiError("This backend does not support loading existing chat history.");
+    }
+    const history = await this.backend.getChatHistory(chatId);
+    this.chatId = history.chatId;
+    this.chatType = history.chatType === "t2i" ? "t2i" : "t2t";
+
+    const chatModel = history.models[0];
+    if (chatModel) {
+      this.model = chatModel;
+      this.chatModel = chatModel;
+    } else {
+      this.chatModel = this.model;
+    }
+    this.lastResponseId = history.currentResponseIds[0] ?? history.currentId;
+    this.transcript = history.messages.map((m) => ({ role: m.role, content: m.content }));
+
+    if (this.chatType === "t2i") {
+      this.initializedPreamble = true;
+      const lastUser = [...history.messages].reverse().find((m) => m.role === "user");
+      const meta = lastUser?.extraMeta;
+      if (meta) {
+        if (typeof meta.model === "string" && meta.model.trim()) {
+          this.imageModel = meta.model.trim();
+        }
+        if (typeof meta.size === "string" && meta.size.trim()) {
+          this.imageSize = meta.size.trim();
+        }
+      }
+    } else {
+      const firstUser = history.messages.find((m) => m.role === "user");
+      this.initializedPreamble = Boolean(
+        firstUser?.content.includes("# System Instructions (Coding Agent Harness)"),
+      );
+    }
+    return history;
   }
 
   private formatContextReplayPrompt(nextMessage: string): string {
@@ -148,7 +201,7 @@ export class AgentSession {
     const hadExistingChat = Boolean(this.chatId);
     const isFirstMessageInChat = !this.chatId || !this.initializedPreamble;
     if (!this.chatId) {
-      this.chatId = await this.backend.createChat(this.model);
+      this.chatId = await this.backend.createChat(this.model, this.chatType);
       this.chatModel = this.model;
       this.lastResponseId = null;
       this.initializedPreamble = false;
@@ -169,6 +222,9 @@ export class AgentSession {
           content,
           thinking: this.thinking,
           autoSearch: this.autoSearch,
+          chatType: this.chatType,
+          imageModel: this.chatType === "t2i" ? this.imageModel : undefined,
+          imageSize: this.chatType === "t2i" ? this.imageSize : undefined,
         },
         {
           onResponseCreated: (info) => {
@@ -223,7 +279,7 @@ export class AgentSession {
         this.chatModel = undefined;
         this.lastResponseId = null;
         this.initializedPreamble = false;
-        const freshChatId = await this.backend.createChat(this.model);
+        const freshChatId = await this.backend.createChat(this.model, this.chatType);
         this.chatId = freshChatId;
         this.chatModel = this.model;
         const replayContent = this.formatContextReplayPrompt(messageText);
@@ -317,6 +373,7 @@ export class AgentSession {
     let nextMessage = userPrompt;
     let aggregatedText = "";
     let aggregatedThought = "";
+    const aggregatedImages: string[] = [];
     let steps = 0;
     const previousTools: string[] = [];
 
@@ -329,6 +386,7 @@ export class AgentSession {
           steps,
           chatId: this.chatId,
           responseId: this.lastResponseId ?? undefined,
+          images: aggregatedImages.length > 0 ? [...aggregatedImages] : undefined,
         };
       }
 
@@ -336,6 +394,9 @@ export class AgentSession {
 
       const { res, emittedText } = await this.ensureChatAndStream(nextMessage, callbacks, signal);
       aggregatedThought += res.thought;
+      if (res.images && res.images.length > 0) {
+        aggregatedImages.push(...res.images);
+      }
       if (emittedText) {
         aggregatedText += (aggregatedText ? "\n" : "") + emittedText;
       }
@@ -351,10 +412,14 @@ export class AgentSession {
           steps,
           chatId: this.chatId,
           responseId: this.lastResponseId ?? undefined,
+          images: aggregatedImages.length > 0 ? [...aggregatedImages] : undefined,
         };
       }
 
-      const toolCalls = extractToolCalls(res.answer, `t${this.turnCounter}_s${steps}`);
+      const toolCalls =
+        this.chatType === "t2i"
+          ? []
+          : extractToolCalls(res.answer, `t${this.turnCounter}_s${steps}`);
       if (toolCalls.length === 0) {
         return {
           stopReason: "end_turn",
@@ -363,6 +428,7 @@ export class AgentSession {
           steps,
           chatId: this.chatId,
           responseId: this.lastResponseId ?? undefined,
+          images: aggregatedImages.length > 0 ? [...aggregatedImages] : undefined,
         };
       }
 
@@ -434,7 +500,10 @@ export class AgentSession {
           locations: meta.locations,
         });
 
-        const execRes = await executeBuiltinTool(call.name, call.arguments, this.cwd, signal);
+        const execRes = await executeBuiltinTool(call.name, call.arguments, this.cwd, signal, {
+          backend: this.backend,
+          model: this.model,
+        });
         currentTools.push(`${meta.title} (${execRes.ok ? "succeeded" : "failed"})`);
         const finalLocations = execRes.locations ?? meta.locations;
 

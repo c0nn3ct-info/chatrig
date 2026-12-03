@@ -1,72 +1,173 @@
-import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import { extractToolCalls } from "../src/agent/tool-parser.js";
 import {
   buildCompletionRequest,
   buildNewChatRequest,
   formatQwenTimezoneHeader,
+  parseChatsResponse,
   parseModelsResponse,
   QwenSseAccumulator,
 } from "../src/qwen/protocol.js";
 
-const HAR_PATH = "~/Downloads/chat.qwen.ai.har";
+// Fixtures derived from ~/Downloads/chat.qwen.ai.har (captured 2026-12-03, client 0.3.55).
+// Entry: POST /api/v2/chat/completions?chat_id=00000000-… (t2i image generation).
+const HAR_T2I_COMPLETION_BODY = {
+  stream: true,
+  version: "2.1",
+  incremental_output: true,
+  chatId: "00000000-0000-4000-8000-000000000003",
+  parentId: "",
+  chat_id: "00000000-0000-4000-8000-000000000003",
+  chat_mode: "normal",
+  model: "qwen3.7-plus",
+  parent_id: null,
+  messages: [
+    {
+      id: null,
+      fid: "00000000-0000-4000-8000-000000000004",
+      parentId: null,
+      childrenIds: ["00000000-0000-4000-8000-000000000005"],
+      role: "user",
+      content: "diagram of a recursive autonomous agent built on a web harness",
+      user_action: "chat",
+      files: [],
+      timestamp: 1796303997,
+      models: ["qwen3.7-plus"],
+      model: "",
+      chat_type: "t2i",
+      feature_config: {
+        thinking_enabled: false,
+        output_schema: "phase",
+        research_mode: "normal",
+        auto_thinking: false,
+        thinking_mode: "Fast",
+        auto_search: true,
+      },
+      extra: { meta: { subChatType: "t2i", size: "3:4", model: "qwen-image-3.0-pro" } },
+      sub_chat_type: "t2i",
+      parent_id: null,
+    },
+  ],
+  timestamp: 1796304003,
+  size: "3:4",
+};
 
-describe("chat.qwen.ai HAR protocol fidelity", () => {
-  it("parses Entry 4 & Entry 7 from HAR and reconstructs SSE stream cleanly", () => {
-    const raw = fs.readFileSync(HAR_PATH, "utf8");
-    const har = JSON.parse(raw) as {
-      log: {
-        entries: Array<{
-          request: { url: string; method: string; postData?: { text: string } };
-          response: { content: { text: string } };
-        }>;
-      };
-    };
+// Entry: GET /api/v2/chats/?page=1&exclude_project=true (trimmed to two items).
+const HAR_CHATS_LIST_RESPONSE = {
+  success: true,
+  request_id: "00000000-0000-4000-8000-000000000006",
+  data: [
+    {
+      id: "00000000-0000-4000-8000-000000000003",
+      title: "New chat",
+      updated_at: 1796304000,
+      created_at: 1796304000,
+      chat_type: "t2i",
+      project_id: null,
+      pinned: false,
+      content: null,
+      highlight_indexes: null,
+      message_id: null,
+    },
+    {
+      id: "00000000-0000-4000-8000-000000000007",
+      title: "Read note.txt",
+      updated_at: 1796302180,
+      created_at: 1796302173,
+      chat_type: "t2t",
+      project_id: null,
+      pinned: false,
+      content: null,
+      highlight_indexes: null,
+      message_id: null,
+    },
+  ],
+};
 
-    const newChatEntry = har.log.entries[4];
-    expect(newChatEntry.request.url).toContain("/api/v2/chats/new");
-    const harNewChatBody = JSON.parse(newChatEntry.request.postData!.text) as Record<
-      string,
-      unknown
-    >;
-    const builtNewChat = buildNewChatRequest("qwen3.7-plus", 1796242965723);
-    expect(builtNewChat).toEqual(harNewChatBody);
-
-    const completionEntry = har.log.entries[7];
-    expect(completionEntry.request.url).toContain(
-      "/api/v2/chat/completions?chat_id=00000000-0000-4000-8000-000000000001",
-    );
-    const harCompBody = JSON.parse(completionEntry.request.postData!.text) as Record<
-      string,
-      unknown
-    >;
-    const builtComp = buildCompletionRequest({
-      chatId: "00000000-0000-4000-8000-000000000001",
+describe("chat.qwen.ai protocol fidelity (HAR-derived fixtures)", () => {
+  it("reconstructs the t2i image-generation completion request exactly", () => {
+    const built = buildCompletionRequest({
+      chatId: "00000000-0000-4000-8000-000000000003",
       parentId: null,
       model: "qwen3.7-plus",
-      content: "hi\n",
-      thinking: "enabled",
-      autoSearch: true,
-      nowMs: 1796242969000,
-      fid: "00000000-0000-4000-8000-000000000008",
-      childId: "00000000-0000-4000-8000-000000000009",
+      content: "diagram of a recursive autonomous agent built on a web harness",
+      chatType: "t2i",
+      imageModel: "qwen-image-3.0-pro",
+      imageSize: "3:4",
+      nowMs: 1796304003000,
+      fid: "00000000-0000-4000-8000-000000000004",
+      childId: "00000000-0000-4000-8000-000000000005",
     });
 
-    expect(builtComp.chatId).toBe(harCompBody.chatId);
-    expect(builtComp.chat_id).toBe(harCompBody.chat_id);
-    expect(builtComp.parentId).toBe(harCompBody.parentId);
-    expect(builtComp.parent_id).toBe(harCompBody.parent_id);
-    expect(builtComp.timestamp).toBe(harCompBody.timestamp);
-    expect(builtComp.messages[0].feature_config).toEqual(
-      (harCompBody.messages as Array<Record<string, unknown>>)[0].feature_config,
-    );
+    const harMsg = HAR_T2I_COMPLETION_BODY.messages[0];
+    const builtMsg = built.messages[0];
+    // The web UI stamps the message when it was typed (a few seconds before send);
+    // the harness uses one timestamp for both — compare everything else.
+    expect({ ...builtMsg, timestamp: harMsg.timestamp }).toEqual(harMsg);
+    expect({ ...built, messages: undefined }).toEqual({
+      ...HAR_T2I_COMPLETION_BODY,
+      messages: undefined,
+    });
+  });
 
-    const sseText = completionEntry.response.content.text;
+  it("builds t2t new-chat and completion requests with the classic shape", () => {
+    const newChat = buildNewChatRequest("qwen3.7-plus", 1796242965723);
+    expect(newChat).toEqual({
+      chatId: "",
+      models: ["qwen3.7-plus"],
+      project_id: "",
+      timestamp: 1796242965723,
+      chat_type: "t2t",
+      chat_mode: "normal",
+    });
+    expect(buildNewChatRequest("qwen3.7-plus", 1796242965723, "t2i").chat_type).toBe("t2i");
+
+    const req = buildCompletionRequest({
+      chatId: "chat-1",
+      parentId: "resp-1",
+      model: "qwen4-max",
+      content: "next turn",
+      thinking: "disabled",
+      autoSearch: false,
+      nowMs: 1_700_000_000_500,
+    });
+    expect(req.parentId).toBe("resp-1");
+    expect(req.parent_id).toBe("resp-1");
+    expect(req.messages[0].parentId).toBe("resp-1");
+    expect(req.messages[0].parent_id).toBe("resp-1");
+    expect(req.timestamp).toBe(1_700_000_000);
+    expect(req.messages[0].feature_config.thinking_enabled).toBe(false);
+    expect(req.messages[0].feature_config.thinking_mode).toBe("Fast");
+    expect(req.messages[0].chat_type).toBe("t2t");
+    expect(req.size).toBeUndefined();
+  });
+
+  it("parses the HAR chats list response into summaries", () => {
+    const chats = parseChatsResponse(HAR_CHATS_LIST_RESPONSE);
+    expect(chats).toHaveLength(2);
+    expect(chats[0]).toMatchObject({
+      id: "00000000-0000-4000-8000-000000000003",
+      title: "New chat",
+      chatType: "t2i",
+      updatedAt: 1796304000,
+    });
+    expect(chats[1].chatType).toBe("t2t");
+  });
+
+  it("reconstructs a t2t SSE stream cleanly (thinking_summary dedup, answer, usage)", () => {
+    const sseLines = [
+      'data: {"response.created":{"chat_id":"00000000-0000-4000-8000-000000000001","parent_id":null,"response_id":"00000000-0000-4000-8000-000000000002"}}',
+      'data: {"choices":[{"delta":{"role":"assistant","phase":"thinking_summary","status":"typing","content":"","extra":{"summary_title":{"content":["Acknowledge and respond to the user\'s greeting"]},"summary_thought":{"content":["I recognize the input as a simple salutation."]}}}}],"response_id":"00000000-0000-4000-8000-000000000002"}',
+      'data: {"choices":[{"delta":{"role":"assistant","phase":"thinking_summary","status":"finished","content":"","extra":{"summary_title":{"content":["Acknowledge and respond to the user\'s greeting"]},"summary_thought":{"content":["I recognize the input as a simple salutation."]}}}}],"response_id":"00000000-0000-4000-8000-000000000002"}',
+      'data: {"choices":[{"delta":{"role":"assistant","phase":"answer","status":"typing","content":"Hello! How can I help you today?"}}],"response_id":"00000000-0000-4000-8000-000000000002"}',
+      'data: {"choices":[{"delta":{"role":"assistant","phase":"answer","status":"finished","content":""}}],"response_id":"00000000-0000-4000-8000-000000000002","usage":{"input_tokens":1300,"output_tokens":51,"total_tokens":1351}}',
+      "data: [DONE]",
+    ];
+
     const thoughts: string[] = [];
     const answers: string[] = [];
     const acc = new QwenSseAccumulator("00000000-0000-4000-8000-000000000001");
-
-    for (const line of sseText.split(/\r?\n/)) {
+    for (const line of sseLines) {
       acc.feedLine(line, {
         onThoughtDelta: (d) => thoughts.push(d),
         onTextDelta: (d) => answers.push(d),
@@ -79,33 +180,39 @@ describe("chat.qwen.ai HAR protocol fidelity", () => {
     expect(res.answer).toBe("Hello! How can I help you today?");
     expect(answers.join("")).toBe("Hello! How can I help you today?");
 
-    // thinking_summary appeared twice in HAR SSE, must be deduplicated to 1 occurrence
     const titleMatches = res.thought.match(/Acknowledge and respond to the user's greeting/g) ?? [];
     expect(titleMatches).toHaveLength(1);
     const thoughtMatches =
       res.thought.match(/I recognize the input as a simple salutation\./g) ?? [];
     expect(thoughtMatches).toHaveLength(1);
     expect(res.usage?.total_tokens).toBe(1351);
+    expect(res.images).toBeUndefined();
   });
 
-  it("chains parentId properly on subsequent turns", () => {
-    const req = buildCompletionRequest({
-      chatId: "chat-1",
-      parentId: "resp-1",
-      model: "qwen4-max",
-      content: "next turn",
-      thinking: "disabled",
-      autoSearch: false,
-      nowMs: 1_700_000_000_500,
-    });
-
-    expect(req.parentId).toBe("resp-1");
-    expect(req.parent_id).toBe("resp-1");
-    expect(req.messages[0].parentId).toBe("resp-1");
-    expect(req.messages[0].parent_id).toBe("resp-1");
-    expect(req.timestamp).toBe(1_700_000_000);
-    expect(req.messages[0].feature_config.thinking_enabled).toBe(false);
-    expect(req.messages[0].feature_config.thinking_mode).toBe("Fast");
+  it("keeps only the first candidate when the server streams two responses", () => {
+    const lines = [
+      'data: {"response.created":{"chat_id":"c1","parent_id":"p1","response_id":"r-a","response_index":"0"}}',
+      'data: {"choices":[{"delta":{"role":"assistant","content":"80916","phase":"answer","status":"typing"}}],"response_id":"r-a"}',
+      'data: {"choices":[{"delta":{"content":"","role":"assistant","status":"finished","phase":"answer"}}],"response_id":"r-a"}',
+      'data: {"response.created":{"chat_id":"c1","parent_id":"p1","response_id":"r-b","response_index":"1"}}',
+      'data: {"choices":[{"delta":{"role":"assistant","content":"80916","phase":"answer","status":"typing"}}],"response_id":"r-b"}',
+      'data: {"choices":[{"delta":{"content":"","role":"assistant","status":"finished","phase":"answer"}}],"response_id":"r-b"}',
+      "data: [DONE]",
+    ];
+    const acc = new QwenSseAccumulator("c1");
+    const visible: string[] = [];
+    const created: string[] = [];
+    for (const line of lines) {
+      acc.feedLine(line, {
+        onTextDelta: (d) => visible.push(d),
+        onResponseCreated: (info) => created.push(info.responseId),
+      });
+    }
+    const res = acc.result();
+    expect(res.answer).toBe("80916");
+    expect(visible.join("")).toBe("80916");
+    expect(res.responseId).toBe("r-a");
+    expect(created).toEqual(["r-a"]);
   });
 
   it("parses multiple /api/models envelopes and filters non-text models", () => {

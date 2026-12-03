@@ -1,6 +1,12 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { getDefaultModelId } from "../config.js";
+import {
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_IMAGE_SIZE,
+  type QwenBackend,
+} from "../qwen/protocol.js";
 
 export type ToolKind = "read" | "edit" | "search" | "execute";
 
@@ -13,6 +19,11 @@ export interface ToolExecutionResult {
   ok: boolean;
   output: string;
   locations?: ToolLocation[];
+}
+
+export interface ToolExecutionContext {
+  backend?: QwenBackend;
+  model?: string;
 }
 
 export interface ToolSpec {
@@ -123,6 +134,50 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
       required: ["command"],
     },
   },
+  {
+    name: "generate_image",
+    kind: "execute",
+    description:
+      "Generate an image with Qwen Web image models (t2i) in a separate chat.qwen.ai conversation, then download it to a local file. Use for pictures, illustrations, diagrams, mockups. Returns local file paths and source URLs. Takes up to a few minutes.",
+    parameters: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Detailed image description (any language)." },
+        size: {
+          type: "string",
+          description: "Aspect ratio: 1:1, 3:4, 4:3, 16:9, 9:16 (default 1:1).",
+        },
+        model: {
+          type: "string",
+          description: `Image model id (default ${DEFAULT_IMAGE_MODEL}).`,
+        },
+        path: {
+          type: "string",
+          description:
+            "Local directory or .png file path to save into (defaults to qwen-images/ inside cwd).",
+        },
+      },
+      required: ["prompt"],
+    },
+  },
+  {
+    name: "ask_qwen",
+    kind: "execute",
+    description:
+      "Call another Qwen Web model instance in a fresh separate chat (agent self-call) and get its text answer. Use for a second opinion, translation, summarization, or any sub-task that does not need local tools. The sub-chat has no access to your workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Full question or task for the other Qwen instance." },
+        model: { type: "string", description: "Qwen chat model id (defaults to the current session model)." },
+        thinking: {
+          type: "string",
+          description: "Thinking mode for the sub-call: enabled | auto | disabled (default auto).",
+        },
+      },
+      required: ["prompt"],
+    },
+  },
 ];
 
 const IGNORED_DIRS = new Set([".git", "node_modules", ".venv", "dist"]);
@@ -195,6 +250,17 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
         title: short ? `Run: ${short}` : "Run shell command",
         kind,
       };
+    }
+    case "generate_image": {
+      const prompt = String(args.prompt ?? "").replace(/\s+/g, " ").trim();
+      const short = prompt.length > 60 ? `${prompt.slice(0, 57)}...` : prompt;
+      return { title: short ? `Generate image: ${short}` : "Generate image", kind };
+    }
+    case "ask_qwen": {
+      const prompt = String(args.prompt ?? "").replace(/\s+/g, " ").trim();
+      const short = prompt.length > 48 ? `${prompt.slice(0, 45)}...` : prompt;
+      const model = typeof args.model === "string" && args.model.trim() ? args.model.trim() : "default";
+      return { title: `Ask Qwen (${model}): ${short}`, kind };
     }
     default:
       return { title: name, kind };
@@ -725,11 +791,151 @@ function bashTool(
   });
 }
 
+function combineWithTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+async function generateImageTool(
+  cwd: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  context?: ToolExecutionContext,
+): Promise<ToolExecutionResult> {
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (!prompt) {
+    return { ok: false, output: "Error: 'prompt' is required." };
+  }
+  const backend = context?.backend;
+  if (!backend) {
+    return { ok: false, output: "Error: generate_image requires a Qwen backend (run via qwen-web CLI/ACP)." };
+  }
+
+  const imageSize = typeof args.size === "string" && args.size.trim() ? args.size.trim() : DEFAULT_IMAGE_SIZE;
+  const imageModel =
+    typeof args.model === "string" && args.model.trim() ? args.model.trim() : DEFAULT_IMAGE_MODEL;
+  const chatModel = context?.model ?? getDefaultModelId();
+  const combined = combineWithTimeout(signal, 300_000);
+
+  try {
+    const chatId = await backend.createChat(chatModel, "t2i");
+    const res = await backend.streamTurn(
+      {
+        chatId,
+        parentId: null,
+        model: chatModel,
+        content: prompt,
+        thinking: "disabled",
+        autoSearch: true,
+        chatType: "t2i",
+        imageModel,
+        imageSize,
+      },
+      {},
+      combined,
+    );
+
+    if (res.aborted || combined.aborted) {
+      return { ok: false, output: "Image generation cancelled or timed out (300s)." };
+    }
+    const urls = res.images ?? [];
+    if (urls.length === 0) {
+      const said = res.answer ? ` Model replied: ${res.answer.slice(0, 500)}` : "";
+      return { ok: false, output: `Image generation returned no images.${said}` };
+    }
+
+    const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+    const looksLikeFile = /\.(png|jpe?g|webp)$/i.test(rawPath);
+    const targetDir = rawPath && !looksLikeFile ? resolvePathInCwd(cwd, rawPath) : path.join(cwd, "qwen-images");
+    const stamp = Date.now();
+    const locations: ToolLocation[] = [];
+    const lines: string[] = [
+      `Generated ${urls.length} image(s) with ${imageModel} (size ${imageSize}).`,
+      `Chat: https://chat.qwen.ai/c/${chatId}`,
+    ];
+
+    for (let i = 0; i < urls.length; i += 1) {
+      const url = urls[i];
+      let savedPath: string | null = null;
+      if (backend.downloadImage) {
+        try {
+          const buf = await backend.downloadImage(url);
+          const filePath = looksLikeFile
+            ? resolvePathInCwd(cwd, i === 0 ? rawPath : rawPath.replace(/(\.[^.]+)$/, `-${i + 1}$1`))
+            : path.join(targetDir, `img-${stamp}-${i + 1}.png`);
+          fs.mkdirSync(path.dirname(filePath), { recursive: true });
+          fs.writeFileSync(filePath, buf);
+          savedPath = filePath;
+          locations.push({ path: filePath });
+        } catch {
+          // keep URL-only result if download fails
+        }
+      }
+      lines.push(savedPath ? `${i + 1}. ${savedPath} (source: ${url})` : `${i + 1}. ${url}`);
+    }
+
+    return { ok: true, output: lines.join("\n"), locations: locations.length > 0 ? locations : undefined };
+  } catch (err) {
+    return { ok: false, output: `Image generation failed: ${(err as Error).message}` };
+  }
+}
+
+async function askQwenTool(
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  context?: ToolExecutionContext,
+): Promise<ToolExecutionResult> {
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (!prompt) {
+    return { ok: false, output: "Error: 'prompt' is required." };
+  }
+  const backend = context?.backend;
+  if (!backend) {
+    return { ok: false, output: "Error: ask_qwen requires a Qwen backend (run via qwen-web CLI/ACP)." };
+  }
+
+  const model =
+    typeof args.model === "string" && args.model.trim() ? args.model.trim() : (context?.model ?? getDefaultModelId());
+  const rawThinking = typeof args.thinking === "string" ? args.thinking.trim().toLowerCase() : "auto";
+  const thinking =
+    rawThinking === "enabled" || rawThinking === "disabled" || rawThinking === "auto"
+      ? rawThinking
+      : "auto";
+  const combined = combineWithTimeout(signal, 180_000);
+
+  try {
+    const chatId = await backend.createChat(model, "t2t");
+    const res = await backend.streamTurn(
+      {
+        chatId,
+        parentId: null,
+        model,
+        content: prompt,
+        thinking,
+        autoSearch: false,
+      },
+      {},
+      combined,
+    );
+    if (res.aborted || combined.aborted) {
+      return { ok: false, output: "ask_qwen cancelled or timed out (180s)." };
+    }
+    const answer = res.answer.trim() || "(empty response)";
+    return {
+      ok: true,
+      output: `${answer}\n\n[sub-chat: https://chat.qwen.ai/c/${chatId}, model: ${model}]`,
+    };
+  } catch (err) {
+    return { ok: false, output: `ask_qwen failed: ${(err as Error).message}` };
+  }
+}
+
 export async function executeBuiltinTool(
   name: string,
   args: Record<string, unknown>,
   cwd: string,
   signal?: AbortSignal,
+  context?: ToolExecutionContext,
 ): Promise<ToolExecutionResult> {
   try {
     switch (name) {
@@ -747,6 +953,10 @@ export async function executeBuiltinTool(
         return await grepTool(cwd, args, signal);
       case "bash":
         return await bashTool(cwd, args, signal);
+      case "generate_image":
+        return await generateImageTool(cwd, args, signal, context);
+      case "ask_qwen":
+        return await askQwenTool(args, signal, context);
       default:
         return {
           ok: false,
