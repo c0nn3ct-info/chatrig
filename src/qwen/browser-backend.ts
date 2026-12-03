@@ -29,8 +29,10 @@ import {
   type QwenStreamCallbacks,
   type QwenStreamTurnParams,
   type QwenTurnResult,
+  type QwenUploadedFile,
   QwenSseAccumulator,
 } from "./protocol.js";
+import { putObjectWithSts, type OssStsCredentials } from "./oss.js";
 
 const MODELS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
@@ -674,7 +676,10 @@ export class BrowserQwenBackend implements QwenBackend {
 
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
     const base64 = await page.evaluate(async (target: string) => {
-      const res = await window.fetch(target, { credentials: "include" });
+      const res = await window.fetch(target, {
+        credentials: "include",
+        signal: AbortSignal.timeout(60_000),
+      });
       if (!res.ok) {
         throw new Error(`Image download failed: HTTP ${res.status}`);
       }
@@ -690,6 +695,57 @@ export class BrowserQwenBackend implements QwenBackend {
       return btoa(binary);
     }, url);
     return Buffer.from(base64, "base64");
+  }
+
+  async uploadFile(file: { name: string; mime: string; data: Buffer }): Promise<QwenUploadedFile> {
+    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    const filetype = file.mime.startsWith("image/")
+      ? "image"
+      : file.mime.startsWith("video/")
+        ? "video"
+        : file.mime.startsWith("audio/")
+          ? "audio"
+          : "file";
+    const res = await this.fetchJsonInPage(page, "/api/v2/files/getstsToken", {
+      method: "POST",
+      body: {
+        filename: file.name,
+        filesize: String(file.data.byteLength),
+        filetype,
+      },
+    });
+    if (res.status !== 200 || !res.json || typeof res.json !== "object") {
+      throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
+    }
+    const obj = res.json as Record<string, unknown>;
+    const data = obj.data as Record<string, unknown> | undefined;
+    if (obj.success !== true || !data) {
+      throw new QwenApiError(`Failed to get OSS STS token: ${res.text.slice(0, 300)}`, {
+        status: res.status,
+      });
+    }
+    const credentials: OssStsCredentials = {
+      accessKeyId: String(data.access_key_id ?? ""),
+      accessKeySecret: String(data.access_key_secret ?? ""),
+      securityToken: String(data.security_token ?? ""),
+      bucket: String(data.bucketname ?? ""),
+      region: String(data.region ?? ""),
+      endpoint: String(data.endpoint ?? ""),
+      filePath: String(data.file_path ?? ""),
+      fileUrl: String(data.file_url ?? ""),
+      fileId: String(data.file_id ?? ""),
+    };
+    if (!credentials.accessKeyId || !credentials.bucket || !credentials.filePath) {
+      throw new QwenApiError(`Incomplete OSS STS response: ${res.text.slice(0, 300)}`);
+    }
+    await putObjectWithSts(credentials, file.data, file.mime);
+    return {
+      id: credentials.fileId,
+      url: credentials.fileUrl,
+      name: file.name,
+      fileType: file.mime,
+      size: file.data.byteLength,
+    };
   }
 
   async streamTurn(
@@ -714,6 +770,7 @@ export class BrowserQwenBackend implements QwenBackend {
       chatType: params.chatType,
       imageModel: params.imageModel,
       imageSize: params.imageSize,
+      files: params.files,
     });
 
     const acc = new QwenSseAccumulator(params.chatId);

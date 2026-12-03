@@ -16,7 +16,7 @@ import {
 import { AuthRequiredError, VerificationRequiredError } from "./errors.js";
 import { OpenAiProxyServer } from "./openai/server.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "./qwen/browser-backend.js";
-import { MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
+import { IMAGE_MODELS, MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
 
 function createBackend(opts?: { cdp?: string; headless?: boolean }): QwenBackend {
   if (isMockBackendEnabled()) {
@@ -40,19 +40,23 @@ function formatModelsTable(models: QwenModelInfo[]): string {
       `${m.id.padEnd(idW)}  ${m.name.padEnd(nameW)}  ${(m.supportsThinking ? "yes" : "no").padEnd(5)}  ${(m.supportsVision ? "yes" : "no").padEnd(6)}  ${m.contextWindow ? String(m.contextWindow) : "-"}`,
     );
   }
+  lines.push("", "Image models (generate_image / image chats):");
+  for (const m of IMAGE_MODELS) {
+    lines.push(`  ${m.id.padEnd(idW)}  ${m.name.padEnd(nameW)}  sizes: ${m.sizes.join(", ")} (default ${m.defaultSize})`);
+  }
   return lines.join("\n");
 }
 
 function formatChatsTable(chats: QwenChatSummary[]): string {
   const lines = [
-    `${"#".padStart(3)}  ${"ID".padEnd(36)}  ${"TYPE".padEnd(4)}  ${"UPDATED".padEnd(16)}  TITLE`,
-    `${"-".repeat(3)}  ${"-".repeat(36)}  ${"-".repeat(4)}  ${"-".repeat(16)}  -----`,
+    `${"#".padStart(3)}  ${"ID".padEnd(36)}  ${"TYPE".padEnd(10)}  ${"UPDATED".padEnd(16)}  TITLE`,
+    `${"-".repeat(3)}  ${"-".repeat(36)}  ${"-".repeat(10)}  ${"-".repeat(16)}  -----`,
   ];
   chats.forEach((c, i) => {
     const updated = c.updatedAt ? new Date(c.updatedAt * 1000).toISOString().slice(0, 16).replace("T", " ") : "-";
     const title = c.title.length > 60 ? `${c.title.slice(0, 57)}...` : c.title;
     lines.push(
-      `${String(i + 1).padStart(3)}  ${c.id.padEnd(36)}  ${c.chatType.padEnd(4)}  ${updated.padEnd(16)}  ${title}`,
+      `${String(i + 1).padStart(3)}  ${c.id.padEnd(36)}  ${c.chatType.padEnd(10)}  ${updated.padEnd(16)}  ${title}`,
     );
   });
   return lines.join("\n");

@@ -7,6 +7,7 @@ import {
   type QwenBackend,
   type QwenChatHistory,
   type QwenChatType,
+  type QwenCompletionFile,
   type QwenUsage,
 } from "../qwen/protocol.js";
 import { buildAgentSystemPreamble, buildToolFollowUpMessage } from "./prompt.js";
@@ -127,7 +128,8 @@ export class AgentSession {
     }
     const history = await this.backend.getChatHistory(chatId);
     this.chatId = history.chatId;
-    this.chatType = history.chatType === "t2i" ? "t2i" : "t2t";
+    this.chatType =
+      history.chatType === "t2i" || history.chatType === "image_edit" ? history.chatType : "t2t";
 
     const chatModel = history.models[0];
     if (chatModel) {
@@ -139,7 +141,7 @@ export class AgentSession {
     this.lastResponseId = history.currentResponseIds[0] ?? history.currentId;
     this.transcript = history.messages.map((m) => ({ role: m.role, content: m.content }));
 
-    if (this.chatType === "t2i") {
+    if (this.chatType !== "t2t") {
       this.initializedPreamble = true;
       const lastUser = [...history.messages].reverse().find((m) => m.role === "user");
       const meta = lastUser?.extraMeta;
@@ -189,6 +191,7 @@ export class AgentSession {
     messageText: string,
     callbacks: AgentTurnCallbacks,
     signal?: AbortSignal,
+    files?: QwenCompletionFile[],
   ) {
     const modelChanged = Boolean(this.chatId && this.chatModel && this.chatModel !== this.model);
     if (modelChanged) {
@@ -211,6 +214,9 @@ export class AgentSession {
       ? this.formatContextReplayPrompt(messageText)
       : messageText;
 
+    const hasFiles = Boolean(files && files.length > 0);
+    const effectiveType: QwenChatType =
+      hasFiles && this.chatType === "t2i" ? "image_edit" : this.chatType;
     const runStream = async (chatId: string, parentId: string | null, content: string) => {
       const filter = new ToolStreamFilter();
       let emittedText = "";
@@ -222,9 +228,10 @@ export class AgentSession {
           content,
           thinking: this.thinking,
           autoSearch: this.autoSearch,
-          chatType: this.chatType,
-          imageModel: this.chatType === "t2i" ? this.imageModel : undefined,
-          imageSize: this.chatType === "t2i" ? this.imageSize : undefined,
+          chatType: effectiveType,
+          imageModel: effectiveType !== "t2t" ? this.imageModel : undefined,
+          imageSize: effectiveType === "image_edit" ? "origin" : effectiveType !== "t2t" ? this.imageSize : undefined,
+          files: hasFiles ? files : undefined,
         },
         {
           onResponseCreated: (info) => {
@@ -368,9 +375,11 @@ export class AgentSession {
     userPrompt: string,
     callbacks: AgentTurnCallbacks = {},
     signal?: AbortSignal,
+    opts?: { files?: QwenCompletionFile[] },
   ): Promise<AgentTurnResult> {
     this.turnCounter += 1;
     let nextMessage = userPrompt;
+    let pendingFiles = opts?.files;
     let aggregatedText = "";
     let aggregatedThought = "";
     const aggregatedImages: string[] = [];
@@ -392,7 +401,13 @@ export class AgentSession {
 
       steps += 1;
 
-      const { res, emittedText } = await this.ensureChatAndStream(nextMessage, callbacks, signal);
+      const { res, emittedText } = await this.ensureChatAndStream(
+        nextMessage,
+        callbacks,
+        signal,
+        pendingFiles,
+      );
+      pendingFiles = undefined;
       aggregatedThought += res.thought;
       if (res.images && res.images.length > 0) {
         aggregatedImages.push(...res.images);
@@ -417,7 +432,7 @@ export class AgentSession {
       }
 
       const toolCalls =
-        this.chatType === "t2i"
+        this.chatType !== "t2t"
           ? []
           : extractToolCalls(res.answer, `t${this.turnCounter}_s${steps}`);
       if (toolCalls.length === 0) {
@@ -503,6 +518,11 @@ export class AgentSession {
         const execRes = await executeBuiltinTool(call.name, call.arguments, this.cwd, signal, {
           backend: this.backend,
           model: this.model,
+          chatId: this.chatId,
+          parentId: this.lastResponseId,
+          onImageTurn: (responseId) => {
+            this.lastResponseId = responseId;
+          },
         });
         currentTools.push(`${meta.title} (${execRes.ok ? "succeeded" : "failed"})`);
         const finalLocations = execRes.locations ?? meta.locations;

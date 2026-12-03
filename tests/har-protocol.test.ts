@@ -215,7 +215,7 @@ describe("chat.qwen.ai protocol fidelity (HAR-derived fixtures)", () => {
     expect(created).toEqual(["r-a"]);
   });
 
-  it("parses multiple /api/models envelopes and filters non-text models", () => {
+  it("parses multiple /api/models envelopes and keeps image-only models", () => {
     const variantA = parseModelsResponse({
       data: {
         data: [
@@ -234,9 +234,11 @@ describe("chat.qwen.ai protocol fidelity (HAR-derived fixtures)", () => {
         ],
       },
     });
-    expect(variantA).toHaveLength(1);
+    expect(variantA).toHaveLength(2);
     expect(variantA[0].id).toBe("qwen3.8-max");
     expect(variantA[0].contextWindow).toBe(1000000);
+    expect(variantA[1].id).toBe("wan-t2i");
+    expect(variantA[1].chatTypes).toEqual(["t2i"]);
 
     const variantB = parseModelsResponse({
       object: "list",

@@ -220,7 +220,9 @@ export class OpenAiProxyServer {
 
     if (req.method === "GET" && (url.pathname === "/v1/models" || url.pathname === "/models")) {
       try {
-        const models = await this.backend.listModels();
+        const models = (await this.backend.listModels()).filter(
+          (m) => !m.chatTypes || m.chatTypes.length === 0 || m.chatTypes.includes("t2t"),
+        );
         sendJson(res, 200, {
           object: "list",
           data: models.map((m) => ({

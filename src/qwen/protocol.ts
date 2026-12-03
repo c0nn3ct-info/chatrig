@@ -7,10 +7,77 @@ import {
 
 export const QWEN_WEB_CLIENT_VERSION = "0.3.55";
 
-export const DEFAULT_IMAGE_MODEL = "qwen-image-3.0-pro";
+export const DEFAULT_IMAGE_MODEL = "qwen-image-3.0";
 export const DEFAULT_IMAGE_SIZE = "1:1";
 
-export type QwenChatType = "t2t" | "t2i";
+export type QwenChatType = "t2t" | "t2i" | "image_edit";
+
+export interface QwenImageModelInfo {
+  id: string;
+  name: string;
+  description: string;
+  defaultSize: string;
+  sizes: string[];
+  memberOnly?: boolean;
+}
+
+export const IMAGE_SIZES = ["1:1", "3:4", "4:3", "16:9", "9:16"];
+
+// Mirrors the web client's image model catalog (qwen-chat-fe main.js).
+export const IMAGE_MODELS: QwenImageModelInfo[] = [
+  {
+    id: "qwen-image-3.0",
+    name: "Qwen-Image 3.0",
+    description: "Balances quality and speed",
+    defaultSize: "16:9",
+    sizes: IMAGE_SIZES,
+  },
+  {
+    id: "qwen-image-3.0-pro",
+    name: "Qwen-Image 3.0 Pro",
+    description: "Rich details, realistic textures (member only)",
+    defaultSize: "auto",
+    sizes: ["auto", ...IMAGE_SIZES],
+    memberOnly: true,
+  },
+];
+
+export function getImageModelInfo(id: string): QwenImageModelInfo | undefined {
+  return IMAGE_MODELS.find((m) => m.id === id);
+}
+
+export function resolveImageSize(
+  modelId: string,
+  requested: string | undefined,
+  hasInputImages: boolean,
+): string {
+  const info = getImageModelInfo(modelId);
+  if (hasInputImages && (!requested || requested === "origin")) return "origin";
+  if (requested && (info ? info.sizes.includes(requested) : IMAGE_SIZES.includes(requested))) {
+    return requested;
+  }
+  return info?.defaultSize ?? DEFAULT_IMAGE_SIZE;
+}
+
+export interface QwenCompletionFile {
+  type: string;
+  name: string;
+  file_type: string;
+  showType: string;
+  file_class: string;
+  status: "uploaded";
+  url: string;
+  id?: string;
+  size?: number;
+}
+
+export interface QwenUploadedFile {
+  id: string;
+  url: string;
+  name: string;
+  fileType: string;
+  size: number;
+}
 
 export function formatQwenTimezoneHeader(date: Date = new Date()): string {
   return date.toString().replace(/\s*\(.+\)$/, "");
@@ -43,7 +110,7 @@ export interface QwenCompletionMessage {
   role: "user";
   content: string;
   user_action: "chat";
-  files: [];
+  files: QwenCompletionFile[];
   timestamp: number;
   models: [string];
   model: "";
@@ -126,6 +193,7 @@ export interface QwenStreamTurnParams {
   chatType?: QwenChatType;
   imageModel?: string;
   imageSize?: string;
+  files?: QwenCompletionFile[];
 }
 
 export interface QwenChatSummary {
@@ -146,6 +214,7 @@ export interface QwenChatMessage {
   model?: string;
   timestamp?: number;
   images?: string[];
+  files?: QwenCompletionFile[];
   extraMeta?: Record<string, unknown>;
 }
 
@@ -167,6 +236,7 @@ export interface QwenBackend {
   listChats?(opts?: { page?: number }): Promise<QwenChatSummary[]>;
   getChatHistory?(chatId: string): Promise<QwenChatHistory>;
   downloadImage?(url: string): Promise<Buffer>;
+  uploadFile?(file: { name: string; mime: string; data: Buffer }): Promise<QwenUploadedFile>;
   streamTurn(
     params: QwenStreamTurnParams,
     callbacks: QwenStreamCallbacks,
@@ -240,6 +310,7 @@ export function buildCompletionRequest(opts: {
   chatType?: QwenChatType;
   imageModel?: string;
   imageSize?: string;
+  files?: QwenCompletionFile[];
 }): QwenCompletionRequest {
   const nowSec = Math.floor((opts.nowMs ?? Date.now()) / 1000);
   const parentNullable = opts.parentId && opts.parentId.length > 0 ? opts.parentId : null;
@@ -247,8 +318,10 @@ export function buildCompletionRequest(opts: {
   const fid = opts.fid ?? crypto.randomUUID();
   const childId = opts.childId ?? crypto.randomUUID();
   const chatType = opts.chatType ?? "t2t";
-  const isImage = chatType === "t2i";
-  const imageSize = opts.imageSize ?? DEFAULT_IMAGE_SIZE;
+  const isImage = chatType === "t2i" || chatType === "image_edit";
+  const files = opts.files ?? [];
+  const imageSize =
+    opts.imageSize ?? (isImage && files.length > 0 ? "origin" : DEFAULT_IMAGE_SIZE);
   const featureConfig: QwenFeatureConfig = isImage
     ? {
         thinking_enabled: false,
@@ -279,7 +352,7 @@ export function buildCompletionRequest(opts: {
         role: "user",
         content: opts.content,
         user_action: "chat",
-        files: [],
+        files,
         timestamp: nowSec,
         models: [opts.model],
         model: "",
@@ -288,7 +361,7 @@ export function buildCompletionRequest(opts: {
         extra: {
           meta: isImage
             ? {
-                subChatType: "t2i",
+                subChatType: chatType,
                 size: imageSize,
                 model: opts.imageModel ?? DEFAULT_IMAGE_MODEL,
               }
@@ -357,7 +430,10 @@ export function extractImageUrls(extra: unknown): string[] {
     if (Array.isArray(infos)) {
       for (const item of infos) {
         if (item && typeof item === "object") {
-          const image = (item as Record<string, unknown>).image;
+          const entry = item as Record<string, unknown>;
+          // image_edit streams list the input reference first; only outputs are results.
+          if (entry.type === "ref_image") continue;
+          const image = entry.image;
           if (typeof image === "string" && image.trim()) {
             urls.push(image.trim());
           }
@@ -917,11 +993,6 @@ export function parseModelsResponse(payload: unknown): QwenModelInfo[] {
       chatTypes = [chatTypesRaw.trim()];
     }
 
-    // Skip pure image/video-only models when chatTypes is explicitly provided without t2t
-    if (chatTypes && chatTypes.length > 0 && !chatTypes.includes("t2t")) {
-      continue;
-    }
-
     const name =
       (typeof m.name === "string" && m.name.trim()) ||
       (typeof m.display_name === "string" && m.display_name.trim()) ||
@@ -1002,6 +1073,12 @@ function parseHistoryMessage(raw: Record<string, unknown>): QwenChatMessage | nu
     const models = Array.isArray(raw.models)
       ? raw.models.filter((x): x is string => typeof x === "string")
       : [];
+    const files = Array.isArray(raw.files)
+      ? (raw.files.filter(
+          (f): f is QwenCompletionFile =>
+            Boolean(f) && typeof f === "object" && typeof (f as QwenCompletionFile).url === "string",
+        ) as QwenCompletionFile[])
+      : undefined;
     return {
       id,
       role,
@@ -1010,6 +1087,7 @@ function parseHistoryMessage(raw: Record<string, unknown>): QwenChatMessage | nu
       childrenIds,
       model: models[0],
       timestamp,
+      files: files && files.length > 0 ? files : undefined,
       extraMeta: extraMeta && typeof extraMeta === "object" ? extraMeta : undefined,
     };
   }
@@ -1208,6 +1286,17 @@ export class MockQwenBackend implements QwenBackend {
     return Buffer.from(MOCK_PNG_1PX);
   }
 
+  async uploadFile(file: { name: string; mime: string; data: Buffer }): Promise<QwenUploadedFile> {
+    this.turnSeq += 1;
+    return {
+      id: `mock-file-${this.turnSeq}`,
+      url: `https://cdn.qwenlm.ai/mock/uploads/${file.name}`,
+      name: file.name,
+      fileType: file.mime,
+      size: file.data.byteLength,
+    };
+  }
+
   private recordTurn(params: QwenStreamTurnParams, responseId: string, result: QwenTurnResult): void {
     const record = this.chats.get(params.chatId);
     if (!record) return;
@@ -1219,10 +1308,11 @@ export class MockQwenBackend implements QwenBackend {
       parentId: params.parentId,
       childrenIds: [responseId],
       model: params.model,
+      files: params.files,
       extraMeta:
-        params.chatType === "t2i"
+        params.chatType === "t2i" || params.chatType === "image_edit"
           ? {
-              subChatType: "t2i",
+              subChatType: params.chatType,
               size: params.imageSize ?? DEFAULT_IMAGE_SIZE,
               model: params.imageModel ?? DEFAULT_IMAGE_MODEL,
             }
@@ -1278,7 +1368,7 @@ export class MockQwenBackend implements QwenBackend {
 
     const content = params.content;
 
-    if (params.chatType === "t2i" || content.includes("[GENERATE_IMAGE]")) {
+    if (params.chatType === "t2i" || params.chatType === "image_edit" || content.includes("[GENERATE_IMAGE]")) {
       const result: QwenTurnResult = {
         chatId: params.chatId,
         responseId,

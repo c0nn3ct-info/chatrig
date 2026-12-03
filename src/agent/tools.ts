@@ -4,8 +4,10 @@ import path from "node:path";
 import { getDefaultModelId } from "../config.js";
 import {
   DEFAULT_IMAGE_MODEL,
-  DEFAULT_IMAGE_SIZE,
+  IMAGE_MODELS,
+  resolveImageSize,
   type QwenBackend,
+  type QwenCompletionFile,
 } from "../qwen/protocol.js";
 
 export type ToolKind = "read" | "edit" | "search" | "execute";
@@ -24,6 +26,9 @@ export interface ToolExecutionResult {
 export interface ToolExecutionContext {
   backend?: QwenBackend;
   model?: string;
+  chatId?: string;
+  parentId?: string | null;
+  onImageTurn?: (responseId: string) => void;
 }
 
 export interface ToolSpec {
@@ -138,18 +143,25 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
     name: "generate_image",
     kind: "execute",
     description:
-      "Generate an image with Qwen Web image models (t2i) in a separate chat.qwen.ai conversation, then download it to a local file. Use for pictures, illustrations, diagrams, mockups. Returns local file paths and source URLs. Takes up to a few minutes.",
+      "Generate or edit an image with Qwen Web image models inside the CURRENT chat.qwen.ai conversation (no new chat is created), then download it to a local file. Use for pictures, illustrations, diagrams, mockups, and for editing existing images (pass them via images). Returns local file paths and source URLs. Takes up to a few minutes.",
     parameters: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "Detailed image description (any language)." },
+        prompt: { type: "string", description: "Detailed image description or edit instruction (any language)." },
         size: {
           type: "string",
-          description: "Aspect ratio: 1:1, 3:4, 4:3, 16:9, 9:16 (default 1:1).",
+          description:
+            "Aspect ratio: 1:1, 3:4, 4:3, 16:9, 9:16; auto (qwen-image-3.0-pro only); origin keeps input image size when editing. Defaults to the model's web default.",
         },
         model: {
           type: "string",
-          description: `Image model id (default ${DEFAULT_IMAGE_MODEL}).`,
+          description: `Image model id: ${IMAGE_MODELS.map((m) => m.id).join(", ")} (default ${DEFAULT_IMAGE_MODEL}).`,
+        },
+        images: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Input images to edit: local file paths or http(s) URLs. They are uploaded to Qwen Web and attached to the turn (image_edit mode).",
         },
         path: {
           type: "string",
@@ -796,6 +808,69 @@ function combineWithTimeout(signal: AbortSignal | undefined, timeoutMs: number):
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+};
+
+async function collectInputImages(
+  cwd: string,
+  raw: unknown,
+  backend: QwenBackend,
+): Promise<QwenCompletionFile[]> {
+  const entries = Array.isArray(raw)
+    ? raw.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+    : typeof raw === "string" && raw.trim()
+      ? [raw]
+      : [];
+  if (entries.length === 0) return [];
+  if (!backend.uploadFile || !backend.downloadImage) {
+    throw new Error("This backend does not support file uploads required for input images.");
+  }
+
+  const files: QwenCompletionFile[] = [];
+  for (const entry of entries) {
+    const trimmed = entry.trim();
+    let data: Buffer;
+    let name: string;
+    let mime: string;
+    if (/^https?:\/\//i.test(trimmed)) {
+      data = await backend.downloadImage(trimmed);
+      name = decodeURIComponent(new URL(trimmed).pathname.split("/").pop() || "input.png");
+      if (!/\.(png|jpe?g|webp|gif|bmp)$/i.test(name)) name += ".png";
+      mime = IMAGE_MIME_BY_EXT[path.extname(name).toLowerCase()] ?? "image/png";
+    } else {
+      const absPath = resolvePathInCwd(cwd, trimmed);
+      if (!fs.existsSync(absPath)) {
+        throw new Error(`Input image not found: ${absPath}`);
+      }
+      data = fs.readFileSync(absPath);
+      name = path.basename(absPath);
+      mime = IMAGE_MIME_BY_EXT[path.extname(absPath).toLowerCase()] ?? "";
+      if (!mime) {
+        throw new Error(`Unsupported input image type (use png/jpg/webp/gif/bmp): ${absPath}`);
+      }
+    }
+    const uploaded = await backend.uploadFile({ name, mime, data });
+    files.push({
+      type: "image",
+      name: uploaded.name,
+      file_type: uploaded.fileType,
+      showType: "image",
+      file_class: "vision",
+      status: "uploaded",
+      url: uploaded.url,
+      id: uploaded.id,
+      size: uploaded.size,
+    });
+  }
+  return files;
+}
+
 async function generateImageTool(
   cwd: string,
   args: Record<string, unknown>,
@@ -811,25 +886,33 @@ async function generateImageTool(
     return { ok: false, output: "Error: generate_image requires a Qwen backend (run via qwen-web CLI/ACP)." };
   }
 
-  const imageSize = typeof args.size === "string" && args.size.trim() ? args.size.trim() : DEFAULT_IMAGE_SIZE;
   const imageModel =
     typeof args.model === "string" && args.model.trim() ? args.model.trim() : DEFAULT_IMAGE_MODEL;
   const chatModel = context?.model ?? getDefaultModelId();
   const combined = combineWithTimeout(signal, 300_000);
 
   try {
-    const chatId = await backend.createChat(chatModel, "t2i");
+    const files = await collectInputImages(cwd, args.images, backend);
+    const imageSize = resolveImageSize(
+      imageModel,
+      typeof args.size === "string" && args.size.trim() ? args.size.trim() : undefined,
+      files.length > 0,
+    );
+    const chatType = files.length > 0 ? "image_edit" : "t2i";
+    const reuseSessionChat = Boolean(context?.chatId);
+    const chatId = context?.chatId ?? (await backend.createChat(chatModel, "t2i"));
     const res = await backend.streamTurn(
       {
         chatId,
-        parentId: null,
+        parentId: reuseSessionChat ? (context?.parentId ?? null) : null,
         model: chatModel,
         content: prompt,
         thinking: "disabled",
         autoSearch: true,
-        chatType: "t2i",
+        chatType,
         imageModel,
         imageSize,
+        files: files.length > 0 ? files : undefined,
       },
       {},
       combined,
@@ -843,6 +926,9 @@ async function generateImageTool(
       const said = res.answer ? ` Model replied: ${res.answer.slice(0, 500)}` : "";
       return { ok: false, output: `Image generation returned no images.${said}` };
     }
+    if (reuseSessionChat && res.responseId) {
+      context?.onImageTurn?.(res.responseId);
+    }
 
     const rawPath = typeof args.path === "string" ? args.path.trim() : "";
     const looksLikeFile = /\.(png|jpe?g|webp)$/i.test(rawPath);
@@ -850,7 +936,7 @@ async function generateImageTool(
     const stamp = Date.now();
     const locations: ToolLocation[] = [];
     const lines: string[] = [
-      `Generated ${urls.length} image(s) with ${imageModel} (size ${imageSize}).`,
+      `${files.length > 0 ? "Edited" : "Generated"} ${urls.length} image(s) with ${imageModel} (size ${imageSize}${files.length > 0 ? `, ${files.length} input image(s)` : ""}).`,
       `Chat: https://chat.qwen.ai/c/${chatId}`,
     ];
 

@@ -14,9 +14,11 @@ import {
 import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "../qwen/browser-backend.js";
 import {
+  IMAGE_MODELS,
   MockQwenBackend,
   type QwenBackend,
   type QwenChatSummary,
+  type QwenCompletionFile,
 } from "../qwen/protocol.js";
 
 const VALID_MODES: AgentPermissionMode[] = [
@@ -70,7 +72,10 @@ function buildConfigOptions(
   models: QwenModelInfo[],
   chats: QwenChatSummary[],
 ): acp.SessionConfigOption[] {
-  const modelList = mergeCurrentModel(models, session.model);
+  const chatModels = models.filter(
+    (m) => !m.chatTypes || m.chatTypes.length === 0 || m.chatTypes.includes("t2t"),
+  );
+  const modelList = mergeCurrentModel(chatModels, session.model);
   const chatOptions: Array<{ value: string; name: string; description: string | null }> = [
     { value: "", name: "New chat", description: "Start a fresh chat.qwen.ai conversation" },
   ];
@@ -105,6 +110,19 @@ function buildConfigOptions(
         value: m.id,
         name: m.name,
         description: m.description ?? null,
+      })),
+    },
+    {
+      id: "image_model",
+      name: "Image model",
+      description: "Qwen Web image model used by generate_image and image chats",
+      category: "model_config",
+      type: "select",
+      currentValue: session.imageModel,
+      options: IMAGE_MODELS.map((m) => ({
+        value: m.id,
+        name: m.name,
+        description: m.description,
       })),
     },
     {
@@ -200,11 +218,50 @@ function promptBlocksToText(blocks: acp.ContentBlock[]): string {
       }
     } else if (block.type === "resource_link") {
       parts.push(`[Resource Link: ${block.name} (${block.uri})]`);
+    } else if (block.type === "image") {
+      parts.push(`[Attached image: ${block.mimeType}]`);
     } else {
       parts.push(`[Attached ${block.type} content omitted]`);
     }
   }
   return parts.join("\n\n");
+}
+
+async function uploadPromptImages(
+  backend: QwenBackend,
+  blocks: acp.ContentBlock[],
+): Promise<{ files: QwenCompletionFile[]; notes: string[] }> {
+  const files: QwenCompletionFile[] = [];
+  const notes: string[] = [];
+  if (!backend.uploadFile) return { files, notes };
+  let idx = 0;
+  for (const block of blocks) {
+    if (block.type !== "image") continue;
+    idx += 1;
+    const mime = block.mimeType || "image/png";
+    const name = `attachment-${idx}.${mime.split("/")[1]?.replace("jpeg", "jpg") ?? "png"}`;
+    try {
+      const uploaded = await backend.uploadFile({
+        name,
+        mime,
+        data: Buffer.from(block.data, "base64"),
+      });
+      files.push({
+        type: "image",
+        name: uploaded.name,
+        file_type: uploaded.fileType,
+        showType: "image",
+        file_class: "vision",
+        status: "uploaded",
+        url: uploaded.url,
+        id: uploaded.id,
+        size: uploaded.size,
+      });
+    } catch (err) {
+      notes.push(`[Attached image ${name} upload failed: ${(err as Error).message}]`);
+    }
+  }
+  return { files, notes };
 }
 
 function queueSessionUpdate(
@@ -358,6 +415,16 @@ export function createAcpAgentApp(opts: {
           record.models = mergeCurrentModel(record.models, val);
           break;
         }
+        case "image_model": {
+          if (!IMAGE_MODELS.some((m) => m.id === val)) {
+            throw acp.RequestError.invalidParams(
+              { configId: params.configId, value: val },
+              `Invalid image model '${val}'. Expected one of: ${IMAGE_MODELS.map((m) => m.id).join(", ")}`,
+            );
+          }
+          record.session.imageModel = val;
+          break;
+        }
         case "thinking": {
           if (!VALID_THINKING.includes(val as ThinkingSetting)) {
             throw acp.RequestError.invalidParams(
@@ -468,7 +535,8 @@ export function createAcpAgentApp(opts: {
       if (signal.aborted) ac.abort();
       else signal.addEventListener("abort", onReqAbort, { once: true });
 
-      const userText = promptBlocksToText(params.prompt);
+      const { files, notes } = await uploadPromptImages(record.session.backend, params.prompt);
+      const userText = [promptBlocksToText(params.prompt), ...notes].filter(Boolean).join("\n\n");
 
       try {
         const result = await record.session.runTurn(
@@ -568,6 +636,7 @@ export function createAcpAgentApp(opts: {
             },
           },
           ac.signal,
+          { files: files.length > 0 ? files : undefined },
         );
 
         if (result.images && result.images.length > 0) {

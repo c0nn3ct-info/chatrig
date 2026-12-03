@@ -193,6 +193,19 @@ describe("QwenSseAccumulator image_gen phase", () => {
     expect(res.images).toEqual(["https://cdn.qwenlm.ai/x.png"]);
   });
 
+  it("skips ref_image inputs and keeps only generated outputs in image_edit streams", () => {
+    const acc = new QwenSseAccumulator("c-edit");
+    acc.imageMode = true;
+    const lines = [
+      'data: {"response.created":{"chat_id":"c-edit","response_id":"r-edit"}}',
+      'data: {"choices":[{"delta":{"phase":"image_gen","status":"finished","content":"https://cdn.qwenlm.ai/output/u/image_edit/r-edit/out.png?key=k","extra":{"tool_result":{"resource_infos":[{"type":"ref_image","image":"https://cdn.qwenlm.ai/u/in.png?key=k"},{"type":"generate_image","image":"https://cdn.qwenlm.ai/output/u/image_edit/r-edit/out.png?key=k"}]}}}}],"response_id":"r-edit"}',
+      'data: {"choices":[{"delta":{"phase":"answer","status":"finished","content":""}}],"response_id":"r-edit"}',
+      "data: [DONE]",
+    ];
+    for (const line of lines) acc.feedLine(line);
+    expect(acc.result().images).toEqual(["https://cdn.qwenlm.ai/output/u/image_edit/r-edit/out.png?key=k"]);
+  });
+
   it("collects incrementally streamed image URLs and tool_result resources", () => {
     const acc = new QwenSseAccumulator("c-img");
     const lines = [
@@ -276,7 +289,7 @@ describe("agent self-call tools", () => {
       { backend, model: "qwen3.7-plus" },
     );
     expect(res.ok).toBe(true);
-    expect(res.output).toContain("qwen-image-3.0-pro");
+    expect(res.output).toContain("qwen-image-3.0");
     expect(res.output).toContain("size 3:4");
     expect(res.output).toContain("https://chat.qwen.ai/c/mock-chat-1");
 
@@ -289,6 +302,90 @@ describe("agent self-call tools", () => {
     const chats = await backend.listChats!();
     const t2iChat = chats.find((c) => c.id === "mock-chat-1");
     expect(t2iChat?.chatType).toBe("t2i");
+  });
+
+  it("generate_image reuses the session chat instead of creating a new one", async () => {
+    const cwd = makeTempDir();
+    const backend = new MockQwenBackend();
+    const chatId = await backend.createChat("qwen3.7-plus", "t2t");
+    await backend.streamTurn(
+      {
+        chatId,
+        parentId: null,
+        model: "qwen3.7-plus",
+        content: "hello",
+        thinking: "disabled",
+        autoSearch: false,
+      },
+      {},
+    );
+    const historyBefore = await backend.getChatHistory!(chatId);
+    const parent = historyBefore.currentResponseIds[0];
+
+    const advanced: string[] = [];
+    const res = await executeBuiltinTool(
+      "generate_image",
+      { prompt: "red circle", model: "qwen-image-3.0-pro", size: "auto" },
+      cwd,
+      undefined,
+      {
+        backend,
+        model: "qwen3.7-plus",
+        chatId,
+        parentId: parent,
+        onImageTurn: (rid) => advanced.push(rid),
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(res.output).toContain(`https://chat.qwen.ai/c/${chatId}`);
+    expect(res.output).toContain("qwen-image-3.0-pro");
+    expect(advanced).toHaveLength(1);
+
+    const chats = await backend.listChats!();
+    expect(chats.map((c) => c.id)).toEqual(["mock-existing-chat", chatId]);
+    const history = await backend.getChatHistory!(chatId);
+    const lastUser = [...history.messages].reverse().find((m) => m.role === "user")!;
+    expect(lastUser.parentId).toBe(parent);
+    expect(lastUser.extraMeta).toMatchObject({ subChatType: "t2i", model: "qwen-image-3.0-pro", size: "auto" });
+  });
+
+  it("generate_image uploads input images and switches to image_edit with origin size", async () => {
+    const cwd = makeTempDir();
+    const inputPath = path.join(cwd, "in.png");
+    fs.writeFileSync(inputPath, Buffer.from("fake-png-bytes"));
+    const backend = new MockQwenBackend();
+    const chatId = await backend.createChat("qwen3.7-plus", "t2t");
+
+    const res = await executeBuiltinTool(
+      "generate_image",
+      { prompt: "add a yellow border", images: ["in.png"] },
+      cwd,
+      undefined,
+      { backend, model: "qwen3.7-plus", chatId, parentId: null },
+    );
+    expect(res.ok).toBe(true);
+    expect(res.output).toContain("Edited 1 image(s)");
+    expect(res.output).toContain("1 input image(s)");
+    expect(res.output).toContain("size origin");
+
+    const history = await backend.getChatHistory!(chatId);
+    const lastUser = [...history.messages].reverse().find((m) => m.role === "user")!;
+    expect(lastUser.extraMeta).toMatchObject({ subChatType: "image_edit", size: "origin" });
+    const chats = await backend.listChats!();
+    expect(chats.map((c) => c.id)).toEqual(["mock-existing-chat", chatId]);
+  });
+
+  it("generate_image rejects missing input image paths", async () => {
+    const backend = new MockQwenBackend();
+    const res = await executeBuiltinTool(
+      "generate_image",
+      { prompt: "edit", images: ["nope.png"] },
+      makeTempDir(),
+      undefined,
+      { backend, model: "qwen3.7-plus" },
+    );
+    expect(res.ok).toBe(false);
+    expect(res.output).toContain("Input image not found");
   });
 
   it("generate_image honors a custom .png path", async () => {
@@ -362,6 +459,88 @@ describe("agent self-call tools", () => {
     const files = fs.readdirSync(path.join(cwd, "qwen-images"));
     expect(files.length).toBe(1);
     expect(res.text).toContain("Completed using model");
+
+    // The image turn landed in the session chat, and the tool follow-up parents to it.
+    const chats = await backend.listChats!();
+    expect(chats.map((c) => c.id)).toEqual(["mock-existing-chat", res.chatId]);
+    const history = await backend.getChatHistory!(res.chatId!);
+    const imageUser = history.messages.find(
+      (m) => m.role === "user" && m.extraMeta?.subChatType === "t2i",
+    );
+    expect(imageUser).toBeTruthy();
+    const imageResp = history.messages.find((m) => m.role === "assistant" && m.images?.length);
+    expect(imageResp).toBeTruthy();
+    const lastUser = [...history.messages].reverse().find((m) => m.role === "user")!;
+    expect(lastUser.parentId).toBe(imageResp!.id);
+  });
+});
+
+describe("AgentSession attached files", () => {
+  it("passes uploaded files on the first turn only (vision input in t2t)", async () => {
+    const cwd = makeTempDir();
+    const backend = new MockQwenBackend();
+    const session = new AgentSession({ cwd, backend, model: "qwen3.7-plus" });
+    const uploaded = await backend.uploadFile!({
+      name: "a.png",
+      mime: "image/png",
+      data: Buffer.from("x"),
+    });
+    const files = [
+      {
+        type: "image",
+        name: uploaded.name,
+        file_type: uploaded.fileType,
+        showType: "image",
+        file_class: "vision",
+        status: "uploaded" as const,
+        url: uploaded.url,
+        id: uploaded.id,
+        size: uploaded.size,
+      },
+    ];
+    const res = await session.runTurn("what is on the image?", {}, undefined, { files });
+    expect(res.stopReason).toBe("end_turn");
+    const history = await backend.getChatHistory!(res.chatId!);
+    const users = history.messages.filter((m) => m.role === "user");
+    expect(users[0].files).toHaveLength(1);
+    expect(users[0].files![0].url).toBe(uploaded.url);
+    expect(users[0].extraMeta?.subChatType ?? "t2t").toBe("t2t");
+  });
+
+  it("switches a t2i session to image_edit with origin size when files are attached", async () => {
+    const cwd = makeTempDir();
+    const backend = new MockQwenBackend();
+    const chatId = await backend.createChat("qwen3.7-plus", "t2i");
+    const session = new AgentSession({ cwd, backend, model: "qwen3.7-plus" });
+    await session.attachChat(chatId);
+    const uploaded = await backend.uploadFile!({
+      name: "a.png",
+      mime: "image/png",
+      data: Buffer.from("x"),
+    });
+    const res = await session.runTurn(
+      "make it blue",
+      {},
+      undefined,
+      {
+        files: [
+          {
+            type: "image",
+            name: uploaded.name,
+            file_type: uploaded.fileType,
+            showType: "image",
+            file_class: "vision",
+            status: "uploaded",
+            url: uploaded.url,
+          },
+        ],
+      },
+    );
+    expect(res.images).toHaveLength(1);
+    const history = await backend.getChatHistory!(chatId);
+    const lastUser = [...history.messages].reverse().find((m) => m.role === "user")!;
+    expect(lastUser.extraMeta).toMatchObject({ subChatType: "image_edit", size: "origin" });
+    expect(lastUser.files).toHaveLength(1);
   });
 });
 
