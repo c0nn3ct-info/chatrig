@@ -524,6 +524,7 @@ export class AgentSession {
 
       const responseBlocks: string[] = [];
       const currentTools: string[] = [];
+      const toolAttachments: QwenCompletionFile[] = [];
 
       for (const call of toolCalls) {
         if (signal?.aborted) {
@@ -629,6 +630,7 @@ export class AgentSession {
           });
         }
         currentTools.push(`${meta.title} (${execRes.ok ? "succeeded" : "failed"})`);
+        if (execRes.attachments) toolAttachments.push(...execRes.attachments);
         const finalLocations = execRes.locations ?? meta.locations;
 
         callbacks.onToolUpdate?.({
@@ -651,6 +653,7 @@ export class AgentSession {
       }
 
       nextMessage = buildToolFollowUpMessage(userPrompt, responseBlocks, previousTools);
+      pendingFiles = toolAttachments.length > 0 ? toolAttachments : undefined;
       previousTools.push(...currentTools);
     }
 

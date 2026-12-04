@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { getDefaultModelId } from "../config.js";
 import {
+  asCompletionFile,
   DEFAULT_IMAGE_MODEL,
   IMAGE_MODELS,
   resolveImageSize,
@@ -27,6 +28,8 @@ export interface ToolExecutionResult {
   ok: boolean;
   output: string;
   locations?: ToolLocation[];
+  /** Files shown to the model with the next message (e.g. images opened by read_file). */
+  attachments?: QwenCompletionFile[];
 }
 
 export interface ToolExecutionContext {
@@ -56,7 +59,9 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
     name: "read_file",
     kind: "read",
     description:
-      "Read lines from a file with 1-based line numbers. Returns at most 500 lines or 40 KB per call.",
+      "Read lines from a text file with 1-based line numbers (at most 500 lines or 40 KB per call). " +
+      "Also opens images (png, jpg, webp, gif, bmp) and documents (pdf, docx, xlsx, pptx): the file is attached to your next message so you can see it directly. " +
+      "Use read_file, not generate_image, to look at an existing image.",
     parameters: {
       type: "object",
       properties: {
@@ -197,7 +202,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
     name: "generate_image",
     kind: "execute",
     description:
-      "Generate or edit an image with Qwen Web image models inside the CURRENT chat.qwen.ai conversation (no new chat is created), then download it to a local file. Use for pictures, illustrations, diagrams, mockups, and for editing existing images (pass them via images). Returns local file paths and source URLs. Takes up to a few minutes.",
+      "Create a NEW image or an edited copy with Qwen Web image models (never use it just to view an image; use read_file) inside the CURRENT chat.qwen.ai conversation (no new chat is created), then download it to a local file. Use for pictures, illustrations, diagrams, mockups, and for editing existing images (pass them via images). Returns local file paths and source URLs. Takes up to a few minutes.",
     parameters: {
       type: "object",
       properties: {
@@ -362,7 +367,55 @@ function formatByteCap(text: string, maxBytes: number): string {
   return `${sliced}\n... [truncated to ${maxBytes} bytes]`;
 }
 
-function readFileTool(cwd: string, args: Record<string, unknown>): ToolExecutionResult {
+const VIEWABLE_MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+  ".pdf": "application/pdf",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+const MAX_VIEW_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_VIEW_DOCUMENT_BYTES = 50 * 1024 * 1024;
+
+/** Uploads an image or document so the model sees it with the next message. */
+async function attachFileForViewing(
+  absPath: string,
+  mime: string,
+  size: number,
+  signal?: AbortSignal,
+  context?: ToolExecutionContext,
+): Promise<ToolExecutionResult> {
+  const isImage = mime.startsWith("image/");
+  const kind = isImage ? "image" : "document";
+  if (size === 0 || size > (isImage ? MAX_VIEW_IMAGE_BYTES : MAX_VIEW_DOCUMENT_BYTES)) {
+    return { ok: false, output: `Error: ${kind} must be between 1 byte and ${isImage ? 20 : 50} MB: ${absPath}` };
+  }
+  const backend = context?.backend;
+  if (!backend?.uploadFile) {
+    return { ok: false, output: `Error: viewing a ${kind} requires the Qwen Web backend: ${absPath}` };
+  }
+  const uploaded = await backend.uploadFile({
+    name: path.basename(absPath), mime, data: fs.readFileSync(absPath), signal,
+  });
+  return {
+    ok: true,
+    output: `Opened ${kind} ${absPath} (${size} bytes). It is attached to this message; inspect it directly.`,
+    locations: [{ path: absPath }],
+    attachments: [asCompletionFile(uploaded)],
+  };
+}
+
+async function readFileTool(
+  cwd: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  context?: ToolExecutionContext,
+): Promise<ToolExecutionResult> {
   const target = typeof args.path === "string" ? args.path : "";
   if (!target.trim()) {
     return { ok: false, output: "Error: 'path' is required." };
@@ -375,8 +428,19 @@ function readFileTool(cwd: string, args: Record<string, unknown>): ToolExecution
   if (stat.isDirectory()) {
     return { ok: false, output: `Error: path is a directory, use list_dir: ${absPath}` };
   }
+  const viewMime = VIEWABLE_MIME_BY_EXT[path.extname(absPath).toLowerCase()];
+  if (viewMime) {
+    return await attachFileForViewing(absPath, viewMime, stat.size, signal, context);
+  }
 
-  const text = fs.readFileSync(absPath, "utf8");
+  const raw = fs.readFileSync(absPath);
+  if (raw.subarray(0, 8192).includes(0)) {
+    return {
+      ok: false,
+      output: `Error: ${absPath} is a binary file (${stat.size} bytes). read_file can show text, images and pdf/docx/xlsx/pptx documents.`,
+    };
+  }
+  const text = raw.toString("utf8");
   const lines = text.split(/\r?\n/);
   const totalLines = lines.length;
 
@@ -1179,7 +1243,7 @@ export async function executeBuiltinTool(
   try {
     switch (name) {
       case "read_file":
-        return readFileTool(cwd, args);
+        return await readFileTool(cwd, args, signal, context);
       case "write_file":
         return writeFileTool(cwd, args);
       case "edit_file":
