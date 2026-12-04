@@ -115,6 +115,10 @@ function classifyHttpFailure(status: number, contentType: string, bodyText: stri
   );
 }
 
+function isChatInProgress(err: unknown): boolean {
+  return err instanceof QwenApiError && err.message.includes("CHAT_IN_PROGRESS");
+}
+
 export class BrowserQwenBackend implements QwenBackend {
   readonly kind = "browser" as const;
   readonly bindingName = `__qwenHarnessEmit_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
@@ -867,6 +871,25 @@ export class BrowserQwenBackend implements QwenBackend {
     callbacks: QwenStreamCallbacks,
     signal?: AbortSignal,
   ): Promise<QwenTurnResult> {
+    // After a stop, Qwen Web needs a moment to close the previous response and
+    // rejects the next message with CHAT_IN_PROGRESS. Nothing was streamed yet.
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        return await this.streamTurnOnce(params, callbacks, signal);
+      } catch (err) {
+        if (!isChatInProgress(err) || Date.now() > deadline || signal?.aborted) throw err;
+        await delay(1_500, undefined, { signal }).catch(() => {});
+        signal?.throwIfAborted();
+      }
+    }
+  }
+
+  private async streamTurnOnce(
+    params: QwenStreamTurnParams,
+    callbacks: QwenStreamCallbacks,
+    signal?: AbortSignal,
+  ): Promise<QwenTurnResult> {
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
     const body = buildCompletionRequest(params);
     if (!body.stream) return this.runAsyncTurn(page, params.chatId, body, callbacks, signal);
@@ -923,7 +946,11 @@ export class BrowserQwenBackend implements QwenBackend {
       this.streamListeners.set(reqId, (evt) => {
         if (evt.type === "line") {
           acc.feedLine(evt.line, callbacks);
-          if (acc.done) {
+          if (acc.stoppedForNativeCall && !graceCompleted) {
+            clearGrace();
+            graceCompleted = true;
+            onAbort();
+          } else if (acc.done) {
             armGrace();
           }
           return;
@@ -1251,6 +1278,18 @@ export class BrowserQwenBackend implements QwenBackend {
     clearGrace();
     signal?.removeEventListener("abort", onAbort);
 
+    if (acc.stoppedForNativeCall && acc.responseId && !wasAborted && !signal?.aborted) {
+      // The model would keep generating after the server rejects its call.
+      await this.fetchJsonInPage(
+        page,
+        `/api/v2/chat/completions/stop?chat_id=${encodeURIComponent(params.chatId)}`,
+        {
+          method: "POST",
+          body: { chat_id: params.chatId, response_id: acc.responseId },
+          signal: AbortSignal.timeout(3_000),
+        },
+      ).catch(() => {});
+    }
     if (wasAborted || signal?.aborted) {
       if (acc.responseId && !acc.done) {
         await this.fetchJsonInPage(

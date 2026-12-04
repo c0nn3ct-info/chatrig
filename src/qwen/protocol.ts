@@ -465,6 +465,7 @@ export type ParsedQwenSseEvent =
       type: "delta";
       phase: string;
       status?: string;
+      role?: string;
       content: string;
       summaryTitle?: string;
       summaryThought?: string;
@@ -647,6 +648,7 @@ export function parseQwenSseLine(rawLine: string): ParsedQwenSseEvent {
     type: "delta",
     phase,
     status,
+    role: typeof delta.role === "string" ? delta.role : undefined,
     content,
     summaryTitle,
     summaryThought,
@@ -665,6 +667,15 @@ const SERVER_INTERNAL_PHASES = new Set([
   "search",
   "code_interpreter",
 ]);
+
+/**
+ * Qwen Web streams native function-call arguments cumulatively (each frame
+ * repeats the whole string so far); OpenAI-style streams send increments.
+ */
+function mergeArgumentChunk(current: string, chunk: string): string {
+  if (current && chunk.startsWith(current)) return chunk;
+  return current + chunk;
+}
 
 function isCompleteJsonObject(text: string): boolean {
   const trimmed = text.trim();
@@ -717,6 +728,12 @@ export class QwenSseAccumulator {
   imageMode = false;
   // Web tools can follow a finished narration segment in the same stream.
   waitForStreamEnd = false;
+  /**
+   * Set when the model issued a native function call that the Qwen server
+   * rejected ("Tool X does not exists."). The call is meant for the client, so
+   * the stream should stop here and the call runs locally.
+   */
+  stoppedForNativeCall = false;
 
   private lastSummaryTitle = "";
   private lastSummaryThought = "";
@@ -785,7 +802,7 @@ export class QwenSseAccumulator {
           if (chunk.name && !existing.name) existing.name = chunk.name;
         }
         if (chunk.arguments) {
-          existing.arguments += chunk.arguments;
+          existing.arguments = mergeArgumentChunk(existing.arguments, chunk.arguments);
         }
         continue;
       }
@@ -831,7 +848,7 @@ export class QwenSseAccumulator {
           if (chunk.id && !this.activeFunctionCall.id) {
             this.activeFunctionCall.id = chunk.id;
           }
-          this.activeFunctionCall.arguments += argsDelta;
+          this.activeFunctionCall.arguments = mergeArgumentChunk(this.activeFunctionCall.arguments, argsDelta);
         }
       }
 
@@ -861,8 +878,8 @@ export class QwenSseAccumulator {
   feedLine(rawLine: string, callbacks?: QwenStreamCallbacks): ParsedQwenSseEvent {
     const evt = parseQwenSseLine(rawLine);
 
-    if (evt.type === "ignore") {
-      return evt;
+    if (evt.type === "ignore" || this.stoppedForNativeCall) {
+      return evt.type === "ignore" ? evt : { type: "ignore" };
     }
 
     if (evt.type === "done") {
@@ -906,6 +923,18 @@ export class QwenSseAccumulator {
 
     if (evt.functionCalls && !this.imageMode && !SERVER_INTERNAL_PHASES.has(evt.phase)) {
       this.accumulateFunctionCallChunks(evt.functionCalls, evt.status);
+    }
+
+    if (
+      evt.role === "function" &&
+      !this.imageMode &&
+      !SERVER_INTERNAL_PHASES.has(evt.phase) &&
+      this.collectFunctionCalls().length > 0
+    ) {
+      this.stoppedForNativeCall = true;
+      this.finishedAnswer = true;
+      this.done = true;
+      return { type: "ignore" };
     }
 
     if (evt.phase === "image_gen") {
