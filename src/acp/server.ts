@@ -8,6 +8,7 @@ import { checkpointDirName } from "../agent/file-changes.js";
 import { expandUserCommand, loadCustomCommands } from "../agent/extensions.js";
 import { parseSandboxMode, type SandboxMode } from "../agent/sandbox.js";
 import { formatLimits } from "../qwen/limits.js";
+import { formatUsageReport } from "../qwen/usage-ledger.js";
 import { isToolFollowUp, visibleUserText } from "../agent/history.js";
 import { ToolStreamFilter } from "../agent/tool-parser.js";
 import { McpTools } from "./mcp.js";
@@ -91,6 +92,7 @@ const ACP_COMMANDS: acp.AvailableCommand[] = [
   { name: "resume", description: "Resume a Qwen Web chat.", input: { hint: "chat ID or number from /chats" } },
   { name: "new", description: "Start a fresh Qwen Web chat." },
   { name: "limits", description: "Show Qwen Web plan, usage pools and per-model daily limits." },
+  { name: "usage", description: "Show request and token statistics and the plan cost per request.", input: { hint: "days, default 7" } },
   { name: "history", description: "List conversation rewind points." },
   { name: "compact", description: "Summarize the conversation and continue in a new web chat to free context." },
   { name: "review", description: "Review uncommitted changes, or changes against a base branch, without editing.", input: { hint: "optional base branch" } },
@@ -725,6 +727,12 @@ async function runSlashCommand(
   }
   if (command.name === "web-mode" && !value) {
     return Object.entries(WEB_MODES).map(([id, mode]) => `${id} — ${mode.label}`).join("\n");
+  }
+  if (command.name === "usage") {
+    const backend = record.session.backend;
+    const days = Math.min(90, Math.max(1, Number(value) || 7));
+    const billing = await backend.getBilling?.(signal).catch(() => undefined);
+    return formatUsageReport({ records: backend.readUsage?.() ?? [], days, billing, session: record.session.usageTotals });
   }
   if (command.name === "limits") {
     const backend = record.session.backend;

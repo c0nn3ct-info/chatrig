@@ -44,6 +44,10 @@ import {
 import { QwenMediaJobStore } from "./media-jobs.js";
 import { BrowserTabRegistry, findSessionTab, openSessionTab, runBrowserAction, type BrowserActionResult } from "./browser-tool.js";
 import { modelLimitReached, parseAgentUsage, parseCredits, parsePlan, type QwenUsageLimits } from "./limits.js";
+import { parseBilling, UsageLedger, type QwenBilling, type UsageRecord } from "./usage-ledger.js";
+
+const ENTITLEMENT_HOST = "https://sg-entitlement.qwen.com";
+const MEMBER_HOST = "https://sg-member.qwen.com";
 import { putObjectWithSts, type OssStsCredentials } from "./oss.js";
 
 const MODELS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -729,25 +733,31 @@ export class BrowserQwenBackend implements QwenBackend {
     }, args);
   }
 
-  async getUsageLimits(signal?: AbortSignal): Promise<QwenUsageLimits> {
+  /**
+   * Calls Qwen's account services (entitlement and member hosts) from the Qwen
+   * tab. They accept only the token and the web client's query parameters (CORS).
+   */
+  private async accountServiceRequests(
+    requests: Array<{ name: string; url: string; method: "GET" | "POST"; params?: Record<string, string>; body?: unknown }>,
+    signal?: AbortSignal,
+  ): Promise<Array<{ name: string; data?: unknown; error?: string }>> {
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
     // Refreshes the access token when it is about to expire.
     await this.fetchJsonInPage(page, "/api/v2/users/user/settings", { signal }).catch(() => {});
     signal?.throwIfAborted();
-    // These hosts accept only the token and the web client's query parameters (CORS).
-    const raw = await page.evaluate(async ({ requests, clientVersion }) => {
+    return page.evaluate(async ({ requests: list, clientVersion }) => {
       const token = (window.localStorage?.getItem("token") ?? "").replace(/^"|"$/g, "");
-      const params = new URLSearchParams({
+      const base = {
         biz_id: "ai_qwen", chat_client: "h5", device: "pc", fr: "pc", pr: "qwen-i18n",
         la: window.localStorage?.getItem("locale") || window.navigator?.language || "en-US",
         tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", wv: clientVersion,
-      });
-      return Promise.all(requests.map(async ({ name, url, method }) => {
+      };
+      return Promise.all(list.map(async ({ name, url, method, params, body }) => {
         try {
-          const res = await window.fetch(`${url}?${params}`, {
+          const res = await window.fetch(`${url}?${new URLSearchParams({ ...base, ...(params ?? {}) })}`, {
             method, credentials: "include", signal: AbortSignal.timeout(15_000),
             headers: { accept: "application/json", authorization: `Bearer ${token}`, ...(method === "POST" ? { "content-type": "application/json" } : {}) },
-            body: method === "POST" ? "{}" : undefined,
+            body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
           });
           const json = await res.json().catch(() => undefined) as { success?: boolean; data?: unknown; errorMsg?: string } | undefined;
           return json?.success ? { name, data: json.data } : { name, error: json?.errorMsg || `HTTP ${res.status}` };
@@ -755,22 +765,36 @@ export class BrowserQwenBackend implements QwenBackend {
           return { name, error: (err as Error).message };
         }
       }));
-    }, {
-      clientVersion: QWEN_WEB_CLIENT_VERSION,
-      requests: [
-        { name: "credits", url: "https://sg-entitlement.qwen.com/api/entitlement/credits/query", method: "GET" },
-        { name: "agent", url: "https://sg-entitlement.qwen.com/api/entitlement/agent/usage", method: "GET" },
-        { name: "plan", url: "https://sg-member.qwen.com/api/member/level/query", method: "POST" },
-      ],
-    });
+    }, { requests, clientVersion: QWEN_WEB_CLIENT_VERSION });
+  }
+
+  async getUsageLimits(signal?: AbortSignal): Promise<QwenUsageLimits> {
+    const raw = await this.accountServiceRequests([
+      { name: "credits", url: `${ENTITLEMENT_HOST}/api/entitlement/credits/query`, method: "GET" },
+      { name: "agent", url: `${ENTITLEMENT_HOST}/api/entitlement/agent/usage`, method: "GET" },
+      { name: "plan", url: `${MEMBER_HOST}/api/member/level/query`, method: "POST" },
+    ], signal);
     const part = (name: string) => raw.find((r) => r.name === name);
-    const errors = raw.filter((r) => "error" in r && r.error).map((r) => `${r.name}: ${(r as { error: string }).error}`);
     return {
       plan: parsePlan(part("plan")?.data),
       pools: parseCredits(part("credits")?.data),
       agent: parseAgentUsage(part("agent")?.data),
-      errors,
+      errors: raw.filter((r) => r.error).map((r) => `${r.name}: ${r.error}`),
     };
+  }
+
+  async getBilling(signal?: AbortSignal): Promise<QwenBilling> {
+    const raw = await this.accountServiceRequests([
+      { name: "plan", url: `${MEMBER_HOST}/api/member/level/query`, method: "POST" },
+      { name: "prices", url: `${MEMBER_HOST}/api/member/product/query`, method: "POST", body: { platform: "web" } },
+      { name: "credits", url: `${ENTITLEMENT_HOST}/api/entitlement/credits/credits/history`, method: "GET", params: { pageNum: "1", pageSize: "20" } },
+    ], signal);
+    return parseBilling(raw);
+  }
+
+  /** Local record of this machine's Qwen Web requests, for usage statistics. */
+  readUsage(sinceMs = 0): UsageRecord[] {
+    return new UsageLedger(path.join(getHarnessPaths().home, "usage.ndjson")).read(sinceMs);
   }
 
   async renderPage(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number }> {
@@ -1113,7 +1137,12 @@ export class BrowserQwenBackend implements QwenBackend {
     let overloadRetry = 0;
     for (;;) {
       try {
-        return await this.streamTurnOnce(params, trackedCallbacks, signal);
+        const result = await this.streamTurnOnce(params, trackedCallbacks, signal);
+        if (!result.aborted) {
+          const kind = params.webMode && params.webMode !== "chat" ? params.webMode : params.chatType ?? "t2t";
+          new UsageLedger(path.join(getHarnessPaths().home, "usage.ndjson")).record(params.model, kind, result.usage);
+        }
+        return result;
       } catch (err) {
         const empty = err instanceof QwenApiError && err.message.startsWith(EMPTY_STREAM_MESSAGE);
         if (empty && !responseCreated && emptyRetries-- > 0 && !signal?.aborted) continue;

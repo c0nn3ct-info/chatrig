@@ -3,6 +3,7 @@ import path from "node:path";
 import type { QwenBackend, QwenChatSummary, QwenUploadedFile } from "../qwen/protocol.js";
 import * as api from "../qwen/workspace-api.js";
 import { formatLimits } from "../qwen/limits.js";
+import { formatUsageReport } from "../qwen/usage-ledger.js";
 import type { ToolExecutionContext, ToolExecutionResult, ToolKind, ToolSpec } from "./tools.js";
 
 // Agent tools for the user's chat.qwen.ai account: projects (knowledge bases
@@ -71,13 +72,13 @@ export const QWEN_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     name: "qwen_account",
     kind: "read",
     description:
-      "Read the chat.qwen.ai account: limits (plan, remaining usage pools, per-model daily caps, agent credits; check before long or expensive work), memories (what Qwen remembers about the user), settings (memory and built-in tool switches), " +
+      "Read the chat.qwen.ai account: limits (plan, remaining usage pools, per-model daily caps, agent credits; check before long or expensive work), usage (requests and tokens by model, plan cost per request, credit history), memories (what Qwen remembers about the user), settings (memory and built-in tool switches), " +
       "library (generated files, images, videos, podcasts, slides, reports; filter with type and paginate with cursor), " +
       "media_jobs (video and podcast tasks started from this machine) and media_result (fetch a finished task by task_id, also after a restart).",
     parameters: {
       type: "object",
       properties: {
-        action: { enum: ["limits", "memories", "settings", "library", "media_jobs", "media_result"] },
+        action: { enum: ["limits", "usage", "memories", "settings", "library", "media_jobs", "media_result"] },
         task_id: { type: "string", description: "Video or podcast task id for media_result." },
         type: {
           enum: ["all", "pdf", "web_dev", "image", "video", "podcast", "report", "docx", "md", "txt", "json", "python", "css", "java", "html", "xlsx", "ppt"],
@@ -342,6 +343,10 @@ async function accountTool(
         language: (settings.ui as { language?: unknown } | undefined)?.language,
       };
       return { ok: true, output: JSON.stringify(summary, null, 2) };
+    }
+    case "usage": {
+      const billing = await backend.getBilling?.(signal).catch(() => undefined);
+      return { ok: true, output: formatUsageReport({ records: backend.readUsage?.() ?? [], days: 7, billing }) };
     }
     case "limits": {
       if (!backend.getUsageLimits) return { ok: false, output: "This backend cannot read Qwen Web limits." };

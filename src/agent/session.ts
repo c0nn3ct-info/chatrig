@@ -18,6 +18,7 @@ import { FileCheckpointStore, previewFileChange, type FileChange } from "./file-
 import { PermissionRules, ruleForCall } from "./permissions.js";
 import type { SandboxMode } from "./sandbox.js";
 import { HookRunner } from "./hooks.js";
+import { addUsage, emptyTotals, type UsageTotals } from "../qwen/usage-ledger.js";
 import { extractToolCalls, ToolStreamFilter } from "./tool-parser.js";
 import {
   describeToolCall,
@@ -144,6 +145,8 @@ export class AgentSession {
   /** Context window of the current model, used for automatic compaction. */
   contextWindow?: number;
   private lastInputTokens = 0;
+  /** Requests and tokens used by this session, for /usage. */
+  usageTotals: UsageTotals = emptyTotals();
   private chatModel?: string;
   private initializedPreamble = false;
   private transcript: TranscriptEntry[] = [];
@@ -210,6 +213,7 @@ export class AgentSession {
       projectId: this.projectId,
       sandbox: this.sandbox === "off" ? undefined : this.sandbox,
       lastInputTokens: this.lastInputTokens || undefined,
+      usageTotals: this.usageTotals.requests ? { ...this.usageTotals } : undefined,
       pendingPrompt: this.pendingPrompt, contextSummary: this.contextSummary,
       plan: this.plan.length ? [...this.plan] : undefined,
       transcript: [...this.transcript], checkpoints: [...this.checkpoints], turnCounter: this.turnCounter,
@@ -232,6 +236,7 @@ export class AgentSession {
     this.projectId = state.projectId;
     this.sandbox = state.sandbox ?? this.sandbox;
     this.lastInputTokens = state.lastInputTokens ?? 0;
+    this.usageTotals = state.usageTotals ? { ...state.usageTotals } : emptyTotals();
     this.turnCounter = state.turnCounter;
     this.pendingPrompt = state.pendingPrompt;
     this.contextSummary = state.contextSummary;
@@ -644,6 +649,7 @@ export class AgentSession {
       if (outcome.res.responseId) {
         this.lastResponseId = outcome.res.responseId;
       }
+      addUsage(this.usageTotals, outcome.res.usage);
       return outcome;
     } catch (err) {
       // An overloaded model left only an empty, failed response: continue from the

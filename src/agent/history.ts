@@ -26,6 +26,9 @@ export const conversationState = position.extend({
   projectId: z.string().optional(),
   sandbox: z.enum(["off", "workspace", "workspace-offline"]).optional(),
   lastInputTokens: z.number().int().nonnegative().optional(),
+  usageTotals: z.object({
+    requests: z.number(), input: z.number(), output: z.number(), cached: z.number(), reasoning: z.number(),
+  }).optional(),
   pendingPrompt: z.string().optional(),
   contextSummary: z.string().optional(),
   plan: z.array(z.object({ content: z.string(), status: z.enum(["pending", "in_progress", "completed"]) })).optional(),

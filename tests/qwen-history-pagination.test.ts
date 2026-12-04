@@ -1,8 +1,15 @@
-import { expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { beforeEach, expect, it, vi } from "vitest";
 import { BrowserQwenBackend } from "../src/qwen/browser-backend.js";
 import { MockQwenBackend, parseChatHistoryResponse } from "../src/qwen/protocol.js";
 
 const chatId = "my/chat";
+
+beforeEach(() => {
+  vi.stubEnv("QWEN_HARNESS_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-history-home-")));
+});
 
 function message(id: string, role: "user" | "assistant", parentId: string | null) {
   return { id, role, content: id, parentId };

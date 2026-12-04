@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthRequiredError, QwenApiError } from "../src/errors.js";
 
 const mockAcquireBrowser = vi.fn();
@@ -15,6 +15,7 @@ const { BrowserQwenBackend } = await import("../src/qwen/browser-backend.js");
 let temporaryHarnessHome: string | undefined;
 
 function useTemporaryHarnessHome(): string {
+  if (temporaryHarnessHome) return temporaryHarnessHome;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-media-jobs-"));
   temporaryHarnessHome = home;
   vi.stubEnv("QWEN_HARNESS_HOME", home);
@@ -107,6 +108,11 @@ function makeFakeBrowserEnv(
     },
   };
 }
+
+// Every test gets its own harness home, so the usage log and media jobs never touch the real one.
+beforeEach(() => {
+  useTemporaryHarnessHome();
+});
 
 afterEach(() => {
   mockAcquireBrowser.mockReset();

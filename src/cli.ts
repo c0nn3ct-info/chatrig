@@ -25,6 +25,7 @@ import { IMAGE_MODELS, MockQwenBackend, type QwenBackend, type QwenChatSummary }
 import { VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type WebMode } from "./qwen/web-modes.js";
 import { listProjects } from "./qwen/workspace-api.js";
 import { formatLimits } from "./qwen/limits.js";
+import { formatUsageReport } from "./qwen/usage-ledger.js";
 import { expandUserCommand } from "./agent/extensions.js";
 import { parseSandboxMode } from "./agent/sandbox.js";
 
@@ -526,6 +527,26 @@ async function main(): Promise<void> {
         if (!backend.getUsageLimits) throw new Error("This backend cannot read Qwen Web limits.");
         const limits = await backend.getUsageLimits();
         console.log(cmdOpts.json ? JSON.stringify(limits, null, 2) : formatLimits(limits));
+      } finally {
+        await backend.close?.();
+      }
+    });
+
+  program
+    .command("usage")
+    .description("Show Qwen Web request and token statistics, plan cost per request and credit history")
+    .option("--days <n>", "Days to summarize", "7")
+    .option("--json", "Output JSON", false)
+    .option("--cdp <url>", "Existing Chrome CDP URL")
+    .action(async (cmdOpts: { days: string; json: boolean; cdp?: string }) => {
+      const backend = createBackend({ cdp: cmdOpts.cdp });
+      try {
+        const days = Math.min(365, Math.max(1, Number(cmdOpts.days) || 7));
+        const records = backend.readUsage?.(Date.now() - days * 86_400_000) ?? [];
+        const billing = await backend.getBilling?.().catch((err: Error) => ({ creditHistory: [], errors: [err.message] }));
+        console.log(cmdOpts.json
+          ? JSON.stringify({ days, records, billing }, null, 2)
+          : formatUsageReport({ records: backend.readUsage?.() ?? [], days, billing }));
       } finally {
         await backend.close?.();
       }

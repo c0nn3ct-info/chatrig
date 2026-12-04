@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { QwenApiError } from "../errors.js";
 import type { QwenUsageLimits } from "./limits.js";
+import type { QwenBilling, UsageRecord } from "./usage-ledger.js";
 import { buildVideoMetadata, WEB_MODES, type VideoModel, type WebChatType, type WebMode, type WebSubType } from "./web-modes.js";
 import {
   DEFAULT_FALLBACK_MODELS,
@@ -295,6 +296,10 @@ export interface QwenBackend {
   createChat(modelId: string, chatType?: QwenChatType, projectId?: string): Promise<string>;
   /** Runs an action in the session's test browser tab (open, snapshot, click, type, screenshot, ...). */
   browserAction?(key: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ url: string; title: string; text: string; screenshot?: Buffer }>;
+  /** Plan price, credit balance and credit history of the Qwen Web account. */
+  getBilling?(signal?: AbortSignal): Promise<QwenBilling>;
+  /** This machine's logged Qwen Web requests since `sinceMs`. */
+  readUsage?(sinceMs?: number): UsageRecord[];
   /** Plan, credit pools, per-model daily caps and agent credits of the Qwen Web account. */
   getUsageLimits?(signal?: AbortSignal): Promise<QwenUsageLimits>;
   /** Renders a page in a separate browser tab and returns its visible text. */
