@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { QwenBackend, QwenChatSummary, QwenUploadedFile } from "../qwen/protocol.js";
 import * as api from "../qwen/workspace-api.js";
+import { formatLimits } from "../qwen/limits.js";
 import type { ToolExecutionContext, ToolExecutionResult, ToolKind, ToolSpec } from "./tools.js";
 
 // Agent tools for the user's chat.qwen.ai account: projects (knowledge bases
@@ -70,12 +71,14 @@ export const QWEN_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     name: "qwen_account",
     kind: "read",
     description:
-      "Read the chat.qwen.ai account: memories (what Qwen remembers about the user), settings (memory and built-in tool switches), " +
-      "library (generated files, images, videos, podcasts, slides, reports; filter with type and paginate with cursor).",
+      "Read the chat.qwen.ai account: limits (plan, remaining usage pools, per-model daily caps, agent credits; check before long or expensive work), memories (what Qwen remembers about the user), settings (memory and built-in tool switches), " +
+      "library (generated files, images, videos, podcasts, slides, reports; filter with type and paginate with cursor), " +
+      "media_jobs (video and podcast tasks started from this machine) and media_result (fetch a finished task by task_id, also after a restart).",
     parameters: {
       type: "object",
       properties: {
-        action: { enum: ["memories", "settings", "library"] },
+        action: { enum: ["limits", "memories", "settings", "library", "media_jobs", "media_result"] },
+        task_id: { type: "string", description: "Video or podcast task id for media_result." },
         type: {
           enum: ["all", "pdf", "web_dev", "image", "video", "podcast", "report", "docx", "md", "txt", "json", "python", "css", "java", "html", "xlsx", "ppt"],
         },
@@ -275,14 +278,15 @@ async function chatsTool(
       return { ok: true, output: chatLines(await api.listArchivedChats(backend, signal), "No archived chats.") };
     case "read": {
       if (!backend.getChatHistory) return { ok: false, output: "This backend cannot read chat history." };
-      const history = await backend.getChatHistory(resolveChatId(args.chat_id, context));
       const limit = typeof args.limit === "number" && args.limit > 0 ? Math.min(100, Math.trunc(args.limit)) : 20;
+      const history = await backend.getChatHistory(resolveChatId(args.chat_id, context), { turns: limit });
       const messages = history.messages.slice(-limit);
       const body = messages.map((message) => {
         const extras = [...(message.images ?? []), ...(message.files ?? []).map((file) => file.name)].join(", ");
         return `## ${message.role}${message.model ? ` (${message.model})` : ""}\n${message.content.slice(0, 6000)}${extras ? `\n[attachments: ${extras}]` : ""}`;
       }).join("\n\n");
-      const header = `Chat: ${history.title} [${history.chatId}] (${history.chatType}, ${history.messages.length} messages, showing last ${messages.length})`;
+      const total = history.hasMoreOlder ? `${history.messages.length}+` : String(history.messages.length);
+      const header = `Chat: ${history.title} [${history.chatId}] (${history.chatType}, ${total} messages, showing last ${messages.length})`;
       return { ok: true, output: `${header}\n\n${body}`.slice(0, 40_000) };
     }
     case "rename": {
@@ -338,6 +342,29 @@ async function accountTool(
         language: (settings.ui as { language?: unknown } | undefined)?.language,
       };
       return { ok: true, output: JSON.stringify(summary, null, 2) };
+    }
+    case "limits": {
+      if (!backend.getUsageLimits) return { ok: false, output: "This backend cannot read Qwen Web limits." };
+      return { ok: true, output: formatLimits(await backend.getUsageLimits(signal)) };
+    }
+    case "media_jobs": {
+      if (!backend.listMediaJobs) return { ok: false, output: "This backend does not track media tasks." };
+      const jobs = (await backend.listMediaJobs()).slice(0, 20);
+      if (jobs.length === 0) return { ok: true, output: "No video or podcast tasks." };
+      return {
+        ok: true,
+        output: jobs.map((job) => `- ${job.taskId} ${job.subChatType} ${job.status} (started ${job.createdAt}) chat https://chat.qwen.ai/c/${job.chatId}`).join("\n"),
+      };
+    }
+    case "media_result": {
+      if (!backend.refreshMediaJob) return { ok: false, output: "This backend does not track media tasks." };
+      const taskId = text(args.task_id);
+      if (!taskId) return { ok: false, output: "'task_id' is required." };
+      const job = await backend.refreshMediaJob(taskId, signal);
+      if (!job) return { ok: false, output: `Unknown media task ${taskId}.` };
+      if (job.status === "running") return { ok: true, output: `Task ${taskId} is still running. Check again later.` };
+      if (job.status === "failed") return { ok: false, output: `Task ${taskId} failed: ${job.error ?? "unknown error"}` };
+      return { ok: true, output: `${job.answer ?? ""}\n\nChat: https://chat.qwen.ai/c/${job.chatId}`.trim() };
     }
     case "library": {
       const page = await api.listLibrary(backend, { type: text(args.type) || undefined, cursor: text(args.cursor) || undefined }, signal);

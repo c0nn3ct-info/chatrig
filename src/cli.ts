@@ -16,6 +16,7 @@ import {
   type AgentPermissionMode,
   type QwenModelInfo,
   type ThinkingSetting,
+  normalizePermissionMode,
 } from "./config.js";
 import { AuthRequiredError, VerificationRequiredError } from "./errors.js";
 import { OpenAiProxyServer } from "./openai/server.js";
@@ -23,6 +24,9 @@ import { BrowserQwenBackend, readCachedModelsSync } from "./qwen/browser-backend
 import { IMAGE_MODELS, MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
 import { VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type WebMode } from "./qwen/web-modes.js";
 import { listProjects } from "./qwen/workspace-api.js";
+import { formatLimits } from "./qwen/limits.js";
+import { expandUserCommand } from "./agent/extensions.js";
+import { parseSandboxMode } from "./agent/sandbox.js";
 
 function createBackend(opts?: { cdp?: string; headless?: boolean }): QwenBackend {
   if (isMockBackendEnabled()) {
@@ -93,7 +97,7 @@ async function attachAndReport(session: AgentSession, chatId: string, webMode?: 
   const history = await session.attachChat(chatId, webMode);
   process.stderr.write(
     pc.cyan(
-      `Resumed chat ${history.chatId} ("${history.title}", type=${history.chatType}, model=${session.model}, ${history.messages.length} messages)\n`,
+      `Resumed chat ${history.chatId} ("${history.title}", type=${history.chatType}, model=${session.model}, ${history.hasMoreOlder ? "latest " : ""}${history.messages.length} messages)\n`,
     ),
   );
 }
@@ -107,17 +111,10 @@ function parseThinking(raw?: string): ThinkingSetting {
 
 function parseMode(raw?: string): AgentPermissionMode {
   if (!raw) return DEFAULT_PERMISSION_MODE;
-  const v = raw.trim().toLowerCase();
-  if (
-    v === "full-access" ||
-    v === "auto-accept-edits" ||
-    v === "approval-required" ||
-    v === "plan"
-  ) {
-    return v;
-  }
+  const mode = normalizePermissionMode(raw);
+  if (mode) return mode;
   throw new Error(
-    `Invalid mode '${raw}'. Use full-access, auto-accept-edits, approval-required, or plan.`,
+    `Invalid mode '${raw}'. Use plan, ask (approval-required), auto-edit (auto-accept-edits), or yolo (full-access).`,
   );
 }
 
@@ -141,10 +138,30 @@ async function promptCliPermission(
   return "reject_once";
 }
 
+type OutputFormat = "text" | "json" | "stream-json";
+
+function parseOutputFormat(raw?: string): OutputFormat {
+  if (!raw || raw === "text") return "text";
+  if (raw === "json" || raw === "stream-json") return raw;
+  throw new Error(`Invalid output format '${raw}'. Use text, json or stream-json.`);
+}
+
 async function runSingleTurnCli(
   session: AgentSession,
-  prompt: string,
+  rawPrompt: string,
+  format: OutputFormat = "text",
 ): Promise<void> {
+  // /review and custom commands from .qwen-web/commands or .claude/commands.
+  const expanded = expandUserCommand(session.cwd, rawPrompt);
+  if (expanded?.kind === "error") {
+    process.stderr.write(`${pc.red(expanded.message)}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  const prompt = expanded?.prompt ?? rawPrompt;
+  if (expanded?.readOnly) session.mode = "plan";
+  session.contextWindow = readCachedModelsSync().models.find((m) => m.id === session.model)?.contextWindow;
+  if (format !== "text") return runSingleTurnJson(session, prompt, format);
   const ac = new AbortController();
   const onSigInt = () => {
     ac.abort();
@@ -160,6 +177,7 @@ async function runSingleTurnCli(
     const result = await session.runTurn(
       prompt,
       {
+        onNotice: (text) => process.stderr.write(pc.yellow(`\n[${text}]\n`)),
         onThoughtDelta: (delta) => {
           if (!wroteThoughtHeader) {
             process.stderr.write(pc.dim("\n[thinking] "));
@@ -224,6 +242,58 @@ async function runSingleTurnCli(
   }
 }
 
+/** Machine-readable one-shot run: a single JSON result, or NDJSON events ending with the result. */
+async function runSingleTurnJson(session: AgentSession, prompt: string, format: "json" | "stream-json"): Promise<void> {
+  const ac = new AbortController();
+  const onSigInt = () => ac.abort();
+  process.on("SIGINT", onSigInt);
+  const emit = (event: Record<string, unknown>) => {
+    if (format === "stream-json") process.stdout.write(`${JSON.stringify(event)}\n`);
+  };
+  let usage: unknown;
+  let rl: readline.Interface | null = null;
+  try {
+    const result = await session.runTurn(prompt, {
+      onThoughtDelta: (delta) => emit({ type: "thought", delta }),
+      onTextDelta: (delta) => emit({ type: "text", delta }),
+      onToolStart: (ev) => emit({ type: "tool_start", id: ev.toolCallId, name: ev.name, title: ev.title, kind: ev.kind, input: ev.rawInput }),
+      onToolUpdate: (ev) => {
+        if (ev.status !== "in_progress") emit({ type: "tool_result", id: ev.toolCallId, status: ev.status, output: ev.output });
+      },
+      onPlan: (entries) => emit({ type: "plan", entries }),
+      onNotice: (text) => emit({ type: "notice", text }),
+      onUsage: (u) => {
+        usage = u;
+        emit({ type: "usage", usage: u });
+      },
+      requestPermission: (ev) => {
+        if (!rl && process.stdin.isTTY) {
+          rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+        }
+        return promptCliPermission(rl, ev.title, ev.kind, ev.rawInput, session.cwd);
+      },
+    }, ac.signal);
+    const final = {
+      type: "result",
+      stop_reason: result.stopReason,
+      text: result.text,
+      images: result.images ?? [],
+      steps: result.steps,
+      chat_id: result.chatId,
+      response_id: result.responseId,
+      chat_url: result.chatId ? `https://chat.qwen.ai/c/${result.chatId}` : undefined,
+      usage,
+    };
+    process.stdout.write(`${JSON.stringify(final, null, format === "json" ? 2 : undefined)}\n`);
+  } catch (err) {
+    process.stdout.write(`${JSON.stringify({ type: "error", message: (err as Error).message })}\n`);
+    process.exitCode = 1;
+  } finally {
+    (rl as readline.Interface | null)?.close();
+    process.off("SIGINT", onSigInt);
+  }
+}
+
 async function openToad(opts: {
   cwd: string;
   model?: string;
@@ -240,6 +310,7 @@ async function openToad(opts: {
   videoModel?: string;
   imageModel?: string;
   project?: string;
+  sandbox?: string;
 }): Promise<void> {
   const cwd = path.resolve(opts.cwd);
   const agentArgs = [process.execPath, path.resolve(process.argv[1])];
@@ -255,6 +326,7 @@ async function openToad(opts: {
     ["--video-model", opts.videoModel],
     ["--image-model", opts.imageModel],
     ["--project", opts.project],
+    ["--sandbox", opts.sandbox],
   ];
   for (const [flag, value] of settings) {
     if (value) agentArgs.push(flag, value);
@@ -302,7 +374,9 @@ async function main(): Promise<void> {
     .option("--image-model <model>", `Image model: ${IMAGE_MODELS.map((model) => model.id).join(" | ")}`)
     .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
     .option("--continue", "Continue the most recent chat.qwen.ai chat", false)
-    .option("--project <projectId>", "Create new chats inside a chat.qwen.ai project (see `qwen-web projects`)");
+    .option("--project <projectId>", "Create new chats inside a chat.qwen.ai project (see `qwen-web projects`)")
+    .option("--output-format <format>", "One-shot output: text | json | stream-json", "text")
+    .option("--sandbox <mode>", "Shell sandbox: off | workspace | workspace-offline");
 
   program
     .command("login")
@@ -442,6 +516,22 @@ async function main(): Promise<void> {
     });
 
   program
+    .command("limits")
+    .description("Show Qwen Web plan, usage pools, per-model daily limits and agent credits")
+    .option("--json", "Output JSON", false)
+    .option("--cdp <url>", "Existing Chrome CDP URL")
+    .action(async (cmdOpts: { json: boolean; cdp?: string }) => {
+      const backend = createBackend({ cdp: cmdOpts.cdp });
+      try {
+        if (!backend.getUsageLimits) throw new Error("This backend cannot read Qwen Web limits.");
+        const limits = await backend.getUsageLimits();
+        console.log(cmdOpts.json ? JSON.stringify(limits, null, 2) : formatLimits(limits));
+      } finally {
+        await backend.close?.();
+      }
+    });
+
+  program
     .command("projects")
     .description("List chat.qwen.ai projects for --project")
     .option("--json", "Output JSON", false)
@@ -479,6 +569,7 @@ async function main(): Promise<void> {
     .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
     .option("--continue", "Continue the most recent chat.qwen.ai chat", false)
     .option("--project <projectId>", "Create new chats inside a chat.qwen.ai project")
+    .option("--output-format <format>", "Output: text | json | stream-json")
     .action(async (promptParts: string[], cmdOpts) => {
       const rootOpts = program.opts();
       const cwd = cmdOpts.cwd ?? rootOpts.cwd;
@@ -500,6 +591,8 @@ async function main(): Promise<void> {
           videoModel: rootOpts.videoModel && parseVideoModel(rootOpts.videoModel),
           imageModel: rootOpts.imageModel,
           projectId: cmdOpts.project ?? rootOpts.project,
+          sandbox: rootOpts.sandbox ? parseSandboxMode(rootOpts.sandbox) : undefined,
+          jobsDir: path.join(getHarnessPaths().home, "jobs"),
           tools: await mcp.discover(readMcpConfig(rootOpts.mcpConfig), cwd),
         });
         const resumeTarget = await resolveResumeTarget(backend, {
@@ -509,7 +602,7 @@ async function main(): Promise<void> {
         if (resumeTarget) {
           await attachAndReport(session, resumeTarget, rootOpts.webMode ? session.webMode : undefined);
         }
-        await runSingleTurnCli(session, promptParts.join(" "));
+        await runSingleTurnCli(session, promptParts.join(" "), parseOutputFormat(cmdOpts.outputFormat ?? rootOpts.outputFormat));
       } finally {
         await mcp.close();
         await backend.close?.();
@@ -554,6 +647,7 @@ async function main(): Promise<void> {
         videoModel: rootOpts.videoModel && parseVideoModel(rootOpts.videoModel),
         imageModel: rootOpts.imageModel,
         projectId: rootOpts.project,
+        sandbox: rootOpts.sandbox ? parseSandboxMode(rootOpts.sandbox) : undefined,
       });
     });
 
@@ -618,6 +712,8 @@ async function main(): Promise<void> {
           videoModel: opts.videoModel && parseVideoModel(opts.videoModel),
           imageModel: opts.imageModel,
           projectId: opts.project,
+          sandbox: opts.sandbox ? parseSandboxMode(opts.sandbox) : undefined,
+          jobsDir: path.join(getHarnessPaths().home, "jobs"),
           tools: await mcp.discover(readMcpConfig(opts.mcpConfig), opts.cwd),
         });
         const resumeTarget = await resolveResumeTarget(backend, {
@@ -627,7 +723,7 @@ async function main(): Promise<void> {
         if (resumeTarget) {
           await attachAndReport(session, resumeTarget, opts.webMode ? session.webMode : undefined);
         }
-        await runSingleTurnCli(session, opts.print);
+        await runSingleTurnCli(session, opts.print, parseOutputFormat(opts.outputFormat));
       } finally {
         await mcp.close();
         await backend.close?.();

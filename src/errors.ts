@@ -42,3 +42,20 @@ export class QwenApiError extends HarnessError {
     this.details = opts?.details;
   }
 }
+
+/**
+ * Qwen Web reports a busy model as `quota_limit` ("The service is currently
+ * experiencing high demand"). It is transient: the same request usually
+ * succeeds when sent again a little later.
+ */
+export function isQwenOverloaded(err: unknown): boolean {
+  return err instanceof QwenApiError &&
+    /quota_limit|high demand|too many requests|rate.?limit|overloaded|server is busy|\b429\b/i.test(err.message);
+}
+
+/** Prefix of errors raised when Qwen Web reports that a usage limit is used up. */
+export const QWEN_LIMIT_REACHED_PREFIX = "Qwen Web usage limit reached:";
+
+export function isQwenLimitReached(err: unknown): boolean {
+  return err instanceof QwenApiError && err.message.startsWith(QWEN_LIMIT_REACHED_PREFIX);
+}

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { getDefaultModelId } from "../config.js";
 import {
@@ -11,6 +12,11 @@ import {
   type QwenCompletionFile,
 } from "../qwen/protocol.js";
 import { parseVideoModel, parseWebMode, VIDEO_MODELS, WEB_MODES } from "../qwen/web-modes.js";
+import { computeEdit } from "./file-changes.js";
+import { webFetchTool } from "./web-fetch.js";
+import { JobStore } from "./jobs.js";
+import { shellInvocation, type SandboxMode } from "./sandbox.js";
+import { readSkill } from "./extensions.js";
 import {
   describeQwenAccountCall,
   executeQwenAccountTool,
@@ -18,7 +24,7 @@ import {
   QWEN_ACCOUNT_TOOL_SPECS,
 } from "./qwen-account-tools.js";
 
-export type ToolKind = "read" | "edit" | "search" | "execute" | "think";
+export type ToolKind = "read" | "edit" | "search" | "execute" | "think" | "fetch";
 
 export interface PlanEntry {
   content: string;
@@ -46,6 +52,12 @@ export interface ToolExecutionContext {
   parentId?: string | null;
   /** Qwen project that new chats of this session are created in. */
   projectId?: string;
+  /** OS sandbox for shell commands. */
+  sandbox?: SandboxMode;
+  /** Where background job state lives. */
+  jobsDir?: string;
+  /** Identifies the session's test browser tab. */
+  browserKey?: string;
   onWebTurn?: (responseId: string) => void;
   onPlan?: (entries: PlanEntry[]) => void;
 }
@@ -151,11 +163,14 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
   {
     name: "bash",
     kind: "execute",
-    description: "Execute a shell command in zsh inside cwd.",
+    description:
+      "Execute a shell command in zsh inside cwd. Set background: true for servers, watchers and long builds; " +
+      "it returns a job id at once, then read output with bash_output and stop it with bash_kill.",
     parameters: {
       type: "object",
       properties: {
         command: { type: "string", description: "Shell command line to run." },
+        background: { type: "boolean", description: "Run without waiting; output is kept for bash_output." },
         timeout_ms: {
           type: "integer",
           description: "Timeout in milliseconds (default 60000, max 300000).",
@@ -164,6 +179,42 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
       },
       required: ["command"],
     },
+  },
+  {
+    name: "agent",
+    kind: "think",
+    description:
+      "Delegate self-contained sub-tasks to sub-agents. Each runs in its own Qwen Web chat with its own context and the local tools, " +
+      "and returns only its final report, which keeps this conversation short. Several tasks run in parallel (up to 3 at a time). " +
+      "Use read_only for research and exploration; full lets the sub-agent edit files and run commands with the same approval rules. " +
+      "Give every task all the context it needs; sub-agents do not see this conversation.",
+    parameters: {
+      type: "object",
+      properties: {
+        tasks: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 6 },
+        access: { enum: ["read_only", "full"], description: "Default read_only." },
+        model: { type: "string", description: "Qwen model for the sub-agents (defaults to the current model)." },
+      },
+      required: ["tasks"],
+    },
+  },
+  {
+    name: "bash_output",
+    kind: "read",
+    description: "Read new output and the status of a background job started with bash background: true. Without id, list jobs.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        tail_lines: { type: "integer", minimum: 1, description: "Return the last N lines instead of output since the previous read." },
+      },
+    },
+  },
+  {
+    name: "bash_kill",
+    kind: "execute",
+    description: "Stop a background job started with bash background: true.",
+    parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   },
   {
     name: "update_plan",
@@ -248,6 +299,12 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
       type: "object",
       properties: {
         prompt: { type: "string", description: "Full question or task for the other Qwen instance." },
+        prompts: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 8,
+          description: "Several independent questions; each runs in its own sub-chat, up to 3 at a time. Use instead of repeated ask_qwen calls.",
+        },
         model: { type: "string", description: "Qwen chat model id (defaults to the current session model)." },
         thinking: {
           type: "string",
@@ -259,7 +316,59 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
             "Run the sub-chat inside this Qwen project so it uses the project's instruction and files (\"current\" = session project).",
         },
       },
-      required: ["prompt"],
+      required: [],
+    },
+  },
+  {
+    name: "skill",
+    kind: "read",
+    description: "Load the instructions of a skill listed under # Skills, with its supporting files.",
+    parameters: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+    },
+  },
+  {
+    name: "browser",
+    kind: "execute",
+    description:
+      "Drive a test browser tab (Chrome, separate from the Qwen tab) to check a web app, e.g. a local dev server. " +
+      "Actions: open {url}, snapshot (numbered interactive elements, page text, console errors), click {ref|selector|target_text}, " +
+      "type {ref|selector, text, submit}, press {key}, wait_for {target_text|ms}, back, screenshot {full_page} (attached so you can see it), close. " +
+      "Every action returns a fresh snapshot; refs change after each snapshot.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { enum: ["open", "snapshot", "click", "type", "press", "wait_for", "back", "screenshot", "close"] },
+        url: { type: "string" },
+        ref: { type: "integer" },
+        selector: { type: "string" },
+        target_text: { type: "string" },
+        text: { type: "string" },
+        submit: { type: "boolean" },
+        key: { type: "string" },
+        ms: { type: "integer" },
+        full_page: { type: "boolean" },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "web_fetch",
+    kind: "fetch",
+    description:
+      "Read a web page or text/JSON URL as plain text (http/https, including localhost). Pages that need JavaScript are rendered in a separate Chrome tab " +
+      "that uses the user's browser profile. Long pages are paginated with offset. Use qwen_web search to find pages; use this to read a known URL.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        render: { enum: ["auto", "http", "browser"], description: "auto (default) falls back to the browser for script-rendered pages." },
+        offset: { type: "integer", minimum: 0 },
+        max_chars: { type: "integer", minimum: 1000, maximum: 100000 },
+      },
+      required: ["url"],
     },
   },
   ...QWEN_ACCOUNT_TOOL_SPECS,
@@ -318,6 +427,14 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
 
   switch (name) {
     case "read_file":
+      // Images and documents are uploaded to Qwen Web, which is not a local read.
+      if (resolved && VIEWABLE_MIME_BY_EXT[path.extname(resolved).toLowerCase()]) {
+        return {
+          title: `Upload ${path.basename(resolved)} to Qwen Web`,
+          kind: "execute",
+          locations: [{ path: resolved }],
+        };
+      }
       return {
         title: `Read ${argPath ?? "file"}`,
         kind,
@@ -351,6 +468,15 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
         title: `Search (${String(args.pattern ?? "")})`,
         kind,
       };
+    case "agent": {
+      const tasks = Array.isArray(args.tasks) ? args.tasks.length : 0;
+      const first = Array.isArray(args.tasks) && typeof args.tasks[0] === "string" ? args.tasks[0].replace(/\s+/g, " ").slice(0, 60) : "";
+      return { title: tasks > 1 ? `Run ${tasks} sub-agents` : `Sub-agent: ${first}`, kind };
+    }
+    case "bash_output":
+      return { title: typeof args.id === "string" ? `Read job ${args.id}` : "List background jobs", kind };
+    case "bash_kill":
+      return { title: `Stop job ${String(args.id ?? "")}`, kind };
     case "bash": {
       const cmd = String(args.command ?? "").replace(/\s+/g, " ").trim();
       const short = cmd.length > 64 ? `${cmd.slice(0, 61)}...` : cmd;
@@ -363,6 +489,14 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
       const prompt = String(args.prompt ?? "").replace(/\s+/g, " ").trim();
       const short = prompt.length > 60 ? `${prompt.slice(0, 57)}...` : prompt;
       return { title: short ? `Generate image: ${short}` : "Generate image", kind };
+    }
+    case "browser": {
+      const detail = typeof args.url === "string" ? args.url : args.ref !== undefined ? `ref ${String(args.ref)}` : typeof args.target_text === "string" ? `"${args.target_text}"` : "";
+      return { title: `Browser ${String(args.action ?? "snapshot")}${detail ? ` ${detail}` : ""}`.slice(0, 100), kind };
+    }
+    case "web_fetch": {
+      const url = typeof args.url === "string" ? args.url : "";
+      return { title: `Fetch ${url.length > 70 ? `${url.slice(0, 67)}...` : url}`, kind };
     }
     case "ask_qwen": {
       const prompt = String(args.prompt ?? "").replace(/\s+/g, " ").trim();
@@ -535,31 +669,20 @@ function editFileTool(cwd: string, args: Record<string, unknown>): ToolExecution
 
   const content = fs.readFileSync(absPath, "utf8");
   const replaceAll = args.replace_all === true;
-
-  let count = 0;
-  let idx = content.indexOf(args.old_string);
-  const firstIdx = idx;
-  while (idx !== -1) {
-    count += 1;
-    idx = content.indexOf(args.old_string, idx + args.old_string.length);
-  }
-
-  if (count === 0) {
+  const edit = computeEdit(content, args.old_string, args.new_string, replaceAll);
+  if (!edit.ok && edit.error === "not_found") {
     return {
       ok: false,
       output: `Error: 'old_string' not found in ${absPath}. Read the file to verify exact whitespace and content.`,
     };
   }
-  if (count > 1 && !replaceAll) {
+  if (!edit.ok) {
     return {
       ok: false,
-      output: `Error: 'old_string' matched ${count} times in ${absPath}. Provide more context or pass replace_all: true.`,
+      output: `Error: 'old_string' matched ${edit.count} times in ${absPath}. Provide more context or pass replace_all: true.`,
     };
   }
-
-  const updated = replaceAll
-    ? content.split(args.old_string).join(args.new_string)
-    : content.slice(0, firstIdx) + args.new_string + content.slice(firstIdx + args.old_string.length);
+  const { updated, count, firstIndex: firstIdx } = edit;
 
   fs.writeFileSync(absPath, updated, "utf8");
   const line = content.slice(0, firstIdx).split(/\r?\n/).length;
@@ -867,10 +990,93 @@ async function grepTool(
   };
 }
 
+async function browserTool(
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  context?: ToolExecutionContext,
+): Promise<ToolExecutionResult> {
+  const backend = context?.backend;
+  if (!backend?.browserAction) return { ok: false, output: "The browser tool needs the Qwen Web browser backend." };
+  try {
+    const result = await backend.browserAction(context?.browserKey ?? "default", args, signal);
+    let shot = "";
+    let attachments: QwenCompletionFile[] | undefined;
+    if (result.screenshot) {
+      const dir = path.join(os.tmpdir(), "qwen-web-screenshots");
+      fs.mkdirSync(dir, { recursive: true });
+      shot = path.join(dir, `shot-${Date.now()}.png`);
+      fs.writeFileSync(shot, result.screenshot);
+      if (backend.uploadFile) {
+        const uploaded = await backend.uploadFile({ name: path.basename(shot), mime: "image/png", data: result.screenshot, signal });
+        attachments = [asCompletionFile(uploaded)];
+      }
+    }
+    const header = [
+      result.url ? `URL: ${result.url}` : "",
+      result.title ? `Title: ${result.title}` : "",
+      shot ? `Screenshot: ${shot}${attachments ? " (attached to this message)" : ""}` : "",
+    ].filter(Boolean).join("\n");
+    return {
+      ok: true,
+      output: `${header}${header ? "\n\n" : ""}${result.text}`.slice(0, 40_000),
+      attachments,
+      locations: shot ? [{ path: shot }] : undefined,
+    };
+  } catch (err) {
+    return { ok: false, output: `browser ${String(args.action ?? "")} failed: ${(err as Error).message.split("\n")[0]}` };
+  }
+}
+
+function startBackgroundJob(cwd: string, args: Record<string, unknown>, context?: ToolExecutionContext): ToolExecutionResult {
+  const command = typeof args.command === "string" ? args.command.trim() : "";
+  if (!command) return { ok: false, output: "Error: 'command' is required." };
+  const runCwd = resolvePathInCwd(cwd, typeof args.cwd === "string" ? args.cwd : undefined);
+  if (!fs.existsSync(runCwd)) return { ok: false, output: `Error: cwd not found: ${runCwd}` };
+  try {
+    const job = new JobStore(context?.jobsDir).start(command, runCwd, context?.sandbox);
+    return { ok: true, output: `Started background job ${job.id} (pid ${job.pid}). Read its output with bash_output {"id": "${job.id}"}; stop it with bash_kill.` };
+  } catch (err) {
+    return { ok: false, output: `Could not start background job: ${(err as Error).message}` };
+  }
+}
+
+function backgroundJobOutput(args: Record<string, unknown>, context?: ToolExecutionContext): ToolExecutionResult {
+  const store = new JobStore(context?.jobsDir);
+  const id = typeof args.id === "string" ? args.id.trim() : "";
+  if (!id) {
+    const jobs = store.list().slice(0, 20);
+    if (jobs.length === 0) return { ok: true, output: "No background jobs." };
+    return {
+      ok: true,
+      output: jobs.map((job) => {
+        const status = store.status(job);
+        const state = status.state === "exited" ? `exited ${status.exitCode}` : status.state;
+        return `- ${job.id} [${state}] ${job.command.slice(0, 100)} (started ${job.startedAt})`;
+      }).join("\n"),
+    };
+  }
+  const job = store.get(id);
+  if (!job) return { ok: false, output: `Unknown background job ${id}.` };
+  const status = store.status(job);
+  const tail = typeof args.tail_lines === "number" ? Math.trunc(args.tail_lines) : undefined;
+  const output = store.output(job, tail);
+  const state = status.state === "exited" ? `exited with code ${status.exitCode}` : status.state;
+  return { ok: true, output: `Job ${id} is ${state}.\n${output ? `Output:\n${output}` : "No new output."}` };
+}
+
+function killBackgroundJob(args: Record<string, unknown>, context?: ToolExecutionContext): ToolExecutionResult {
+  const store = new JobStore(context?.jobsDir);
+  const job = store.get(typeof args.id === "string" ? args.id.trim() : "");
+  if (!job) return { ok: false, output: "Unknown background job." };
+  if (store.status(job).state !== "running") return { ok: true, output: `Job ${job.id} is not running.` };
+  return store.kill(job) ? { ok: true, output: `Stopped job ${job.id}.` } : { ok: false, output: `Could not stop job ${job.id}.` };
+}
+
 function bashTool(
   cwd: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  context?: ToolExecutionContext,
 ): Promise<ToolExecutionResult> {
   const command = typeof args.command === "string" ? args.command : "";
   if (!command.trim()) {
@@ -884,9 +1090,14 @@ function bashTool(
   const rawTimeout = typeof args.timeout_ms === "number" ? Math.trunc(args.timeout_ms) : 60_000;
   const timeoutMs = Math.min(300_000, Math.max(1000, rawTimeout));
 
+  let invocation: { command: string; args: string[] };
+  try {
+    invocation = shellInvocation(command, runCwd, context?.sandbox);
+  } catch (err) {
+    return Promise.resolve({ ok: false, output: (err as Error).message });
+  }
   return new Promise((resolve) => {
-    const shell = process.platform === "darwin" ? "/bin/zsh" : "bash";
-    const child = spawn(shell, ["-lc", command], {
+    const child = spawn(invocation.command, invocation.args, {
       cwd: runCwd,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
@@ -1138,9 +1349,17 @@ async function askQwenTool(
   signal?: AbortSignal,
   context?: ToolExecutionContext,
 ): Promise<ToolExecutionResult> {
-  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
-  if (!prompt) {
-    return { ok: false, output: "Error: 'prompt' is required." };
+  const prompts = [
+    ...(typeof args.prompt === "string" && args.prompt.trim() ? [args.prompt.trim()] : []),
+    ...(Array.isArray(args.prompts)
+      ? args.prompts.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => p.trim())
+      : []),
+  ];
+  if (prompts.length === 0) {
+    return { ok: false, output: "Error: 'prompt' or 'prompts' is required." };
+  }
+  if (prompts.length > ASK_QWEN_MAX_PROMPTS) {
+    return { ok: false, output: `Error: at most ${ASK_QWEN_MAX_PROMPTS} prompts per call.` };
   }
   const backend = context?.backend;
   if (!backend) {
@@ -1160,33 +1379,42 @@ async function askQwenTool(
     return { ok: false, output: "This session is not bound to a Qwen project. Pass an explicit project_id." };
   }
   const combined = combineWithTimeout(signal, 180_000);
-
-  try {
-    const chatId = await backend.createChat(model, "t2t", projectId);
-    const res = await backend.streamTurn(
-      {
-        chatId,
-        parentId: null,
-        model,
-        content: prompt,
-        thinking,
-        autoSearch: false,
-      },
-      {},
-      combined,
-    );
-    if (res.aborted || combined.aborted) {
-      return { ok: false, output: "ask_qwen cancelled or timed out (180s)." };
+  const askOne = async (prompt: string): Promise<ToolExecutionResult> => {
+    try {
+      const chatId = await backend.createChat(model, "t2t", projectId);
+      const res = await backend.streamTurn(
+        { chatId, parentId: null, model, content: prompt, thinking, autoSearch: false },
+        {},
+        combined,
+      );
+      if (res.aborted || combined.aborted) {
+        return { ok: false, output: "ask_qwen cancelled or timed out (180s)." };
+      }
+      const answer = res.answer.trim() || "(empty response)";
+      return { ok: true, output: `${answer}\n\n[sub-chat: https://chat.qwen.ai/c/${chatId}, model: ${model}]` };
+    } catch (err) {
+      return { ok: false, output: `ask_qwen failed: ${(err as Error).message}` };
     }
-    const answer = res.answer.trim() || "(empty response)";
-    return {
-      ok: true,
-      output: `${answer}\n\n[sub-chat: https://chat.qwen.ai/c/${chatId}, model: ${model}]`,
-    };
-  } catch (err) {
-    return { ok: false, output: `ask_qwen failed: ${(err as Error).message}` };
-  }
+  };
+  if (prompts.length === 1) return askOne(prompts[0]);
+
+  // Independent sub-chats run concurrently, a few at a time to stay within Qwen Web limits.
+  const results: ToolExecutionResult[] = new Array(prompts.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(ASK_QWEN_CONCURRENCY, prompts.length) }, async () => {
+    while (next < prompts.length) {
+      const index = next++;
+      results[index] = await askOne(prompts[index]);
+    }
+  }));
+  return {
+    ok: results.some((r) => r.ok),
+    output: results.map((r, i) => `## ${i + 1}. ${prompts[i].slice(0, 80)}\n${r.output}`).join("\n\n"),
+  };
 }
+
+const ASK_QWEN_MAX_PROMPTS = 8;
+const ASK_QWEN_CONCURRENCY = 3;
 
 async function runWebTool(
   cwd: string,
@@ -1276,7 +1504,11 @@ export async function executeBuiltinTool(
       case "grep":
         return await grepTool(cwd, args, signal);
       case "bash":
-        return await bashTool(cwd, args, signal);
+        return args.background === true ? startBackgroundJob(cwd, args, context) : await bashTool(cwd, args, signal, context);
+      case "bash_output":
+        return backgroundJobOutput(args, context);
+      case "bash_kill":
+        return killBackgroundJob(args, context);
       case "update_plan":
         return updatePlan(args, context);
       case "qwen_web":
@@ -1285,6 +1517,12 @@ export async function executeBuiltinTool(
         return await generateImageTool(cwd, args, signal, context);
       case "ask_qwen":
         return await askQwenTool(args, signal, context);
+      case "web_fetch":
+        return await webFetchTool(args, context?.backend, signal);
+      case "browser":
+        return await browserTool(args, signal, context);
+      case "skill":
+        return readSkill(cwd, typeof args.name === "string" ? args.name.trim() : "");
       case "qwen_projects":
       case "qwen_chats":
       case "qwen_account":

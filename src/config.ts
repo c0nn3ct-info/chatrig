@@ -6,6 +6,24 @@ export type ThinkingSetting = "enabled" | "auto" | "disabled";
 export type AgentPermissionMode = "full-access" | "auto-accept-edits" | "approval-required" | "plan";
 export const DEFAULT_PERMISSION_MODE: AgentPermissionMode = "approval-required";
 
+const PERMISSION_MODE_ALIASES: Record<string, AgentPermissionMode> = {
+  "full-access": "full-access",
+  yolo: "full-access",
+  full: "full-access",
+  "auto-accept-edits": "auto-accept-edits",
+  "auto-edit": "auto-accept-edits",
+  auto: "auto-accept-edits",
+  "approval-required": "approval-required",
+  ask: "approval-required",
+  default: "approval-required",
+  plan: "plan",
+};
+
+/** Accepts canonical mode ids and the short names other agents use (ask, yolo, auto-edit). */
+export function normalizePermissionMode(raw: string): AgentPermissionMode | undefined {
+  return PERMISSION_MODE_ALIASES[raw.trim().toLowerCase()];
+}
+
 export interface QwenModelInfo {
   id: string;
   name: string;

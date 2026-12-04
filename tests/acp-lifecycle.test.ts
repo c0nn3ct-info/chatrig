@@ -129,9 +129,13 @@ it("serializes an overlapping ACP prompt as steer and preserves the interrupted 
   let started!: () => void;
   const firstUpdate = new Promise<void>((resolve) => { started = resolve; });
   const app = createAcpAgentApp({ backend });
+  const errors: acp.SessionUpdate[] = [];
   const client = acp.client({ name: "lifecycle-test" })
     .onNotification(acp.methods.client.session.update, async ({ params }) => {
-      if (params.update.sessionUpdate === "agent_message_chunk") started();
+      if (params.update.sessionUpdate === "agent_message_chunk") {
+        started();
+        errors.push(params.update);
+      }
     });
   await client.connectWith(app, async (agent) => {
     await initialize(agent);
@@ -147,7 +151,8 @@ it("serializes an overlapping ACP prompt as steer and preserves the interrupted 
     expect(inputs[1].content).toContain("# Latest user instruction\nContinue with a shorter solution");
 
     unavailable = true;
-    await expect(prompt(agent, sessionId, "A follow-up")).rejects.toThrow("temporarily unavailable");
+    await expect(prompt(agent, sessionId, "A follow-up")).resolves.toEqual({ stopReason: "end_turn" });
+    expect(JSON.stringify(errors)).toContain("Qwen Web error:** Qwen Web is temporarily unavailable");
     expect(inputs).toHaveLength(3);
     unavailable = false;
     await expect(prompt(agent, sessionId, "Retry the follow-up")).resolves.toEqual({ stopReason: "end_turn" });
@@ -185,6 +190,43 @@ it("binds new chats to a Qwen project through /projects, /project and the Projec
     expect(cleared.configOptions.find((option) => option.id === "project")).toMatchObject({ currentValue: "" });
     await expect(agent.request(acp.methods.agent.session.setConfigOption, { sessionId, configId: "project", value: "missing" }))
       .rejects.toThrow("Unknown Qwen project");
+    await agent.request(acp.methods.agent.session.close, { sessionId });
+  });
+});
+
+it("switches approval modes with /mode and short aliases", async () => {
+  const backend = new MockQwenBackend();
+  const updates: acp.SessionUpdate[] = [];
+  const client = acp.client({ name: "lifecycle-test" })
+    .onNotification(acp.methods.client.session.update, async ({ params }) => { updates.push(params.update); });
+  await client.connectWith(createAcpAgentApp({ backend }), async (agent) => {
+    await initialize(agent);
+    const { sessionId, modes } = await agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
+    expect(modes?.currentModeId).toBe("approval-required");
+    for (const [alias, mode] of [["yolo", "full-access"], ["plan", "plan"], ["auto-edit", "auto-accept-edits"], ["ask", "approval-required"]]) {
+      await prompt(agent, sessionId, `/mode ${alias}`);
+      expect(updates.filter((u) => u.sessionUpdate === "current_mode_update").at(-1)).toMatchObject({ currentModeId: mode });
+    }
+    await agent.request(acp.methods.agent.session.close, { sessionId });
+  });
+});
+
+it("shows a resumed chat's history as one message for T3", async () => {
+  const backend = new MockQwenBackend();
+  const updates: acp.SessionUpdate[] = [];
+  const client = acp.client({ name: "lifecycle-test" })
+    .onNotification(acp.methods.client.session.update, async ({ params }) => { updates.push(params.update); });
+  await client.connectWith(createAcpAgentApp({ backend }), async (agent) => {
+    await agent.request(acp.methods.agent.initialize, {
+      protocolVersion: acp.PROTOCOL_VERSION, clientInfo: { name: "t3-code", version: "1" },
+    });
+    const { sessionId } = await agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
+    await prompt(agent, sessionId, "/resume mock-existing-chat");
+    const chunks = updates.filter((u) => u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "user_message_chunk");
+    expect(chunks.some((u) => u.sessionUpdate === "user_message_chunk")).toBe(false);
+    const text = chunks.map((u) => (u as { content: { text: string } }).content.text).join("");
+    expect(text).toContain("**You:**\nprevious question");
+    expect(text).toContain("**Qwen:**\nprevious answer");
     await agent.request(acp.methods.agent.session.close, { sessionId });
   });
 });

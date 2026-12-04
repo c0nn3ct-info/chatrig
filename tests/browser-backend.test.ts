@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthRequiredError, QwenApiError } from "../src/errors.js";
@@ -10,6 +11,15 @@ vi.mock("../src/browser/broker.js", () => ({
 }));
 
 const { BrowserQwenBackend } = await import("../src/qwen/browser-backend.js");
+
+let temporaryHarnessHome: string | undefined;
+
+function useTemporaryHarnessHome(): string {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-media-jobs-"));
+  temporaryHarnessHome = home;
+  vi.stubEnv("QWEN_HARNESS_HOME", home);
+  return home;
+}
 
 function makeFakeBrowserEnv(
   fetchImpl: (url: string, init?: RequestInit) => Promise<Response>,
@@ -100,6 +110,11 @@ function makeFakeBrowserEnv(
 
 afterEach(() => {
   mockAcquireBrowser.mockReset();
+  if (temporaryHarnessHome) {
+    vi.unstubAllEnvs();
+    fs.rmSync(temporaryHarnessHome, { recursive: true, force: true });
+    temporaryHarnessHome = undefined;
+  }
 });
 
 describe("BrowserQwenBackend CDP edge cases", () => {
@@ -119,6 +134,7 @@ describe("BrowserQwenBackend CDP edge cases", () => {
   });
 
   it("submits video to the existing chat and polls the asynchronous task", async () => {
+    useTemporaryHarnessHome();
     const calls: string[] = [];
     const env = makeFakeBrowserEnv(async (url, init) => {
       calls.push(url);
@@ -156,12 +172,98 @@ describe("BrowserQwenBackend CDP edge cases", () => {
     expect(onTextDelta).toHaveBeenCalledWith("https://example.test/video.mp4");
   });
 
-  it("generates distinct bindingName per instance and avoids exposeBinding collision on a shared page", async () => {
+  it("recovers a video accepted before local cancellation without submitting it again", async () => {
+    const home = useTemporaryHarnessHome();
+    const calls: string[] = [];
+    const env = makeFakeBrowserEnv(async (url, init) => {
+      calls.push(`${init?.method} ${url}`);
+      if (url === "/api/v2/chat/completions?chat_id=existing-chat") {
+        return Response.json({ success: true, data: {
+          message_id: "video-response",
+          messages: [{ extra: { wanx: { task_id: "media/job" } } }],
+        } });
+      }
+      expect(url).toBe("/api/v2/task/status/media%2Fjob");
+      return Response.json({ success: true, data: {
+        task_status: "success", content: { video: "https://example.test/done.mp4" },
+      } });
+    });
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+    const backend = new BrowserQwenBackend();
+    const controller = new AbortController();
+    const result = await backend.streamTurn({
+      chatId: "existing-chat", parentId: null, model: "qwen3.7-plus", content: "private prompt",
+      thinking: "disabled", autoSearch: false, webMode: "video",
+    }, { onResponseCreated: () => controller.abort() }, controller.signal);
+    expect(result).toMatchObject({ responseId: "video-response", aborted: true });
+    await backend.close();
+
+    const restarted = new BrowserQwenBackend();
+    expect(await restarted.listMediaJobs()).toEqual([expect.objectContaining({
+      taskId: "media/job", chatId: "existing-chat", responseId: "video-response", status: "running",
+      chatType: "t2v", subChatType: "zaodian_generate_video",
+    })]);
+    expect(await restarted.refreshMediaJob("unknown")).toBeUndefined();
+    expect(mockAcquireBrowser).toHaveBeenCalledTimes(1);
+    expect(await restarted.refreshMediaJob("media/job")).toMatchObject({
+      status: "success", answer: '{"video":"https://example.test/done.mp4"}',
+    });
+    const reopened = new BrowserQwenBackend();
+    expect(await reopened.refreshMediaJob("media/job")).toMatchObject({ status: "success" });
+    expect(calls).toEqual([
+      "POST /api/v2/chat/completions?chat_id=existing-chat",
+      "GET /api/v2/task/status/media%2Fjob",
+    ]);
+
+    const directory = path.join(home, "media-jobs");
+    const files = fs.readdirSync(directory);
+    expect(files).toHaveLength(1);
+    const file = path.join(directory, files[0]);
+    expect(fs.readFileSync(file, "utf8")).not.toContain("private prompt");
+    if (process.platform !== "win32") {
+      expect(fs.statSync(directory).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("does not resubmit an accepted podcast when its status request returns CHAT_IN_PROGRESS", async () => {
+    useTemporaryHarnessHome();
+    const completions = vi.fn(() => Response.json({ success: true, data: {
+      message_id: "podcast-response",
+      messages: [{ extra: { aipodcast: { task_id: "podcast-job" } } }],
+    } }));
+    let polls = 0;
+    const env = makeFakeBrowserEnv(async (url) => {
+      if (url.includes("/chat/completions")) return completions();
+      expect(url).toBe("/api/v2/task/status/podcast-job");
+      polls++;
+      if (polls === 1) return Response.json({ success: false, code: "CHAT_IN_PROGRESS" }, { status: 409 });
+      return Response.json({ success: true, data: { task_status: "failed", message: "Podcast processing failed" } });
+    });
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+    const backend = new BrowserQwenBackend();
+    await expect(backend.streamTurn({
+      chatId: "existing-chat", parentId: null, model: "qwen3.7-plus", content: "private prompt",
+      thinking: "disabled", autoSearch: false, webMode: "podcast",
+    }, {})).rejects.toThrow("CHAT_IN_PROGRESS");
+    expect(completions).toHaveBeenCalledTimes(1);
+    expect(await backend.listMediaJobs()).toEqual([expect.objectContaining({
+      taskId: "podcast-job", subChatType: "aipodcast", status: "running",
+    })]);
+
+    const restarted = new BrowserQwenBackend();
+    expect(await restarted.refreshMediaJob("podcast-job")).toMatchObject({
+      status: "failed", error: "Podcast processing failed",
+    });
+    expect(await new BrowserQwenBackend().listMediaJobs()).toEqual([expect.objectContaining({
+      taskId: "podcast-job", status: "failed", error: "Podcast processing failed",
+    })]);
+    expect(completions).toHaveBeenCalledTimes(1);
+  });
+
+  it("streams from several backends on a shared page without CDP bindings", async () => {
     const backendA = new BrowserQwenBackend();
     const backendB = new BrowserQwenBackend();
-
-    expect(backendA.bindingName).not.toBe(backendB.bindingName);
-    expect(backendA.bindingName.startsWith("__qwenHarnessEmit_")).toBe(true);
 
     const env = makeFakeBrowserEnv(async () => {
       const sse =
@@ -173,7 +275,7 @@ describe("BrowserQwenBackend CDP edge cases", () => {
     });
     mockAcquireBrowser.mockResolvedValue(env.acquired);
 
-    const resA = await backendA.streamTurn(
+    const [resA, resB] = await Promise.all([backendA.streamTurn(
       {
         chatId: "chat-a",
         parentId: null,
@@ -183,8 +285,7 @@ describe("BrowserQwenBackend CDP edge cases", () => {
         autoSearch: false,
       },
       {},
-    );
-    const resB = await backendB.streamTurn(
+    ), backendB.streamTurn(
       {
         chatId: "chat-b",
         parentId: null,
@@ -194,12 +295,11 @@ describe("BrowserQwenBackend CDP edge cases", () => {
         autoSearch: false,
       },
       {},
-    );
+    )]);
 
     expect(resA.answer).toBe("ok");
     expect(resB.answer).toBe("ok");
-    expect(env.bindings.has(backendA.bindingName)).toBe(true);
-    expect(env.bindings.has(backendB.bindingName)).toBe(true);
+    expect(env.bindings.size).toBe(0);
   });
 
   it("handles application/json error payloads without reading res.body twice", async () => {
@@ -448,11 +548,12 @@ describe("BrowserQwenBackend CDP edge cases", () => {
         JSON.stringify({ version: 1, token: "jwt-from-state-123", expiresAt: Date.now() + 600_000 }),
       ],
     ]);
+    let tabWindow: Record<string, unknown> | undefined;
     (env.fakePage.evaluate as unknown as ReturnType<typeof vi.fn>).mockImplementation(
       async (fn: (arg?: unknown) => unknown, arg?: unknown) => {
         const prevWindow = (globalThis as Record<string, unknown>).window;
         const prevDocument = (globalThis as Record<string, unknown>).document;
-        (globalThis as Record<string, unknown>).window = {
+        (globalThis as Record<string, unknown>).window = tabWindow ??= {
           location: env.fakeLocation,
           history: { replaceState: vi.fn() },
           localStorage: {
@@ -592,5 +693,91 @@ describe("BrowserQwenBackend CDP edge cases", () => {
     expect(seenAuthHeaders[0]).toBeNull();
     expect(seenAuthHeaders[1]).toBe("Bearer refreshed-jwt-new");
     expect(storageMap.get("token")).toBe("refreshed-jwt-new");
+  });
+});
+
+describe("empty streams", () => {
+  it("reports a stream that never started a reply instead of returning an empty answer", async () => {
+    let calls = 0;
+    const env = makeFakeBrowserEnv(async () => {
+      calls++;
+      return new Response("", { status: 200, headers: { "content-type": "text/event-stream" } });
+    });
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+    const backend = new BrowserQwenBackend();
+    await expect(backend.streamTurn(
+      { chatId: "empty-chat", parentId: null, model: "qwen3.7-plus", content: "hi", thinking: "disabled", autoSearch: false },
+      {},
+    )).rejects.toThrow("before starting a reply");
+    expect(calls).toBe(2);
+  });
+});
+
+describe("overloaded model", () => {
+  const quota = 'data: {"error":{"code":"quota_limit","details":"The service is currently experiencing high demand. Please try again later."}}\n\n';
+  const ok = 'data: {"response.created":{"chat_id":"c","response_id":"r-ok"}}\n\ndata: {"choices":[{"delta":{"role":"assistant","content":"done","phase":"answer","status":"finished"}}],"response_id":"r-ok"}\n\n';
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  const credits = (usedPercent: number) => json({ success: true, data: { entitlements: [{
+    entitlementCode: "model_shared_usage", balance: 10, total: 500,
+    frequency: [{ frequencyEntitlementCode: "qwen4-max", scope: "DAILY", usedPercent, refreshAt: Date.now() + 3_600_000 }],
+  }] } });
+
+  function env(completion: (call: number) => string, usedPercent = 0) {
+    let calls = 0;
+    const e = makeFakeBrowserEnv(async (url) => {
+      const u = String(url);
+      if (u.includes("credits/query")) return credits(usedPercent);
+      if (u.includes("sg-entitlement") || u.includes("sg-member") || u.includes("/users/user/settings")) return json({ success: true, data: {} });
+      calls++;
+      return new Response(completion(calls), { status: 200, headers: { "content-type": "text/event-stream" } });
+    });
+    mockAcquireBrowser.mockResolvedValue(e.acquired);
+    return { calls: () => calls };
+  }
+  const params = { chatId: "c", parentId: "p0", model: "qwen4-max", content: "hi", thinking: "disabled" as const, autoSearch: false };
+
+  it("sends the same request again after quota_limit until Qwen answers", async () => {
+    const counter = env((n) => (n < 3 ? quota : ok));
+    const backend = new BrowserQwenBackend();
+    backend.overloadRetryDelaysMs = [1, 1, 1];
+    const notices: string[] = [];
+    const res = await backend.streamTurn(params, { onNotice: (t) => notices.push(t) });
+    expect(res.answer).toBe("done");
+    expect(counter.calls()).toBe(3);
+    expect(notices).toHaveLength(2);
+    expect(notices[0]).toContain("Qwen Web is busy");
+  });
+
+  it("gives up after the configured retries", async () => {
+    const counter = env(() => quota);
+    const backend = new BrowserQwenBackend();
+    backend.overloadRetryDelaysMs = [1, 1];
+    await expect(backend.streamTurn(params, {})).rejects.toThrow("quota_limit");
+    expect(counter.calls()).toBe(3);
+  });
+
+  it("stops retrying when the model's daily limit is used up", async () => {
+    const counter = env(() => quota, 100);
+    const backend = new BrowserQwenBackend();
+    backend.overloadRetryDelaysMs = [1, 1, 1];
+    await expect(backend.streamTurn(params, {})).rejects.toThrow(/usage limit reached: qwen4-max reached its daily limit; it resets/);
+    expect(counter.calls()).toBe(1);
+  });
+
+  it("reads plan, pools and agent credits", async () => {
+    const e = makeFakeBrowserEnv(async (url) => {
+      const u = String(url);
+      if (u.includes("credits/query")) return credits(40);
+      if (u.includes("agent/usage")) return json({ success: true, data: { status: "ACTIVE", remainingPercent: 0, resetAt: 1, lowCredits: { agent: true, coder: false, zeroCredits: true } } });
+      if (u.includes("level/query")) return json({ success: true, data: { memberType: "plus", memberName: "Plus", expireTime: 2 } });
+      return json({ success: true, data: {} });
+    });
+    mockAcquireBrowser.mockResolvedValue(e.acquired);
+    const limits = await new BrowserQwenBackend().getUsageLimits();
+    expect(limits.plan).toEqual({ name: "Plus", type: "plus", expiresAt: 2 });
+    expect(limits.pools[0]).toMatchObject({ code: "model_shared_usage", balance: 10, total: 500 });
+    expect(limits.pools[0].perModel[0]).toMatchObject({ model: "qwen4-max", usedPercent: 40 });
+    expect(limits.agent).toMatchObject({ remainingPercent: 0, exhausted: ["agent"] });
+    expect(limits.errors).toEqual([]);
   });
 });

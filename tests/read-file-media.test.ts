@@ -53,7 +53,14 @@ describe("read_file media", () => {
       return { chatId: params.chatId, responseId: `r${seen.length}`, thought: "", answer };
     };
     const session = new AgentSession({ cwd, backend, model: "qwen3.7-plus", mode: "approval-required" });
-    const res = await session.runTurn("What is in ui.jpg?", { requestPermission: async () => "reject_once" });
+    const asked: string[] = [];
+    const res = await session.runTurn("What is in ui.jpg?", {
+      requestPermission: async ({ title }) => {
+        asked.push(title);
+        return "allow_once";
+      },
+    });
+    expect(asked).toEqual(["Upload ui.jpg to Qwen Web"]);
     expect(res.stopReason).toBe("end_turn");
     expect(seen).toHaveLength(2);
     expect(seen[0].files).toBeUndefined();

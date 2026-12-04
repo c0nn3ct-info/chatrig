@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { QwenApiError } from "../errors.js";
+import type { QwenUsageLimits } from "./limits.js";
 import { buildVideoMetadata, WEB_MODES, type VideoModel, type WebChatType, type WebMode, type WebSubType } from "./web-modes.js";
 import {
   DEFAULT_FALLBACK_MODELS,
@@ -193,7 +194,22 @@ export interface QwenTurnResult {
   aborted?: boolean;
 }
 
+export interface QwenMediaJob {
+  taskId: string;
+  chatId: string;
+  responseId: string;
+  chatType: QwenChatType;
+  subChatType: QwenSubChatType;
+  status: "running" | "success" | "failed";
+  createdAt: string;
+  updatedAt: string;
+  answer?: string;
+  error?: string;
+}
+
 export interface QwenStreamCallbacks {
+  /** Status messages such as automatic retries while Qwen Web is overloaded. */
+  onNotice?: (text: string) => void;
   onResponseCreated?: (info: { chatId: string; responseId: string; parentId?: string }) => void;
   onThoughtDelta?: (delta: string) => void;
   onTextDelta?: (delta: string) => void;
@@ -256,6 +272,18 @@ export interface QwenChatHistory {
   currentId: string | null;
   currentResponseIds: string[];
   messages: QwenChatMessage[];
+  /** True when Qwen reports older messages beyond this page. */
+  hasMoreOlder?: boolean;
+  /** Pass this cursor back to getChatHistory to fetch the preceding page. */
+  olderCursor?: string;
+}
+
+export interface QwenChatHistoryOptions {
+  /** Load up to N user turns (each turn is a user message and its reply). */
+  turns?: number;
+  olderCursor?: string;
+  /** The previous page's oldest message parentId, when known. */
+  olderBoundaryId?: string | null;
 }
 
 export type QwenApiMethod = "GET" | "POST" | "PUT" | "DELETE";
@@ -265,12 +293,20 @@ export interface QwenBackend {
   checkAuthStatus(opts?: { createTabIfMissing?: boolean }): Promise<QwenAuthStatus>;
   listModels(forceRefresh?: boolean): Promise<QwenModelInfo[]>;
   createChat(modelId: string, chatType?: QwenChatType, projectId?: string): Promise<string>;
+  /** Runs an action in the session's test browser tab (open, snapshot, click, type, screenshot, ...). */
+  browserAction?(key: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ url: string; title: string; text: string; screenshot?: Buffer }>;
+  /** Plan, credit pools, per-model daily caps and agent credits of the Qwen Web account. */
+  getUsageLimits?(signal?: AbortSignal): Promise<QwenUsageLimits>;
+  /** Renders a page in a separate browser tab and returns its visible text. */
+  renderPage?(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number }>;
   /** Calls a chat.qwen.ai `/api/v2` endpoint and returns its `data` payload. */
   apiRequest?(method: QwenApiMethod, apiPath: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
   listChats?(opts?: { page?: number; signal?: AbortSignal }): Promise<QwenChatSummary[]>;
-  getChatHistory?(chatId: string): Promise<QwenChatHistory>;
+  getChatHistory?(chatId: string, opts?: QwenChatHistoryOptions): Promise<QwenChatHistory>;
   downloadImage?(url: string): Promise<Buffer>;
   uploadFile?(file: { name: string; mime: string; data: Buffer; signal?: AbortSignal }): Promise<QwenUploadedFile>;
+  listMediaJobs?(): Promise<QwenMediaJob[]>;
+  refreshMediaJob?(taskId: string, signal?: AbortSignal): Promise<QwenMediaJob | undefined>;
   streamTurn(
     params: QwenStreamTurnParams,
     callbacks: QwenStreamCallbacks,
@@ -1166,12 +1202,13 @@ export function parseChatsResponse(payload: unknown): QwenChatSummary[] {
   return chats;
 }
 
-function parseHistoryMessage(raw: Record<string, unknown>): QwenChatMessage | null {
-  const id = typeof raw.id === "string" ? raw.id : "";
+function parseHistoryMessage(raw: Record<string, unknown>, key: string): QwenChatMessage | null {
+  const id = (typeof raw.id === "string" && raw.id) || key;
   const role = raw.role === "user" || raw.role === "assistant" ? raw.role : null;
   if (!id || !role) return null;
 
-  const parentId = typeof raw.parentId === "string" ? raw.parentId : null;
+  const parentId = typeof raw.parentId === "string" ? raw.parentId
+    : typeof raw.parent_id === "string" ? raw.parent_id : null;
   const childrenIds = Array.isArray(raw.childrenIds)
     ? raw.childrenIds.filter((x): x is string => typeof x === "string")
     : [];
@@ -1239,7 +1276,19 @@ function parseHistoryMessage(raw: Record<string, unknown>): QwenChatMessage | nu
   };
 }
 
-export function parseChatHistoryResponse(payload: unknown, chatId: string): QwenChatHistory {
+function historyBranch(messages: ReadonlyMap<string, QwenChatMessage>, headId: string | null | undefined): QwenChatMessage[] {
+  const branch: QwenChatMessage[] = [];
+  const visited = new Set<string>();
+  let message = headId ? messages.get(headId) : undefined;
+  while (message && !visited.has(message.id)) {
+    visited.add(message.id);
+    branch.push(message);
+    message = message.parentId ? messages.get(message.parentId) : undefined;
+  }
+  return branch.reverse();
+}
+
+export function parseChatHistoryResponse(payload: unknown, chatId: string, opts?: QwenChatHistoryOptions): QwenChatHistory {
   const obj = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
   const data = obj.data && typeof obj.data === "object" ? (obj.data as Record<string, unknown>) : {};
   const chat = data.chat && typeof data.chat === "object" ? (data.chat as Record<string, unknown>) : {};
@@ -1253,9 +1302,9 @@ export function parseChatHistoryResponse(payload: unknown, chatId: string): Qwen
   const parsedById = new Map<string, QwenChatMessage>();
   for (const [key, value] of Object.entries(rawMessages)) {
     if (!value || typeof value !== "object") continue;
-    const msg = parseHistoryMessage(value as Record<string, unknown>);
+    const msg = parseHistoryMessage(value as Record<string, unknown>, Array.isArray(rawMessages) ? "" : key);
     if (msg) {
-      parsedById.set(msg.id || key, msg);
+      parsedById.set(msg.id, msg);
     }
   }
 
@@ -1264,16 +1313,27 @@ export function parseChatHistoryResponse(payload: unknown, chatId: string): Qwen
     ? history.currentResponseIds.filter((x): x is string => typeof x === "string")
     : [];
 
-  const branch: QwenChatMessage[] = [];
-  const visited = new Set<string>();
-  let cursor: string | null = currentId ?? currentResponseIds[0] ?? null;
-  while (cursor && parsedById.has(cursor) && !visited.has(cursor)) {
-    visited.add(cursor);
-    const msg: QwenChatMessage = parsedById.get(cursor)!;
-    branch.push(msg);
-    cursor = msg.parentId;
+  const pagination = history.pagination as { has_more_older?: unknown; oldest_id?: unknown; newest_id?: unknown } | undefined;
+  const hasMoreOlder = pagination?.has_more_older === true;
+  const oldestId = typeof pagination?.oldest_id === "string" ? pagination.oldest_id : undefined;
+  const newestId = typeof pagination?.newest_id === "string" && pagination.newest_id ? pagination.newest_id : undefined;
+
+  let headId: string | null | undefined;
+  if (opts?.olderCursor) {
+    // The chat's current head can lie outside a historical page. A known parent
+    // of the cursor pins the page to the branch already being read.
+    const cursorMessage = parsedById.get(opts.olderCursor);
+    headId = opts.olderBoundaryId !== undefined ? opts.olderBoundaryId
+      : cursorMessage ? cursorMessage.parentId : newestId;
+    if (headId === opts.olderCursor) headId = null;
+  } else if (currentId && parsedById.has(currentId)) {
+    headId = currentId;
+  } else {
+    headId = newestId ?? (currentId === null ? currentResponseIds[0] : undefined);
   }
-  branch.reverse();
+  const branch = historyBranch(parsedById, headId);
+  const olderCursor = hasMoreOlder && oldestId && oldestId === branch[0]?.id && oldestId !== opts?.olderCursor
+    ? oldestId : undefined;
 
   const models = Array.isArray(data.models)
     ? data.models.filter((x): x is string => typeof x === "string")
@@ -1289,6 +1349,8 @@ export function parseChatHistoryResponse(payload: unknown, chatId: string): Qwen
     currentId,
     currentResponseIds,
     messages: branch,
+    hasMoreOlder,
+    ...(olderCursor ? { olderCursor } : {}),
   };
 }
 
@@ -1318,8 +1380,15 @@ const MOCK_PNG_1PX = Buffer.from(
   "base64",
 );
 
+export interface MockScriptedReply {
+  answer: string;
+  thought?: string;
+}
+
 export class MockQwenBackend implements QwenBackend {
   readonly kind = "mock" as const;
+  /** Replies returned in order before the built-in mock behaviour applies. */
+  private readonly scripted: MockScriptedReply[];
   private chatSeq = 0;
   private turnSeq = 0;
   private chats = new Map<string, MockChatRecord>([
@@ -1353,6 +1422,10 @@ export class MockQwenBackend implements QwenBackend {
       },
     ],
   ]);
+
+  constructor(scripted: MockScriptedReply[] = []) {
+    this.scripted = [...scripted];
+  }
 
   async checkAuthStatus(): Promise<QwenAuthStatus> {
     return {
@@ -1476,11 +1549,26 @@ export class MockQwenBackend implements QwenBackend {
     }));
   }
 
-  async getChatHistory(chatId: string): Promise<QwenChatHistory> {
+  async getChatHistory(chatId: string, opts?: QwenChatHistoryOptions): Promise<QwenChatHistory> {
     const record = this.chats.get(chatId);
     if (!record) {
       throw new Error(`Mock chat not found: ${chatId}`);
     }
+    const byId = new Map(record.messages.map((message) => [message.id, message]));
+    let headId = record.currentId ?? record.messages.at(-1)?.id;
+    if (opts?.olderCursor) {
+      const cursor = byId.get(opts.olderCursor);
+      headId = cursor && (opts.olderBoundaryId === undefined || opts.olderBoundaryId === cursor.parentId)
+        ? cursor.parentId ?? undefined : undefined;
+    }
+    const branch = historyBranch(byId, headId);
+    const turns = Math.trunc(opts?.turns ?? 0) || (opts?.olderCursor ? 10 : 0);
+    let start = 0;
+    if (turns > 0) {
+      const userIndexes = branch.flatMap((message, index) => (message.role === "user" ? [index] : []));
+      start = userIndexes.length > turns ? userIndexes[userIndexes.length - turns] : 0;
+    }
+    const messages = branch.slice(start);
     return {
       chatId: record.id,
       title: record.title,
@@ -1488,9 +1576,12 @@ export class MockQwenBackend implements QwenBackend {
       models: [record.model],
       currentId: record.currentId,
       currentResponseIds: record.currentResponseIds,
-      messages: record.messages,
+      messages,
+      hasMoreOlder: start > 0,
+      ...(start > 0 ? { olderCursor: messages[0].id } : {}),
     };
   }
+
 
   async downloadImage(_url: string): Promise<Buffer> {
     return Buffer.from(MOCK_PNG_1PX);
@@ -1575,6 +1666,13 @@ export class MockQwenBackend implements QwenBackend {
       this.recordTurn(params, responseId, result);
       return result;
     };
+
+    const scripted = this.scripted.shift();
+    if (scripted) {
+      emitThought(scripted.thought ?? "");
+      emitText(scripted.answer);
+      return finish(false);
+    }
 
     const content = params.content.split("\n# Latest user instruction\n").at(-1) ?? params.content;
 

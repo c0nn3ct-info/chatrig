@@ -24,6 +24,11 @@ export const conversationState = position.extend({
   imageModel: z.string(),
   imageSize: z.string(),
   projectId: z.string().optional(),
+  sandbox: z.enum(["off", "workspace", "workspace-offline"]).optional(),
+  lastInputTokens: z.number().int().nonnegative().optional(),
+  pendingPrompt: z.string().optional(),
+  contextSummary: z.string().optional(),
+  plan: z.array(z.object({ content: z.string(), status: z.enum(["pending", "in_progress", "completed"]) })).optional(),
   turnCounter: z.number().int().nonnegative(),
   transcript: z.array(transcriptEntry),
   checkpoints: z.array(position.extend({
@@ -40,12 +45,25 @@ export function isToolFollowUp(content: string): boolean {
   return content.trimStart().startsWith("<local_tool_response>");
 }
 
+/**
+ * Returns what the person typed, without the context blocks that clients such
+ * as T3 wrap around prompts (`<t3_code_instructions>`, `<runtime_info>`, …).
+ */
+export function stripClientContext(content: string): string {
+  const request = /<user_request>\s*([\s\S]*?)\s*<\/user_request>/.exec(content);
+  if (request) {
+    return request[1].replace(/^\[T3 Code: [^\]\n]*\]\s*/, "").trim();
+  }
+  // Snake_case service blocks at line start; ordinary prose rarely uses them.
+  return content.replace(/(^|\n)<([a-z][a-z0-9]*(?:_[a-z0-9]+)+)>[\s\S]*?<\/\2>[ \t]*(?=\n|$)/g, "$1").trim();
+}
+
 export function visibleUserText(content: string): string {
-  if (!content.startsWith("# System Instructions (Coding Agent Harness)")) return content;
+  if (!content.startsWith("# System Instructions (Coding Agent Harness)")) return stripClientContext(content);
   const replay = "\n# Current Input\n";
   const replayIndex = content.indexOf(replay);
-  if (replayIndex >= 0) return content.slice(replayIndex + replay.length);
+  if (replayIndex >= 0) return stripClientContext(content.slice(replayIndex + replay.length));
   const toolsEnd = "</local_tools>";
   const toolsEndIndex = content.indexOf(toolsEnd);
-  return toolsEndIndex >= 0 ? content.slice(toolsEndIndex + toolsEnd.length).trimStart() : content;
+  return stripClientContext(toolsEndIndex >= 0 ? content.slice(toolsEndIndex + toolsEnd.length) : content);
 }

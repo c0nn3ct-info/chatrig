@@ -220,7 +220,7 @@ describe("AgentSession multi-step tool loop", () => {
     expect(visibleChunks.join("")).toContain("4217 check-ok");
   });
 
-  it("resets broken chatId after a failed first turn and replays context without duplication on model switch", async () => {
+  it("resets a failed first chat and keeps the recovered chat on model switch", async () => {
     const cwd = makeTempDir();
     let createdChats = 0;
     const seenPayloads: Array<{ chatId: string; model: string; content: string }> = [];
@@ -268,14 +268,89 @@ describe("AgentSession multi-step tool loop", () => {
     expect(seenPayloads[1].chatId).toBe("chat-2-qwen3.7-plus");
     expect(seenPayloads[1].content).not.toContain("first failed prompt");
 
-    // Switch model and verify new chat is created with clean history replay (no duplicated prompt)
     session.model = "qwen3.8-max";
     const okTurn2 = await session.runTurn("question on new model");
     expect(okTurn2.text).toBe("Reply #3 from qwen3.8-max");
-    expect(seenPayloads[2].chatId).toBe("chat-3-qwen3.8-max");
-    expect(seenPayloads[2].content).toContain("# Previous Conversation Context");
-    expect(seenPayloads[2].content).toContain("hello after recovery");
+    expect(createdChats).toBe(2);
+    expect(seenPayloads[2].chatId).toBe("chat-2-qwen3.7-plus");
+    expect(seenPayloads[2].content).toBe("question on new model");
     const occurrences = seenPayloads[2].content.split("question on new model").length - 1;
     expect(occurrences).toBe(1);
+  });
+
+  it("restores an accepted reply after a disconnected stream without resubmitting it", async () => {
+    const backend = new class extends MockQwenBackend {
+      readonly parents: Array<string | null> = [];
+      async streamTurn(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks): Promise<QwenTurnResult> {
+        this.parents.push(params.parentId);
+        const response = await super.streamTurn(params, callbacks);
+        if (this.parents.length === 1) throw new Error("Connection closed after acceptance");
+        return response;
+      }
+    }([{ answer: "Recovered answer" }, { answer: "Next answer" }]);
+    const opts = { cwd: makeTempDir(), backend, model: "qwen3.7-plus" };
+    const session = new AgentSession(opts);
+    let state: ReturnType<AgentSession["snapshot"]> | undefined;
+    await expect(session.runTurn("first request", { onCheckpoint: () => { state = session.snapshot(); } }))
+      .rejects.toThrow("Connection closed");
+    expect(state?.responseId).toBeTruthy();
+
+    const resumed = new AgentSession(opts);
+    resumed.restore(state!);
+    const answer = await resumed.runTurn("first request");
+    expect(answer.text).toBe("Recovered answer");
+    expect(backend.parents).toHaveLength(1);
+    expect(resumed.snapshot().transcript.map(({ content }) => content)).toEqual(["first request", "Recovered answer"]);
+    await resumed.runTurn("next request");
+    expect(backend.parents).toEqual([null, state?.responseId]);
+  });
+
+  it.each(["plan", "approval-required"] as const)("requires permission before read_file uploads a document in %s", async (mode) => {
+    const cwd = makeTempDir();
+    fs.writeFileSync(path.join(cwd, "sample.pdf"), "%PDF-1.7 test");
+    let uploads = 0;
+    const backend = new class extends MockQwenBackend {
+      async uploadFile(file: Parameters<MockQwenBackend["uploadFile"]>[0]) {
+        uploads++;
+        return super.uploadFile(file);
+      }
+    }([
+      { answer: '<local_tool_call>{"name":"read_file","arguments":{"path":"sample.pdf"}}</local_tool_call>' },
+      { answer: "Done" },
+    ]);
+    const session = new AgentSession({ cwd, backend, mode, model: "qwen3.7-plus" });
+    const approvals: string[] = [];
+    await session.runTurn("Read the document", { requestPermission: async ({ title }) => {
+      approvals.push(title);
+      return "reject_once";
+    } });
+    expect(uploads).toBe(0);
+    expect(approvals).toEqual(mode === "plan" ? [] : ["Upload sample.pdf to Qwen Web"]);
+  });
+});
+
+describe("overload recovery", () => {
+  it("continues from the previous reply when a turn failed with quota_limit", async () => {
+    const { QwenApiError } = await import("../src/errors.js");
+    const parents: Array<string | null> = [];
+    let call = 0;
+    const backend = new class extends MockQwenBackend {
+      async streamTurn(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks): Promise<QwenTurnResult> {
+        call++;
+        parents.push(params.parentId);
+        if (call === 2) {
+          callbacks.onResponseCreated?.({ chatId: params.chatId, responseId: "failed-response" });
+          throw new QwenApiError('Qwen stream error: {"code":"quota_limit","details":"high demand"}');
+        }
+        return super.streamTurn(params, callbacks);
+      }
+    }();
+    const session = new AgentSession({ cwd: makeTempDir(), backend, model: "qwen3.7-plus" });
+    const first = await session.runTurn("first");
+    await expect(session.runTurn("second")).rejects.toThrow("quota_limit");
+    const retried = await session.runTurn("second");
+    expect(retried.stopReason).toBe("end_turn");
+    expect(parents[1]).toBe(first.responseId);
+    expect(parents[2]).toBe(first.responseId);
   });
 });

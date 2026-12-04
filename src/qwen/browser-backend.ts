@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserContext, Page } from "playwright-core";
 import { acquireBrowser, type AcquiredBrowser } from "../browser/broker.js";
@@ -12,6 +13,8 @@ import {
 } from "../config.js";
 import {
   AuthRequiredError,
+  isQwenOverloaded,
+  QWEN_LIMIT_REACHED_PREFIX,
   QwenApiError,
   VerificationRequiredError,
 } from "../errors.js";
@@ -26,16 +29,21 @@ import {
   type QwenAuthStatus,
   type QwenBackend,
   type QwenChatHistory,
+  type QwenChatHistoryOptions,
   type QwenChatSummary,
   type QwenApiMethod,
   type QwenChatType,
   type QwenCompletionRequest,
+  type QwenMediaJob,
   type QwenStreamCallbacks,
   type QwenStreamTurnParams,
   type QwenTurnResult,
   type QwenUploadedFile,
   QwenSseAccumulator,
 } from "./protocol.js";
+import { QwenMediaJobStore } from "./media-jobs.js";
+import { BrowserTabRegistry, findSessionTab, openSessionTab, runBrowserAction, type BrowserActionResult } from "./browser-tool.js";
+import { modelLimitReached, parseAgentUsage, parseCredits, parsePlan, type QwenUsageLimits } from "./limits.js";
 import { putObjectWithSts, type OssStsCredentials } from "./oss.js";
 
 const MODELS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -116,24 +124,26 @@ function classifyHttpFailure(status: number, contentType: string, bodyText: stri
   );
 }
 
+const EMPTY_STREAM_MESSAGE = "Qwen Web closed the stream before starting a reply";
+
 function isChatInProgress(err: unknown): boolean {
   return err instanceof QwenApiError && err.message.includes("CHAT_IN_PROGRESS");
 }
 
 export class BrowserQwenBackend implements QwenBackend {
   readonly kind = "browser" as const;
-  readonly bindingName = `__qwenHarnessEmit_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 
   private readonly cdpUrl?: string;
   private readonly headless?: boolean;
+  private readonly mediaJobs: QwenMediaJobStore;
   private acquired: AcquiredBrowser | null = null;
   private connecting?: Promise<AcquiredBrowser>;
-  private boundPages = new WeakSet<Page>();
   private streamListeners = new Map<string, (evt: StreamBridgeEvent) => void>();
 
   constructor(opts?: { cdpUrl?: string; headless?: boolean }) {
     this.cdpUrl = opts?.cdpUrl;
     this.headless = opts?.headless;
+    this.mediaJobs = new QwenMediaJobStore(getHarnessPaths().home);
   }
 
   private async ensureBrowser(): Promise<AcquiredBrowser> {
@@ -229,16 +239,49 @@ export class BrowserQwenBackend implements QwenBackend {
     }
   }
 
-  private async ensureStreamBinding(page: Page): Promise<void> {
-    if (this.boundPages.has(page)) return;
-    await page.exposeBinding(this.bindingName, (_source, raw: unknown) => {
-      if (!raw || typeof raw !== "object") return;
-      const evt = raw as StreamBridgeEvent;
-      if (typeof evt.reqId !== "string") return;
-      const listener = this.streamListeners.get(evt.reqId);
-      listener?.(evt);
-    });
-    this.boundPages.add(page);
+  /**
+   * Streams events out of the tab by polling a per-request queue. CDP bindings
+   * (exposeBinding) break when several qwen-web processes share the tab: a call
+   * reaches every attached client and the ones without that binding reject it.
+   */
+  private async pumpStreamQueue(
+    page: Page,
+    reqId: string,
+    isEvaluateSettled: () => boolean,
+    fail: (err: Error) => void,
+  ): Promise<void> {
+    try {
+      while (this.streamListeners.has(reqId)) {
+        const settledBeforeDrain = isEvaluateSettled();
+        let events: unknown[];
+        try {
+          events = await page.evaluate((id) => {
+            const w = window as unknown as { __qwenStreamQueues?: Map<string, unknown[]> };
+            const queue = w.__qwenStreamQueues?.get(id);
+            return queue ? queue.splice(0, queue.length) : [];
+          }, reqId);
+        } catch (err) {
+          if (this.streamListeners.has(reqId)) {
+            fail(new QwenApiError(`Browser stream polling failed: ${(err as Error).message}`));
+          }
+          return;
+        }
+        for (const raw of events) {
+          if (!raw || typeof raw !== "object") continue;
+          this.streamListeners.get(reqId)?.(raw as StreamBridgeEvent);
+        }
+        if (events.length > 0) continue;
+        if (settledBeforeDrain) {
+          if (this.streamListeners.has(reqId)) fail(new QwenApiError("Qwen Web stream ended unexpectedly."));
+          return;
+        }
+        await delay(60);
+      }
+    } finally {
+      await page.evaluate((id) => {
+        (window as unknown as { __qwenStreamQueues?: Map<string, unknown[]> }).__qwenStreamQueues?.delete(id);
+      }, reqId).catch(() => {});
+    }
   }
 
   private async fetchJsonInPage(
@@ -667,6 +710,87 @@ export class BrowserQwenBackend implements QwenBackend {
     return obj.data;
   }
 
+  private readonly sessionTabs = new Map<string, Page>();
+  /** Pauses before resending a request that failed because Qwen Web was overloaded. */
+  overloadRetryDelaysMs = [3_000, 6_000, 12_000, 20_000, 30_000, 30_000];
+
+  async browserAction(key: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<BrowserActionResult> {
+    const acquired = await this.ensureBrowser();
+    const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
+    const registry = new BrowserTabRegistry(path.join(getHarnessPaths().home, "browser-tabs.json"));
+    signal?.throwIfAborted();
+    return runBrowserAction(async (create) => {
+      let page = this.sessionTabs.get(key);
+      if (!page || page.isClosed()) page = await findSessionTab(context, registry, key);
+      if ((!page || page.isClosed()) && create) page = await openSessionTab(context, registry, key);
+      if (page && !page.isClosed()) this.sessionTabs.set(key, page);
+      else this.sessionTabs.delete(key);
+      return page;
+    }, args);
+  }
+
+  async getUsageLimits(signal?: AbortSignal): Promise<QwenUsageLimits> {
+    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    // Refreshes the access token when it is about to expire.
+    await this.fetchJsonInPage(page, "/api/v2/users/user/settings", { signal }).catch(() => {});
+    signal?.throwIfAborted();
+    // These hosts accept only the token and the web client's query parameters (CORS).
+    const raw = await page.evaluate(async ({ requests, clientVersion }) => {
+      const token = (window.localStorage?.getItem("token") ?? "").replace(/^"|"$/g, "");
+      const params = new URLSearchParams({
+        biz_id: "ai_qwen", chat_client: "h5", device: "pc", fr: "pc", pr: "qwen-i18n",
+        la: window.localStorage?.getItem("locale") || window.navigator?.language || "en-US",
+        tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", wv: clientVersion,
+      });
+      return Promise.all(requests.map(async ({ name, url, method }) => {
+        try {
+          const res = await window.fetch(`${url}?${params}`, {
+            method, credentials: "include", signal: AbortSignal.timeout(15_000),
+            headers: { accept: "application/json", authorization: `Bearer ${token}`, ...(method === "POST" ? { "content-type": "application/json" } : {}) },
+            body: method === "POST" ? "{}" : undefined,
+          });
+          const json = await res.json().catch(() => undefined) as { success?: boolean; data?: unknown; errorMsg?: string } | undefined;
+          return json?.success ? { name, data: json.data } : { name, error: json?.errorMsg || `HTTP ${res.status}` };
+        } catch (err) {
+          return { name, error: (err as Error).message };
+        }
+      }));
+    }, {
+      clientVersion: QWEN_WEB_CLIENT_VERSION,
+      requests: [
+        { name: "credits", url: "https://sg-entitlement.qwen.com/api/entitlement/credits/query", method: "GET" },
+        { name: "agent", url: "https://sg-entitlement.qwen.com/api/entitlement/agent/usage", method: "GET" },
+        { name: "plan", url: "https://sg-member.qwen.com/api/member/level/query", method: "POST" },
+      ],
+    });
+    const part = (name: string) => raw.find((r) => r.name === name);
+    const errors = raw.filter((r) => "error" in r && r.error).map((r) => `${r.name}: ${(r as { error: string }).error}`);
+    return {
+      plan: parsePlan(part("plan")?.data),
+      pools: parseCredits(part("credits")?.data),
+      agent: parseAgentUsage(part("agent")?.data),
+      errors,
+    };
+  }
+
+  async renderPage(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number }> {
+    const acquired = await this.ensureBrowser();
+    const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
+    const page = await context.newPage();
+    const onAbort = () => void page.close().catch(() => {});
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
+      signal?.throwIfAborted();
+      const { title, text } = await page.evaluate(() => ({ title: document.title, text: document.body?.innerText ?? "" }));
+      return { title, text, status: response?.status() };
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      await page.close().catch(() => {});
+    }
+  }
+
   async createChat(modelId: string, chatType: QwenChatType = "t2t", projectId?: string): Promise<string> {
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
     const reqBody = buildNewChatRequest(modelId, Date.now(), chatType, projectId);
@@ -717,11 +841,21 @@ export class BrowserQwenBackend implements QwenBackend {
     return parseChatsResponse(res.json);
   }
 
-  async getChatHistory(chatId: string): Promise<QwenChatHistory> {
+  async getChatHistory(chatId: string, opts?: QwenChatHistoryOptions): Promise<QwenChatHistory> {
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    // Same pagination the web client uses on open; long chats are megabytes otherwise.
+    const turns = Math.trunc(opts?.turns ?? 0);
+    const hasLimit = Number.isFinite(turns) && turns > 0;
+    const query = new URLSearchParams();
+    if (hasLimit || opts?.olderCursor) {
+      query.set("limit", String(hasLimit ? turns : 10));
+      query.set("direction", "up");
+      if (opts?.olderCursor) query.set("cursor", opts.olderCursor);
+    }
+    const suffix = query.size ? `?${query}` : "";
     const res = await this.fetchJsonInPage(
       page,
-      `/api/v2/chats/${encodeURIComponent(chatId)}`,
+      `/api/v2/chats/${encodeURIComponent(chatId)}${suffix}`,
     );
     if (res.status !== 200 || !res.json || typeof res.json !== "object") {
       throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
@@ -729,7 +863,7 @@ export class BrowserQwenBackend implements QwenBackend {
     if ((res.json as Record<string, unknown>).success === false) {
       throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
     }
-    return parseChatHistoryResponse(res.json, chatId);
+    return parseChatHistoryResponse(res.json, chatId, opts);
   }
 
   async downloadImage(url: string): Promise<Buffer> {
@@ -846,6 +980,43 @@ export class BrowserQwenBackend implements QwenBackend {
     throw new QwenApiError("Timed out waiting for Qwen to parse the uploaded document.");
   }
 
+  async listMediaJobs(): Promise<QwenMediaJob[]> {
+    return this.mediaJobs.list();
+  }
+
+  async refreshMediaJob(taskId: string, signal?: AbortSignal): Promise<QwenMediaJob | undefined> {
+    const job = this.mediaJobs.get(taskId);
+    if (job?.status !== "running") return job;
+
+    signal?.throwIfAborted();
+    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    return this.pollMediaJob(page, job, signal);
+  }
+
+  private async pollMediaJob(page: Page, job: QwenMediaJob, signal?: AbortSignal): Promise<QwenMediaJob> {
+    const status = await this.fetchJsonInPage(page, `/api/v2/task/status/${encodeURIComponent(job.taskId)}`, { signal });
+    if (status.status !== 200 || (status.json as { success?: boolean } | null)?.success !== true) {
+      throw classifyHttpFailure(status.status, status.contentType, status.text, status.url);
+    }
+    const task = (status.json as { data?: { task_status?: unknown; content?: unknown; message?: unknown } }).data;
+    const message = typeof task?.message === "string" && task.message ? task.message : undefined;
+    switch (task?.task_status) {
+      case "running":
+        return this.mediaJobs.get(job.taskId) ?? job;
+      case "success": {
+        const answer = typeof task.content === "string" ? task.content : JSON.stringify(task.content ?? {});
+        return this.mediaJobs.finish(job, { status: "success", answer });
+      }
+      case "fail":
+      case "failed":
+      case "failure":
+      case "error":
+        return this.mediaJobs.finish(job, { status: "failed", error: message ?? "Qwen media task failed." });
+      default:
+        throw new QwenApiError(message ?? "Qwen returned an unrecognized media task status.");
+    }
+  }
+
   private async runAsyncTurn(
     page: Page,
     chatId: string,
@@ -872,25 +1043,32 @@ export class BrowserQwenBackend implements QwenBackend {
     }
     const submitted = parseAsyncCompletion(res.json);
     responseId = submitted.responseId;
+    let job: QwenMediaJob | undefined;
+    if (submitted.taskId) {
+      try {
+        job = this.mediaJobs.accept({
+          taskId: submitted.taskId, chatId, responseId,
+          chatType: body.messages[0].chat_type, subChatType: body.messages[0].sub_chat_type,
+        });
+      } catch (cause) {
+        throw new Error(`Qwen accepted media task ${submitted.taskId} in chat ${chatId}, but its recovery record could not be saved.`, { cause });
+      }
+    }
     callbacks.onResponseCreated?.({ chatId, responseId, parentId: submitted.parentId });
     answer = submitted.answer;
 
-    if (submitted.taskId) {
+    if (job) {
       const deadline = Date.now() + 12 * 60_000;
       try {
         while (!signal?.aborted) {
-          const status = await this.fetchJsonInPage(page, `/api/v2/task/status/${encodeURIComponent(submitted.taskId)}`, { signal });
+          if (job.status === "running") job = await this.pollMediaJob(page, job, signal);
           if (signal?.aborted) return result();
-          if (status.status !== 200 || (status.json as { success?: boolean } | null)?.success !== true) {
-            throw classifyHttpFailure(status.status, status.contentType, status.text, status.url);
-          }
-          const task = (status.json as { data?: { task_status?: string; content?: unknown; message?: string } }).data;
-          if (task?.task_status === "success") {
-            answer = typeof task.content === "string" ? task.content : JSON.stringify(task.content ?? {});
+          if (job.status === "success") {
+            answer = job.answer ?? "";
             break;
           }
-          if (task?.task_status !== "running") {
-            throw new QwenApiError(task?.message ?? "Qwen media task failed.");
+          if (job.status === "failed") {
+            throw new QwenApiError(job.error ?? "Qwen media task failed.");
           }
           if (Date.now() >= deadline) {
             throw new QwenApiError(`Qwen media task is still running. View progress at https://chat.qwen.ai/c/${chatId}`);
@@ -912,12 +1090,53 @@ export class BrowserQwenBackend implements QwenBackend {
   ): Promise<QwenTurnResult> {
     // After a stop, Qwen Web needs a moment to close the previous response and
     // rejects the next message with CHAT_IN_PROGRESS. Nothing was streamed yet.
-    const deadline = Date.now() + 30_000;
+    let deadline = Date.now() + 30_000;
+    let responseCreated = false;
+    let emitted = false;
+    const trackedCallbacks: QwenStreamCallbacks = {
+      ...callbacks,
+      onResponseCreated: (info) => {
+        responseCreated = true;
+        callbacks.onResponseCreated?.(info);
+      },
+      onTextDelta: (delta) => {
+        if (delta) emitted = true;
+        callbacks.onTextDelta?.(delta);
+      },
+      onThoughtDelta: (delta) => {
+        if (delta) emitted = true;
+        callbacks.onThoughtDelta?.(delta);
+      },
+    };
+    // A stream that closed before a reply started was not accepted, so one retry is safe.
+    let emptyRetries = 1;
+    let overloadRetry = 0;
     for (;;) {
       try {
-        return await this.streamTurnOnce(params, callbacks, signal);
+        return await this.streamTurnOnce(params, trackedCallbacks, signal);
       } catch (err) {
-        if (!isChatInProgress(err) || Date.now() > deadline || signal?.aborted) throw err;
+        const empty = err instanceof QwenApiError && err.message.startsWith(EMPTY_STREAM_MESSAGE);
+        if (empty && !responseCreated && emptyRetries-- > 0 && !signal?.aborted) continue;
+        // A busy model fails before writing anything; sending the same request again
+        // after a pause usually works. The failed response is left as an abandoned branch.
+        const wait = this.overloadRetryDelaysMs[overloadRetry];
+        if (isQwenOverloaded(err) && !emitted && wait !== undefined && !signal?.aborted) {
+          // quota_limit also covers a truly used-up allowance; retrying would not help then.
+          if (overloadRetry === 0) {
+            const reached = await this.getUsageLimits(AbortSignal.timeout(10_000))
+              .then((limits) => modelLimitReached(limits, params.model))
+              .catch(() => undefined);
+            if (reached) throw new QwenApiError(`${QWEN_LIMIT_REACHED_PREFIX} ${reached}`);
+          }
+          overloadRetry += 1;
+          callbacks.onNotice?.(`Qwen Web is busy (${params.model}); retrying in ${Math.round(wait / 1000)} s (attempt ${overloadRetry + 1}).`);
+          await delay(wait, undefined, { signal }).catch(() => {});
+          signal?.throwIfAborted();
+          responseCreated = false;
+          deadline = Date.now() + 30_000;
+          continue;
+        }
+        if (responseCreated || !isChatInProgress(err) || Date.now() > deadline || signal?.aborted) throw err;
         await delay(1_500, undefined, { signal }).catch(() => {});
         signal?.throwIfAborted();
       }
@@ -933,7 +1152,6 @@ export class BrowserQwenBackend implements QwenBackend {
     const body = buildCompletionRequest(params);
     if (!body.stream) return this.runAsyncTurn(page, params.chatId, body, callbacks, signal);
 
-    await this.ensureStreamBinding(page);
     const reqId = randomUUID();
     const requestId = randomUUID();
     const retryRequestId = randomUUID();
@@ -959,6 +1177,7 @@ export class BrowserQwenBackend implements QwenBackend {
     signal?.addEventListener("abort", onAbort, { once: true });
 
     let bridgeError: Error | null = null;
+    let evaluateSettled = false;
     let wasAborted = false;
     let resolveStreamDone!: () => void;
 
@@ -1034,13 +1253,20 @@ export class BrowserQwenBackend implements QwenBackend {
           refreshRequestId: refreshReqId,
           chatId,
           payload,
-          bindingName,
           clientVersion,
         }) => {
           const w = window as unknown as Record<string, unknown> & {
             __qwenAborts?: Map<string, AbortController>;
+            __qwenStreamQueues?: Map<string, unknown[]>;
           };
-          const emit = w[bindingName] as (msg: unknown) => Promise<void> | void;
+          if (!w.__qwenStreamQueues) {
+            w.__qwenStreamQueues = new Map();
+          }
+          const queue: unknown[] = [];
+          w.__qwenStreamQueues.set(id, queue);
+          const emit = (msg: unknown): void => {
+            queue.push(msg);
+          };
           if (!w.__qwenAborts) {
             w.__qwenAborts = new Map();
           }
@@ -1300,7 +1526,6 @@ export class BrowserQwenBackend implements QwenBackend {
           refreshRequestId,
           chatId: params.chatId,
           payload: body,
-          bindingName: this.bindingName,
           clientVersion: QWEN_WEB_CLIENT_VERSION,
         },
       )
@@ -1311,9 +1536,18 @@ export class BrowserQwenBackend implements QwenBackend {
         }
         clearGrace();
         resolveStreamDone();
+      })
+      .finally(() => {
+        evaluateSettled = true;
       });
+    const pump = this.pumpStreamQueue(page, reqId, () => evaluateSettled, (err) => {
+      bridgeError = err;
+      this.streamListeners.delete(reqId);
+      clearGrace();
+      resolveStreamDone();
+    });
 
-    await Promise.all([streamDone, evalPromise]);
+    await Promise.all([streamDone, evalPromise, pump]);
     clearGrace();
     signal?.removeEventListener("abort", onAbort);
 
@@ -1349,7 +1583,13 @@ export class BrowserQwenBackend implements QwenBackend {
     if (acc.error) {
       throw new QwenApiError(`Qwen stream error: ${acc.error}`);
     }
-    return acc.result(false);
+    const result = acc.result(false);
+    // A stream that never started a reply (seen around token refreshes) must not
+    // pass for an empty answer: the chat on Qwen Web stays empty.
+    if (!acc.responseId && !result.answer && !result.thought && !result.images?.length) {
+      throw new QwenApiError(`${EMPTY_STREAM_MESSAGE}. Try again.`);
+    }
+    return result;
   }
 
   async close(): Promise<void> {

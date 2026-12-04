@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import os from "node:os";
 import type { AgentPermissionMode } from "../config.js";
 import { BUILTIN_TOOL_SPECS, type ToolSpec } from "./tools.js";
+import { formatInstructionFiles, loadInstructionFiles } from "./instructions.js";
+import { formatSkillsIndex, loadSkills } from "./extensions.js";
 
 function detectGitSummary(cwd: string): string | null {
   try {
@@ -31,11 +33,13 @@ export function buildAgentSystemPreamble(
   cwd: string,
   mode: AgentPermissionMode,
   externalTools: ToolSpec[] = [],
+  excludedTools: ReadonlySet<string> = new Set(),
 ): string {
+  const builtin = BUILTIN_TOOL_SPECS.filter((t) => !excludedTools.has(t.name));
   const activeTools =
     mode === "plan"
-      ? BUILTIN_TOOL_SPECS.filter((t) => t.kind === "read" || t.kind === "search" || t.kind === "think")
-      : [...BUILTIN_TOOL_SPECS, ...externalTools];
+      ? builtin.filter((t) => t.kind === "read" || t.kind === "search" || t.kind === "think" || t.kind === "fetch")
+      : [...builtin, ...externalTools];
 
   const gitSummary = detectGitSummary(cwd);
   const envLine = [
@@ -67,6 +71,14 @@ export function buildAgentSystemPreamble(
     "</local_tool_call>",
     "- Keep your final response concise and accurate.",
     "",
+    ...(() => {
+      const instructions = formatInstructionFiles(loadInstructionFiles(cwd));
+      return instructions ? [instructions, ""] : [];
+    })(),
+    ...(() => {
+      const skills = formatSkillsIndex(loadSkills(cwd));
+      return skills ? [skills, ""] : [];
+    })(),
     "# Available Local Tools",
     formatToolsBlock(activeTools),
   ].join("\n");

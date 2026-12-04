@@ -1,5 +1,6 @@
 import * as acp from "@agentclientprotocol/sdk";
 import { resolvePathInCwd, type ToolExecutionResult } from "../agent/tools.js";
+import { shellInvocation, type SandboxMode } from "../agent/sandbox.js";
 
 export async function executeClientTerminal(
   client: acp.AgentContext,
@@ -7,6 +8,7 @@ export async function executeClientTerminal(
   cwd: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  sandbox: SandboxMode = "off",
 ): Promise<ToolExecutionResult> {
   const command = typeof args.command === "string" ? args.command : "";
   if (!command.trim()) return { ok: false, output: "Error: 'command' is required." };
@@ -21,10 +23,11 @@ export async function executeClientTerminal(
   let exited = false;
   try {
     cancellationSignal.throwIfAborted();
+    const invocation = shellInvocation(command, location, sandbox);
     const terminal = await client.request(acp.methods.client.terminal.create, {
       sessionId,
-      command: process.platform === "darwin" ? "/bin/zsh" : "bash",
-      args: ["-lc", command],
+      command: invocation.command,
+      args: invocation.args,
       cwd: location,
       outputByteLimit: 40_000,
     }, requestOptions);
