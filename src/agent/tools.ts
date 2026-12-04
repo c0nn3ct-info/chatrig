@@ -11,6 +11,12 @@ import {
   type QwenCompletionFile,
 } from "../qwen/protocol.js";
 import { parseVideoModel, parseWebMode, VIDEO_MODELS, WEB_MODES } from "../qwen/web-modes.js";
+import {
+  describeQwenAccountCall,
+  executeQwenAccountTool,
+  isQwenAccountTool,
+  QWEN_ACCOUNT_TOOL_SPECS,
+} from "./qwen-account-tools.js";
 
 export type ToolKind = "read" | "edit" | "search" | "execute" | "think";
 
@@ -256,6 +262,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
       required: ["prompt"],
     },
   },
+  ...QWEN_ACCOUNT_TOOL_SPECS,
 ];
 
 const IGNORED_DIRS = new Set([".git", "node_modules", ".venv", "dist"]);
@@ -301,6 +308,7 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
   kind: ToolKind;
   locations?: ToolLocation[];
 } {
+  if (isQwenAccountTool(name)) return describeQwenAccountCall(name, args);
   const spec = getToolSpec(name);
   const kind: ToolKind = spec?.kind ?? "execute";
 
@@ -1277,6 +1285,10 @@ export async function executeBuiltinTool(
         return await generateImageTool(cwd, args, signal, context);
       case "ask_qwen":
         return await askQwenTool(args, signal, context);
+      case "qwen_projects":
+      case "qwen_chats":
+      case "qwen_account":
+        return await executeQwenAccountTool(name, args, cwd, signal, context);
       default:
         return {
           ok: false,
