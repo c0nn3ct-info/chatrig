@@ -127,6 +127,7 @@ export class BrowserQwenBackend implements QwenBackend {
   private readonly cdpUrl?: string;
   private readonly headless?: boolean;
   private acquired: AcquiredBrowser | null = null;
+  private connecting?: Promise<AcquiredBrowser>;
   private boundPages = new WeakSet<Page>();
   private streamListeners = new Map<string, (evt: StreamBridgeEvent) => void>();
 
@@ -139,12 +140,17 @@ export class BrowserQwenBackend implements QwenBackend {
     if (this.acquired && this.acquired.browser.isConnected()) {
       return this.acquired;
     }
-    this.acquired = await acquireBrowser({
+    this.connecting ??= acquireBrowser({
       cdpUrl: this.cdpUrl,
       headless: this.headless,
       initialUrl: `${DEFAULT_QWEN_ORIGIN}/`,
+    }).then((acquired) => {
+      this.acquired = acquired;
+      return acquired;
+    }).finally(() => {
+      this.connecting = undefined;
     });
-    return this.acquired;
+    return this.connecting;
   }
 
   private async ensureQwenContextAndPage(opts?: {
@@ -1347,6 +1353,7 @@ export class BrowserQwenBackend implements QwenBackend {
   }
 
   async close(): Promise<void> {
+    await this.connecting?.catch(() => undefined);
     if (this.acquired) {
       await this.acquired.close();
       this.acquired = null;

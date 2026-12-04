@@ -103,6 +103,21 @@ afterEach(() => {
 });
 
 describe("BrowserQwenBackend CDP edge cases", () => {
+  it("uses one browser connection for simultaneous project and chat reads", async () => {
+    const env = makeFakeBrowserEnv(async () => Response.json({ success: true, data: [] }));
+    env.fakePage.evaluate.mockImplementation(async (fn, params) => {
+      if (typeof params !== "object" || params === null || !("apiPath" in params)) {
+        return fn.toString().includes("readyState") ? "complete" : false;
+      }
+      return { status: 200, contentType: "application/json", url: params.apiPath, json: { success: true, data: [] } };
+    });
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+    const backend = new BrowserQwenBackend();
+    await Promise.all([backend.listChats(), backend.apiRequest("GET", "/api/v2/projects/")]);
+    expect(mockAcquireBrowser).toHaveBeenCalledTimes(1);
+    await backend.close();
+  });
+
   it("submits video to the existing chat and polls the asynchronous task", async () => {
     const calls: string[] = [];
     const env = makeFakeBrowserEnv(async (url, init) => {
