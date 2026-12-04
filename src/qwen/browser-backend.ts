@@ -27,6 +27,7 @@ import {
   type QwenBackend,
   type QwenChatHistory,
   type QwenChatSummary,
+  type QwenApiMethod,
   type QwenChatType,
   type QwenCompletionRequest,
   type QwenStreamCallbacks,
@@ -237,7 +238,7 @@ export class BrowserQwenBackend implements QwenBackend {
   private async fetchJsonInPage(
     page: Page,
     apiPath: string,
-    init?: { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal },
+    init?: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; signal?: AbortSignal },
   ): Promise<{
     status: number;
     contentType: string;
@@ -402,7 +403,7 @@ export class BrowserQwenBackend implements QwenBackend {
             if (token && token !== "null" && token !== "undefined") {
               headers.authorization = token.startsWith("Bearer ") ? token : `Bearer ${token}`;
             }
-            if (method === "POST") {
+            if (method === "POST" || body !== undefined) {
               headers["content-type"] = "application/json";
             }
 
@@ -629,9 +630,40 @@ export class BrowserQwenBackend implements QwenBackend {
     return cached.models;
   }
 
-  async createChat(modelId: string, chatType: QwenChatType = "t2t"): Promise<string> {
+  async apiRequest(
+    method: QwenApiMethod,
+    apiPath: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (!apiPath.startsWith("/api/v2/")) {
+      throw new QwenApiError(`Refusing to call a non-/api/v2 path: ${apiPath}`);
+    }
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
-    const reqBody = buildNewChatRequest(modelId, Date.now(), chatType);
+    const res = await this.fetchJsonInPage(page, apiPath, { method, body, signal });
+    if (res.status !== 200 || !res.json || typeof res.json !== "object") {
+      throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
+    }
+    const obj = res.json as { success?: unknown; data?: unknown; request_id?: unknown };
+    if (obj.success !== true) {
+      const classified = classifyHttpFailure(res.status, res.contentType, res.text, res.url);
+      if (classified instanceof AuthRequiredError || classified instanceof VerificationRequiredError) {
+        throw classified;
+      }
+      const info = (obj.data ?? {}) as { code?: unknown; details?: unknown };
+      const reason = [info.code, info.details].filter((v) => typeof v === "string" && v).join(": ");
+      throw new QwenApiError(`Qwen Web ${method} ${apiPath.split("?")[0]} failed: ${reason || res.text.slice(0, 300)}`, {
+        status: res.status,
+        requestId: typeof obj.request_id === "string" ? obj.request_id : undefined,
+        details: obj,
+      });
+    }
+    return obj.data;
+  }
+
+  async createChat(modelId: string, chatType: QwenChatType = "t2t", projectId?: string): Promise<string> {
+    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    const reqBody = buildNewChatRequest(modelId, Date.now(), chatType, projectId);
     const res = await this.fetchJsonInPage(page, "/api/v2/chats/new", {
       method: "POST",
       body: reqBody,

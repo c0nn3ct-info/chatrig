@@ -155,3 +155,36 @@ it("serializes an overlapping ACP prompt as steer and preserves the interrupted 
     await agent.request(acp.methods.agent.session.close, { sessionId });
   });
 });
+
+it("binds new chats to a Qwen project through /projects, /project and the Project option", async () => {
+  const backend = new MockQwenBackend();
+  const projectId = await backend.apiRequest("POST", "/api/v2/projects/", { name: "Docs" })
+    .then((data) => (data as { id: string }).id);
+  const inputs: QwenStreamTurnParams[] = [];
+  const stream = backend.streamTurn.bind(backend);
+  backend.streamTurn = (params, callbacks, signal) => {
+    inputs.push(params);
+    return stream(params, callbacks, signal);
+  };
+  const updates: acp.SessionUpdate[] = [];
+  const client = acp.client({ name: "lifecycle-test" })
+    .onNotification(acp.methods.client.session.update, async ({ params }) => { updates.push(params.update); });
+  await client.connectWith(createAcpAgentApp({ backend }), async (agent) => {
+    await initialize(agent);
+    const { sessionId, configOptions } = await agent.request(acp.methods.agent.session.new, { cwd: process.cwd(), mcpServers: [] });
+    expect(configOptions?.find((option) => option.id === "project")).toMatchObject({ currentValue: "" });
+
+    await prompt(agent, sessionId, "/projects");
+    expect(JSON.stringify(updates)).toContain(`1. Docs (${projectId})`);
+    await prompt(agent, sessionId, "/project 1");
+    await prompt(agent, sessionId, "Work inside the project");
+    const chats = await backend.apiRequest("GET", `/api/v2/chats/?project_id=${projectId}&page=1`) as Array<{ id: string }>;
+    expect(chats.map((chat) => chat.id)).toEqual([inputs.at(-1)!.chatId]);
+
+    const cleared = await agent.request(acp.methods.agent.session.setConfigOption, { sessionId, configId: "project", value: "" });
+    expect(cleared.configOptions.find((option) => option.id === "project")).toMatchObject({ currentValue: "" });
+    await expect(agent.request(acp.methods.agent.session.setConfigOption, { sessionId, configId: "project", value: "missing" }))
+      .rejects.toThrow("Unknown Qwen project");
+    await agent.request(acp.methods.agent.session.close, { sessionId });
+  });
+});

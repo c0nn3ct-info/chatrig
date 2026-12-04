@@ -23,6 +23,7 @@ export const conversationState = position.extend({
   videoModel: z.custom<VideoModel>((value) => typeof value === "string" && Object.hasOwn(VIDEO_MODELS, value)),
   imageModel: z.string(),
   imageSize: z.string(),
+  projectId: z.string().optional(),
   turnCounter: z.number().int().nonnegative(),
   transcript: z.array(transcriptEntry),
   checkpoints: z.array(position.extend({

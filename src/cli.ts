@@ -22,6 +22,7 @@ import { OpenAiProxyServer } from "./openai/server.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "./qwen/browser-backend.js";
 import { IMAGE_MODELS, MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
 import { VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type WebMode } from "./qwen/web-modes.js";
+import { listProjects } from "./qwen/workspace-api.js";
 
 function createBackend(opts?: { cdp?: string; headless?: boolean }): QwenBackend {
   if (isMockBackendEnabled()) {
@@ -238,6 +239,7 @@ async function openToad(opts: {
   webMode?: string;
   videoModel?: string;
   imageModel?: string;
+  project?: string;
 }): Promise<void> {
   const cwd = path.resolve(opts.cwd);
   const agentArgs = [process.execPath, path.resolve(process.argv[1])];
@@ -252,6 +254,7 @@ async function openToad(opts: {
     ["--web-mode", opts.webMode],
     ["--video-model", opts.videoModel],
     ["--image-model", opts.imageModel],
+    ["--project", opts.project],
   ];
   for (const [flag, value] of settings) {
     if (value) agentArgs.push(flag, value);
@@ -298,7 +301,8 @@ async function main(): Promise<void> {
     .option("--video-model <model>", `Video model: ${Object.keys(VIDEO_MODELS).join(" | ")}`)
     .option("--image-model <model>", `Image model: ${IMAGE_MODELS.map((model) => model.id).join(" | ")}`)
     .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
-    .option("--continue", "Continue the most recent chat.qwen.ai chat", false);
+    .option("--continue", "Continue the most recent chat.qwen.ai chat", false)
+    .option("--project <projectId>", "Create new chats inside a chat.qwen.ai project (see `qwen-web projects`)");
 
   program
     .command("login")
@@ -438,6 +442,30 @@ async function main(): Promise<void> {
     });
 
   program
+    .command("projects")
+    .description("List chat.qwen.ai projects for --project")
+    .option("--json", "Output JSON", false)
+    .option("--cdp <url>", "Existing Chrome CDP URL")
+    .action(async (cmdOpts: { json: boolean; cdp?: string }) => {
+      const backend = createBackend({ cdp: cmdOpts.cdp });
+      try {
+        const projects = await listProjects(backend);
+        if (cmdOpts.json) {
+          console.log(JSON.stringify(projects, null, 2));
+        } else if (projects.length === 0) {
+          console.log("No projects on chat.qwen.ai.");
+        } else {
+          for (const project of projects) {
+            const instruction = project.instruction.replace(/\s+/g, " ").slice(0, 60);
+            console.log(`${project.id}  ${project.name}${instruction ? `  — ${instruction}` : ""}`);
+          }
+        }
+      } finally {
+        await backend.close?.();
+      }
+    });
+
+  program
     .command("run <prompt...>")
     .description("Run a one-shot coding agent prompt")
     .option("-m, --model <model>", "Qwen Web model id")
@@ -450,6 +478,7 @@ async function main(): Promise<void> {
     .option("--max-steps <n>", "Max tool-loop steps")
     .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
     .option("--continue", "Continue the most recent chat.qwen.ai chat", false)
+    .option("--project <projectId>", "Create new chats inside a chat.qwen.ai project")
     .action(async (promptParts: string[], cmdOpts) => {
       const rootOpts = program.opts();
       const cwd = cmdOpts.cwd ?? rootOpts.cwd;
@@ -470,6 +499,7 @@ async function main(): Promise<void> {
           webMode: rootOpts.webMode && parseWebMode(rootOpts.webMode),
           videoModel: rootOpts.videoModel && parseVideoModel(rootOpts.videoModel),
           imageModel: rootOpts.imageModel,
+          projectId: cmdOpts.project ?? rootOpts.project,
           tools: await mcp.discover(readMcpConfig(rootOpts.mcpConfig), cwd),
         });
         const resumeTarget = await resolveResumeTarget(backend, {
@@ -523,6 +553,7 @@ async function main(): Promise<void> {
         webMode: rootOpts.webMode && parseWebMode(rootOpts.webMode),
         videoModel: rootOpts.videoModel && parseVideoModel(rootOpts.videoModel),
         imageModel: rootOpts.imageModel,
+        projectId: rootOpts.project,
       });
     });
 
@@ -586,6 +617,7 @@ async function main(): Promise<void> {
           webMode: opts.webMode && parseWebMode(opts.webMode),
           videoModel: opts.videoModel && parseVideoModel(opts.videoModel),
           imageModel: opts.imageModel,
+          projectId: opts.project,
           tools: await mcp.discover(readMcpConfig(opts.mcpConfig), opts.cwd),
         });
         const resumeTarget = await resolveResumeTarget(backend, {

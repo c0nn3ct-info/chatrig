@@ -84,6 +84,7 @@ export interface AgentSessionOptions {
   webMode?: WebMode;
   videoModel?: VideoModel;
   imageModel?: string;
+  projectId?: string;
 }
 
 export class AgentSession {
@@ -104,6 +105,8 @@ export class AgentSession {
   imageSize: string = DEFAULT_IMAGE_SIZE;
   webMode: WebMode;
   videoModel: VideoModel;
+  /** chat.qwen.ai project that new web chats are created in. */
+  projectId?: string;
   private chatModel?: string;
   private initializedPreamble = false;
   private transcript: TranscriptEntry[] = [];
@@ -125,6 +128,7 @@ export class AgentSession {
     this.webMode = opts.webMode ?? "chat";
     this.videoModel = opts.videoModel ?? DEFAULT_VIDEO_MODEL;
     this.imageModel = opts.imageModel ?? DEFAULT_IMAGE_MODEL;
+    this.projectId = opts.projectId || undefined;
     this.externalTools = new Map((opts.tools ?? []).map((tool) => [tool.name, tool]));
   }
 
@@ -149,6 +153,7 @@ export class AgentSession {
       ...this.position(),
       model: this.model, thinking: this.thinking, autoSearch: this.autoSearch, mode: this.mode,
       webMode: this.webMode, videoModel: this.videoModel, imageModel: this.imageModel, imageSize: this.imageSize,
+      projectId: this.projectId,
       transcript: [...this.transcript], checkpoints: [...this.checkpoints], turnCounter: this.turnCounter,
     };
   }
@@ -166,6 +171,7 @@ export class AgentSession {
     this.videoModel = state.videoModel;
     this.imageModel = state.imageModel;
     this.imageSize = state.imageSize;
+    this.projectId = state.projectId;
     this.turnCounter = state.turnCounter;
     this.transcript = [...state.transcript];
     this.checkpoints = [...state.checkpoints];
@@ -197,6 +203,24 @@ export class AgentSession {
       throw new Error("Switch to Coding agent mode to fork the conversation with its text history.");
     }
     if (turn !== undefined) this.rewind(turn);
+    this.chatId = undefined;
+    this.chatModel = undefined;
+    this.lastResponseId = null;
+    this.initializedPreamble = false;
+    this.checkpoints = this.checkpoints.map((checkpoint) => ({
+      ...checkpoint, chatId: undefined, chatModel: undefined, responseId: null,
+    }));
+  }
+
+  /**
+   * Binds new web chats to a Qwen project (empty id = no project). Project
+   * context applies when a chat is created, so the next request opens a new
+   * chat in that project and replays recent text context like /fork.
+   */
+  setProject(projectId: string | undefined): void {
+    const next = projectId?.trim() || undefined;
+    if (next === this.projectId) return;
+    this.projectId = next;
     this.chatId = undefined;
     this.chatModel = undefined;
     this.lastResponseId = null;
@@ -316,7 +340,7 @@ export class AgentSession {
       (!this.chatId || !this.initializedPreamble || this.preambleMode !== this.mode);
     const newChatType = this.webMode === "chat" ? this.chatType : WEB_MODES[this.webMode].chatType;
     if (!this.chatId) {
-      this.chatId = await this.backend.createChat(this.model, newChatType);
+      this.chatId = await this.backend.createChat(this.model, newChatType, this.projectId);
       this.chatModel = this.model;
       this.lastResponseId = null;
       this.initializedPreamble = false;
@@ -623,6 +647,7 @@ export class AgentSession {
             imageModel: this.imageModel,
             chatId: this.chatId,
             parentId: this.lastResponseId,
+            projectId: this.projectId,
             onWebTurn: (responseId) => {
               this.lastResponseId = responseId;
             },

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { QwenApiError } from "../errors.js";
 import { buildVideoMetadata, WEB_MODES, type VideoModel, type WebChatType, type WebMode, type WebSubType } from "./web-modes.js";
 import {
   DEFAULT_FALLBACK_MODELS,
@@ -119,7 +120,7 @@ export interface QwenFeatureConfig {
 export interface QwenNewChatRequest {
   chatId: "";
   models: [string];
-  project_id: "";
+  project_id: string;
   timestamp: number;
   chat_type: QwenChatType;
   chat_mode: "normal";
@@ -231,6 +232,7 @@ export interface QwenChatSummary {
   updatedAt?: number;
   createdAt?: number;
   pinned?: boolean;
+  projectId?: string;
 }
 
 export interface QwenChatMessage {
@@ -256,11 +258,15 @@ export interface QwenChatHistory {
   messages: QwenChatMessage[];
 }
 
+export type QwenApiMethod = "GET" | "POST" | "PUT" | "DELETE";
+
 export interface QwenBackend {
   readonly kind: "browser" | "mock";
   checkAuthStatus(opts?: { createTabIfMissing?: boolean }): Promise<QwenAuthStatus>;
   listModels(forceRefresh?: boolean): Promise<QwenModelInfo[]>;
-  createChat(modelId: string, chatType?: QwenChatType): Promise<string>;
+  createChat(modelId: string, chatType?: QwenChatType, projectId?: string): Promise<string>;
+  /** Calls a chat.qwen.ai `/api/v2` endpoint and returns its `data` payload. */
+  apiRequest?(method: QwenApiMethod, apiPath: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
   listChats?(opts?: { page?: number }): Promise<QwenChatSummary[]>;
   getChatHistory?(chatId: string): Promise<QwenChatHistory>;
   downloadImage?(url: string): Promise<Buffer>;
@@ -314,11 +320,12 @@ export function buildNewChatRequest(
   modelId: string,
   nowMs: number = Date.now(),
   chatType: QwenChatType = "t2t",
+  projectId = "",
 ): QwenNewChatRequest {
   return {
     chatId: "",
     models: [modelId],
-    project_id: "",
+    project_id: projectId,
     timestamp: Math.trunc(nowMs),
     chat_type: chatType,
     chat_mode: "normal",
@@ -1153,6 +1160,7 @@ export function parseChatsResponse(payload: unknown): QwenChatSummary[] {
       updatedAt: typeof c.updated_at === "number" ? c.updated_at : undefined,
       createdAt: typeof c.created_at === "number" ? c.created_at : undefined,
       pinned: c.pinned === true,
+      projectId: typeof c.project_id === "string" && c.project_id ? c.project_id : undefined,
     });
   }
   return chats;
@@ -1292,6 +1300,17 @@ interface MockChatRecord {
   messages: QwenChatMessage[];
   currentId: string | null;
   currentResponseIds: string[];
+  projectId?: string;
+  pinned?: boolean;
+  archived?: boolean;
+}
+
+interface MockProjectRecord {
+  id: string;
+  name: string;
+  icon: string;
+  custom_instruction: string;
+  files: Array<Record<string, unknown>>;
 }
 
 const MOCK_PNG_1PX = Buffer.from(
@@ -1347,7 +1366,7 @@ export class MockQwenBackend implements QwenBackend {
     return [...DEFAULT_FALLBACK_MODELS];
   }
 
-  async createChat(modelId: string, chatType: QwenChatType = "t2t"): Promise<string> {
+  async createChat(modelId: string, chatType: QwenChatType = "t2t", projectId?: string): Promise<string> {
     this.chatSeq += 1;
     const id = `mock-chat-${this.chatSeq}`;
     this.chats.set(id, {
@@ -1358,8 +1377,94 @@ export class MockQwenBackend implements QwenBackend {
       messages: [],
       currentId: null,
       currentResponseIds: [],
+      projectId: projectId || undefined,
     });
     return id;
+  }
+
+  readonly projects = new Map<string, MockProjectRecord>();
+  private projectSeq = 0;
+
+  /** In-memory subset of the chat.qwen.ai `/api/v2` account endpoints. */
+  async apiRequest(method: QwenApiMethod, apiPath: string, body?: unknown): Promise<unknown> {
+    const url = new URL(apiPath, "https://chat.qwen.ai");
+    const route = `${method} ${url.pathname.replace(/^\/api\/v2/, "")}`;
+    const input = (body ?? {}) as Record<string, unknown>;
+    const summary = (c: MockChatRecord) => ({
+      id: c.id, title: c.title, chat_type: c.chatType, project_id: c.projectId ?? "", pinned: c.pinned === true,
+    });
+    const notFound = () => { throw new QwenApiError(`Qwen Web ${method} ${url.pathname} failed: not found`); };
+    const projectOf = (id: string) => this.projects.get(id) ?? notFound();
+    const chatOf = (id: string) => this.chats.get(id) ?? notFound();
+    let m: RegExpExecArray | null;
+    if (route === "GET /projects/") {
+      return [...this.projects.values()].map(({ files: _files, ...p }) => p);
+    }
+    if (route === "POST /projects/") {
+      this.projectSeq += 1;
+      const id = `mock-project-${this.projectSeq}`;
+      this.projects.set(id, {
+        id, name: String(input.name ?? ""), icon: String(input.icon ?? ""),
+        custom_instruction: String(input.custom_instruction ?? ""), files: [],
+      });
+      return { id };
+    }
+    if (route === "POST /projects/add_chat") {
+      for (const chatId of input.chat_ids as string[]) chatOf(chatId).projectId = String(input.project_id ?? "") || undefined;
+      return { status: true };
+    }
+    if ((m = /^(GET|PUT|DELETE) \/projects\/([^/]+)(\/files)?$/.exec(route))) {
+      const project = projectOf(decodeURIComponent(m[2]));
+      if (m[3]) return { project_id: project.id, files: project.files };
+      if (method === "GET") return { id: project.id, name: project.name, icon: project.icon, custom_instruction: project.custom_instruction };
+      if (method === "DELETE") {
+        this.projects.delete(project.id);
+        return { status: true };
+      }
+      if (typeof input.name === "string") project.name = input.name;
+      if (typeof input.custom_instruction === "string") project.custom_instruction = input.custom_instruction;
+      const removed = new Set((input.delete_files as string[] | undefined) ?? []);
+      project.files = project.files.filter((file) => !removed.has(String(file.file_id)));
+      for (const file of (input.add_files as Array<Record<string, unknown>> | undefined) ?? []) {
+        project.files.push({ file_id: file.id, file_name: file.name, size: file.size, file_type: file.file_type, path: file.url });
+      }
+      return { status: true };
+    }
+    if (route === "GET /chats/") {
+      const projectId = url.searchParams.get("project_id");
+      return [...this.chats.values()].filter((c) => (projectId ? c.projectId === projectId : !c.archived)).map(summary);
+    }
+    if (route === "GET /chats/search") {
+      const text = (url.searchParams.get("text") ?? "").toLowerCase();
+      return [...this.chats.values()]
+        .filter((c) => c.title.toLowerCase().includes(text) || c.messages.some((msg) => msg.content.toLowerCase().includes(text)))
+        .map((c) => ({ ...summary(c), content: c.messages.find((msg) => msg.content.toLowerCase().includes(text))?.content ?? null }));
+    }
+    if (route === "GET /chats/pinned") return [...this.chats.values()].filter((c) => c.pinned).map(summary);
+    if (route === "GET /chats/archived") return [...this.chats.values()].filter((c) => c.archived).map(summary);
+    if ((m = /^POST \/chats\/([^/]+)\/(pin|archive|clone)$/.exec(route))) {
+      const chat = chatOf(decodeURIComponent(m[1]));
+      if (m[2] === "pin") chat.pinned = !chat.pinned;
+      if (m[2] === "archive") chat.archived = !chat.archived;
+      if (m[2] === "clone") {
+        const id = await this.createChat(chat.model, chat.chatType, chat.projectId);
+        const copy = chatOf(id);
+        copy.title = `Clone of ${chat.title}`;
+        copy.messages = [...chat.messages];
+        return { id, title: copy.title };
+      }
+      return { id: chat.id, title: chat.title, pinned: chat.pinned === true, archived: chat.archived === true };
+    }
+    if ((m = /^(POST|DELETE) \/chats\/([^/]+)$/.exec(route))) {
+      const chat = chatOf(decodeURIComponent(m[2]));
+      if (method === "DELETE") this.chats.delete(chat.id);
+      else if (typeof input.title === "string") chat.title = input.title;
+      return { status: true };
+    }
+    if (route === "GET /memories/") return { memory_nodes: [{ memory_node_id: "mock-memory-1", content: "Prefers TypeScript." }], total: 1 };
+    if (route === "GET /users/user/settings") return { memory: { enable_memory: true }, mcp: { "code-interpreter": false } };
+    if (route === "GET /library/list") return { has_more: false, items: [], cursor: null };
+    return notFound();
   }
 
   async listChats(opts?: { page?: number }): Promise<QwenChatSummary[]> {

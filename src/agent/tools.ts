@@ -38,6 +38,8 @@ export interface ToolExecutionContext {
   imageModel?: string;
   chatId?: string;
   parentId?: string | null;
+  /** Qwen project that new chats of this session are created in. */
+  projectId?: string;
   onWebTurn?: (responseId: string) => void;
   onPlan?: (entries: PlanEntry[]) => void;
 }
@@ -245,6 +247,11 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
           type: "string",
           description: "Thinking mode for the sub-call: enabled | auto | disabled (default auto).",
         },
+        project_id: {
+          type: "string",
+          description:
+            "Run the sub-chat inside this Qwen project so it uses the project's instruction and files (\"current\" = session project).",
+        },
       },
       required: ["prompt"],
     },
@@ -353,7 +360,8 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
       const prompt = String(args.prompt ?? "").replace(/\s+/g, " ").trim();
       const short = prompt.length > 48 ? `${prompt.slice(0, 45)}...` : prompt;
       const model = typeof args.model === "string" && args.model.trim() ? args.model.trim() : "default";
-      return { title: `Ask Qwen (${model}): ${short}`, kind };
+      const project = typeof args.project_id === "string" && args.project_id.trim() ? ` in project ${args.project_id.trim()}` : "";
+      return { title: `Ask Qwen (${model}${project}): ${short}`, kind };
     }
     default:
       return { title: name, kind };
@@ -1043,7 +1051,7 @@ async function generateImageTool(
     );
     const chatType = files.length > 0 ? "image_edit" : "t2i";
     const reuseSessionChat = Boolean(context?.chatId);
-    const chatId = context?.chatId ?? (await backend.createChat(chatModel, "t2i"));
+    const chatId = context?.chatId ?? (await backend.createChat(chatModel, "t2i", context?.projectId));
     let advancedResponseId: string | undefined;
     const res = await backend.streamTurn(
       {
@@ -1138,10 +1146,15 @@ async function askQwenTool(
     rawThinking === "enabled" || rawThinking === "disabled" || rawThinking === "auto"
       ? rawThinking
       : "auto";
+  const rawProject = typeof args.project_id === "string" ? args.project_id.trim() : "";
+  const projectId = rawProject === "current" ? context?.projectId : rawProject || undefined;
+  if (rawProject === "current" && !projectId) {
+    return { ok: false, output: "This session is not bound to a Qwen project. Pass an explicit project_id." };
+  }
   const combined = combineWithTimeout(signal, 180_000);
 
   try {
-    const chatId = await backend.createChat(model, "t2t");
+    const chatId = await backend.createChat(model, "t2t", projectId);
     const res = await backend.streamTurn(
       {
         chatId,

@@ -21,6 +21,7 @@ import {
 } from "../config.js";
 import { AuthRequiredError, QwenApiError, VerificationRequiredError } from "../errors.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "../qwen/browser-backend.js";
+import { getProject, listProjects, type QwenProject } from "../qwen/workspace-api.js";
 import {
   asCompletionFile,
   IMAGE_MODELS,
@@ -44,6 +45,7 @@ interface AcpSessionRecord {
   session: AgentSession;
   models: QwenModelInfo[];
   chats: QwenChatSummary[];
+  projects: QwenProject[];
   activeAbort?: AbortController;
   activeDone?: Promise<void>;
   activePrompt?: string;
@@ -61,6 +63,8 @@ const ACP_COMMANDS: acp.AvailableCommand[] = [
   { name: "thinking", description: "Set the thinking mode.", input: { hint: "enabled | auto | disabled" } },
   { name: "search", description: "Toggle web search.", input: { hint: "on | off" } },
   { name: "chats", description: "List recent Qwen Web chats." },
+  { name: "projects", description: "List chat.qwen.ai projects." },
+  { name: "project", description: "Create new chats inside a Qwen project.", input: { hint: "project ID, number from /projects, or none" } },
   { name: "resume", description: "Resume a Qwen Web chat.", input: { hint: "chat ID or number from /chats" } },
   { name: "new", description: "Start a fresh Qwen Web chat." },
   { name: "history", description: "List conversation rewind points." },
@@ -102,7 +106,19 @@ function buildConfigOptions(
   session: AgentSession,
   models: QwenModelInfo[],
   chats: QwenChatSummary[],
+  projects: QwenProject[] = [],
 ): acp.SessionConfigOption[] {
+  const projectOptions: Array<{ value: string; name: string; description: string | null }> = [
+    { value: "", name: "No project", description: "Create regular chats" },
+    ...projects.slice(0, 30).map((project) => ({
+      value: project.id,
+      name: project.name || project.id,
+      description: project.instruction ? project.instruction.replace(/\s+/g, " ").slice(0, 80) : null,
+    })),
+  ];
+  if (session.projectId && !projects.some((project) => project.id === session.projectId)) {
+    projectOptions.push({ value: session.projectId, name: `Project ${session.projectId.slice(0, 8)}…`, description: null });
+  }
   const chatModels = models.filter(
     (m) => !m.chatTypes || m.chatTypes.length === 0 || m.chatTypes.includes("t2t"),
   );
@@ -184,6 +200,15 @@ function buildConfigOptions(
       type: "select",
       currentValue: session.chatId ?? "",
       options: chatOptions,
+    },
+    {
+      id: "project",
+      name: "Project",
+      description: "New chats are created in this chat.qwen.ai project and use its instruction and files",
+      category: "model_config",
+      type: "select",
+      currentValue: session.projectId ?? "",
+      options: projectOptions,
     },
     {
       id: "thinking",
@@ -365,11 +390,26 @@ async function maybeRefreshModelsInBackground(
         record.models = live;
         queueSessionUpdate(record, client, {
           sessionUpdate: "config_option_update",
-          configOptions: buildConfigOptions(record.session, record.models, record.chats),
+          configOptions: buildConfigOptions(record.session, record.models, record.chats, record.projects),
         });
       }
     } catch {
       // Non-fatal background refresh failure
+    }
+  }
+
+  if (backend.apiRequest) {
+    try {
+      const projects = await listProjects(backend);
+      if (projects.map((p) => `${p.id}:${p.name}`).join(",") !== record.projects.map((p) => `${p.id}:${p.name}`).join(",")) {
+        record.projects = projects;
+        queueSessionUpdate(record, client, {
+          sessionUpdate: "config_option_update",
+          configOptions: buildConfigOptions(record.session, record.models, record.chats, record.projects),
+        });
+      }
+    } catch {
+      // Non-fatal background project list refresh failure
     }
   }
 
@@ -385,7 +425,7 @@ async function maybeRefreshModelsInBackground(
         record.chats = chats;
         queueSessionUpdate(record, client, {
           sessionUpdate: "config_option_update",
-          configOptions: buildConfigOptions(record.session, record.models, record.chats),
+          configOptions: buildConfigOptions(record.session, record.models, record.chats, record.projects),
         });
       }
     } catch {
@@ -474,6 +514,23 @@ async function configureSession(record: AcpSessionRecord, configId: string, val:
       }
       break;
     }
+    case "project": {
+      const projectId = val === "none" ? "" : val.trim();
+      if (projectId && !record.projects.some((project) => project.id === projectId)) {
+        const backend = record.session.backend;
+        if (!backend.apiRequest) {
+          throw acp.RequestError.invalidParams({ configId }, "This backend does not support Qwen projects.");
+        }
+        try {
+          const project = await getProject(backend, projectId);
+          record.projects = [...record.projects, project];
+        } catch (err) {
+          throw acp.RequestError.invalidParams({ configId, value: val }, `Unknown Qwen project: ${(err as Error).message}`);
+        }
+      }
+      record.session.setProject(projectId);
+      break;
+    }
     case "mode": {
       if (!VALID_MODES.includes(val as AgentPermissionMode)) {
         throw acp.RequestError.invalidParams(
@@ -517,6 +574,18 @@ async function runSlashCommand(
     return record.chats.slice(0, 20).map((chat, index) => `${index + 1}. ${chat.title} (${chat.id})`).join("\n")
       || "No Qwen Web chats found.";
   }
+  if (command.name === "projects") {
+    const backend = record.session.backend;
+    if (!backend.apiRequest) return "This backend does not support Qwen projects.";
+    record.projects = await listProjects(backend);
+    return record.projects.map((project, index) =>
+      `${index + 1}. ${project.name} (${project.id})${project.id === record.session.projectId ? " — current" : ""}`
+    ).join("\n") || "No Qwen projects found.";
+  }
+  if (command.name === "project" && /^\d+$/.test(value)) {
+    value = record.projects[Number(value) - 1]?.id ?? "";
+    if (!value) return "Choose an existing number from /projects.";
+  }
   if (command.name === "web-mode" && !value) {
     return Object.entries(WEB_MODES).map(([id, mode]) => `${id} — ${mode.label}`).join("\n");
   }
@@ -549,7 +618,7 @@ async function runSlashCommand(
   await configureSession(record, configId, command.name === "new" ? "" : value, client);
   queueSessionUpdate(record, client, {
     sessionUpdate: "config_option_update",
-    configOptions: buildConfigOptions(record.session, record.models, record.chats),
+    configOptions: buildConfigOptions(record.session, record.models, record.chats, record.projects),
   });
   return command.name === "new" ? "Ready for a new chat." : `${command.name}: ${value}`;
 }
@@ -568,6 +637,7 @@ export function createAcpAgentApp(opts: {
   webMode?: WebMode;
   videoModel?: VideoModel;
   imageModel?: string;
+  projectId?: string;
   store?: SessionStore;
 }): acp.AgentApp {
   const { backend } = opts;
@@ -593,10 +663,10 @@ export function createAcpAgentApp(opts: {
         id, cwd, backend, model, tools,
         thinking: opts.thinking, autoSearch: opts.autoSearch, mode: opts.mode ?? DEFAULT_PERMISSION_MODE,
         maxSteps: opts.maxSteps, webMode: opts.webMode, videoModel: opts.videoModel ?? DEFAULT_VIDEO_MODEL,
-        imageModel: opts.imageModel,
+        imageModel: opts.imageModel, projectId: opts.projectId,
       });
       if (initial) session.restore(initial);
-      return { session, models, chats: [], notifyChain: Promise.resolve() };
+      return { session, models, chats: [], projects: [], notifyChain: Promise.resolve() };
     } catch (err) {
       await mcp.close(id);
       throw err;
@@ -613,7 +683,7 @@ export function createAcpAgentApp(opts: {
   };
   const config = (record: AcpSessionRecord) => ({
     modes: buildSessionModeState(record.session.mode),
-    configOptions: buildConfigOptions(record.session, record.models, record.chats),
+    configOptions: buildConfigOptions(record.session, record.models, record.chats, record.projects),
   });
   const loading = new Set<string>();
 
@@ -763,7 +833,7 @@ export function createAcpAgentApp(opts: {
 
       if (
         typeof params.value !== "string" ||
-        (!params.value.trim() && params.configId !== "chat")
+        (!params.value.trim() && params.configId !== "chat" && params.configId !== "project")
       ) {
         throw acp.RequestError.invalidParams(
           { configId: params.configId },
@@ -780,7 +850,7 @@ export function createAcpAgentApp(opts: {
         record.configuring = false;
       }
 
-      const configOptions = buildConfigOptions(record.session, record.models, record.chats);
+      const configOptions = buildConfigOptions(record.session, record.models, record.chats, record.projects);
       queueSessionUpdate(record, client, {
         sessionUpdate: "config_option_update",
         configOptions,
@@ -810,7 +880,7 @@ export function createAcpAgentApp(opts: {
       });
       queueSessionUpdate(record, client, {
         sessionUpdate: "config_option_update",
-        configOptions: buildConfigOptions(record.session, record.models, record.chats),
+        configOptions: buildConfigOptions(record.session, record.models, record.chats, record.projects),
       });
       await record.notifyChain;
       return {};
