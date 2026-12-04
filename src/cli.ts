@@ -1,11 +1,15 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
+import path from "node:path";
 import readline from "node:readline/promises";
 import { Command } from "commander";
 import pc from "picocolors";
 import { runAcpServer } from "./acp/server.js";
+import { McpTools, readMcpConfig } from "./acp/mcp.js";
 import { AgentSession, type PermissionDecision } from "./agent/session.js";
 import { getBrokerDiagnostics } from "./browser/broker.js";
 import {
+  DEFAULT_PERMISSION_MODE,
   getDefaultModelId,
   getHarnessPaths,
   isMockBackendEnabled,
@@ -17,6 +21,7 @@ import { AuthRequiredError, VerificationRequiredError } from "./errors.js";
 import { OpenAiProxyServer } from "./openai/server.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "./qwen/browser-backend.js";
 import { IMAGE_MODELS, MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
+import { VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type WebMode } from "./qwen/web-modes.js";
 
 function createBackend(opts?: { cdp?: string; headless?: boolean }): QwenBackend {
   if (isMockBackendEnabled()) {
@@ -44,6 +49,7 @@ function formatModelsTable(models: QwenModelInfo[]): string {
   for (const m of IMAGE_MODELS) {
     lines.push(`  ${m.id.padEnd(idW)}  ${m.name.padEnd(nameW)}  sizes: ${m.sizes.join(", ")} (default ${m.defaultSize})`);
   }
+  lines.push("", `Video models: ${Object.keys(VIDEO_MODELS).join(", ")}`);
   return lines.join("\n");
 }
 
@@ -82,8 +88,8 @@ async function resolveResumeTarget(
   return undefined;
 }
 
-async function attachAndReport(session: AgentSession, chatId: string): Promise<void> {
-  const history = await session.attachChat(chatId);
+async function attachAndReport(session: AgentSession, chatId: string, webMode?: WebMode): Promise<void> {
+  const history = await session.attachChat(chatId, webMode);
   process.stderr.write(
     pc.cyan(
       `Resumed chat ${history.chatId} ("${history.title}", type=${history.chatType}, model=${session.model}, ${history.messages.length} messages)\n`,
@@ -99,7 +105,7 @@ function parseThinking(raw?: string): ThinkingSetting {
 }
 
 function parseMode(raw?: string): AgentPermissionMode {
-  if (!raw) return "full-access";
+  if (!raw) return DEFAULT_PERMISSION_MODE;
   const v = raw.trim().toLowerCase();
   if (
     v === "full-access" ||
@@ -118,11 +124,14 @@ async function promptCliPermission(
   rl: readline.Interface | null,
   title: string,
   kind: string,
+  args: Record<string, unknown>,
+  cwd: string,
 ): Promise<PermissionDecision> {
   if (!rl || !process.stdin.isTTY) {
     return "reject_once";
   }
   process.stderr.write(pc.yellow(`\n[permission] ${kind}: ${title}\n`));
+  process.stderr.write(`${JSON.stringify({ cwd, arguments: args }, null, 2)}\n`);
   const ans = (await rl.question(pc.yellow("Allow? [y]es / [a]lways / [n]o (default n): ")))
     .trim()
     .toLowerCase();
@@ -134,7 +143,6 @@ async function promptCliPermission(
 async function runSingleTurnCli(
   session: AgentSession,
   prompt: string,
-  rl: readline.Interface | null = null,
 ): Promise<void> {
   const ac = new AbortController();
   const onSigInt = () => {
@@ -145,6 +153,7 @@ async function runSingleTurnCli(
 
   let wroteThoughtHeader = false;
   let wroteAnswerHeader = false;
+  let rl: readline.Interface | null = null;
 
   try {
     const result = await session.runTurn(
@@ -181,7 +190,12 @@ async function runSingleTurnCli(
           }
           process.stdout.write(delta);
         },
-        requestPermission: (ev) => promptCliPermission(rl, ev.title, ev.kind),
+        requestPermission: (ev) => {
+          if (!rl && process.stdin.isTTY) {
+            rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+          }
+          return promptCliPermission(rl, ev.title, ev.kind, ev.rawInput, session.cwd);
+        },
       },
       ac.signal,
     );
@@ -204,180 +218,60 @@ async function runSingleTurnCli(
       await session.backend.listModels(false).catch(() => {});
     }
   } finally {
+    (rl as readline.Interface | null)?.close();
     process.off("SIGINT", onSigInt);
   }
 }
 
-async function runInteractiveChat(opts: {
-  model: string;
-  thinking: ThinkingSetting;
-  search: boolean;
-  mode: AgentPermissionMode;
+async function openToad(opts: {
   cwd: string;
+  model?: string;
+  thinking?: string;
+  mode?: string;
+  search?: boolean;
   cdp?: string;
   headless?: boolean;
-  maxSteps: number;
+  maxSteps?: string;
   resume?: string;
   continueLatest?: boolean;
+  mcpConfig?: string;
+  webMode?: string;
+  videoModel?: string;
+  imageModel?: string;
 }): Promise<void> {
-  const backend = createBackend({ cdp: opts.cdp, headless: opts.headless });
-  const session = new AgentSession({
-    cwd: opts.cwd,
-    backend,
-    model: opts.model,
-    thinking: opts.thinking,
-    autoSearch: opts.search,
-    mode: opts.mode,
-    maxSteps: opts.maxSteps,
-  });
-
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stderr,
-  });
-
-  process.stderr.write(
-    pc.bold(`Qwen Web Agent REPL`) +
-      pc.dim(
-        ` (model=${session.model}, thinking=${session.thinking}, mode=${session.mode}, cwd=${session.cwd})\n`,
-      ) +
-      pc.dim("Type /help for commands, /exit to quit.\n\n"),
-  );
-
-  let lastChatList: QwenChatSummary[] = [];
-
-  try {
-    const resumeTarget = await resolveResumeTarget(backend, opts);
-    if (resumeTarget) {
-      await attachAndReport(session, resumeTarget);
-    }
-
-    while (true) {
-      let line: string;
-      try {
-        line = await rl.question(pc.green("qwen> "));
-      } catch {
-        break;
-      }
-
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-
-      if (trimmed === "/exit" || trimmed === "/quit") {
-        break;
-      }
-      if (trimmed === "/help") {
-        process.stderr.write(
-          [
-            "/models                List available Qwen Web models",
-            "/model <id>            Switch active model",
-            "/thinking <mode>       Set thinking: enabled | auto | disabled",
-            "/search <on|off>       Toggle Qwen web auto_search",
-            "/mode <mode>           Set mode: full-access | auto-accept-edits | approval-required | plan",
-            "/chats                 List existing chat.qwen.ai chats",
-            "/resume <id|#>         Continue an existing chat (id or number from /chats)",
-            "/new                   Start a fresh chat.qwen.ai conversation",
-            "/exit                  Quit",
-          ].join("\n") + "\n",
-        );
-        continue;
-      }
-      if (trimmed === "/models") {
-        const models = await backend.listModels(true);
-        process.stderr.write(`${formatModelsTable(models)}\n`);
-        continue;
-      }
-      if (trimmed.startsWith("/model ")) {
-        const next = trimmed.slice(7).trim();
-        if (next) {
-          session.model = next;
-          process.stderr.write(pc.cyan(`Model set to ${session.model}\n`));
-        }
-        continue;
-      }
-      if (trimmed.startsWith("/thinking ")) {
-        try {
-          session.thinking = parseThinking(trimmed.slice(10));
-          process.stderr.write(pc.cyan(`Thinking set to ${session.thinking}\n`));
-        } catch (err) {
-          process.stderr.write(pc.red(`${(err as Error).message}\n`));
-        }
-        continue;
-      }
-      if (trimmed.startsWith("/search ")) {
-        const arg = trimmed.slice(8).trim().toLowerCase();
-        if (arg === "on" || arg === "off") {
-          session.autoSearch = arg === "on";
-          process.stderr.write(pc.cyan(`Web search set to ${arg}\n`));
-        } else {
-          process.stderr.write(pc.red("Use /search on or /search off\n"));
-        }
-        continue;
-      }
-      if (trimmed.startsWith("/mode ")) {
-        try {
-          session.mode = parseMode(trimmed.slice(6));
-          process.stderr.write(pc.cyan(`Mode set to ${session.mode}\n`));
-        } catch (err) {
-          process.stderr.write(pc.red(`${(err as Error).message}\n`));
-        }
-        continue;
-      }
-      if (trimmed === "/new") {
-        session.resetConversation();
-        process.stderr.write(pc.cyan("Started fresh chat session.\n"));
-        continue;
-      }
-      if (trimmed === "/chats" || trimmed.startsWith("/chats ")) {
-        if (!backend.listChats) {
-          process.stderr.write(pc.red("This backend does not support listing chats.\n"));
-          continue;
-        }
-        try {
-          lastChatList = await backend.listChats();
-          process.stderr.write(`${formatChatsTable(lastChatList.slice(0, 30))}\n`);
-        } catch (err) {
-          process.stderr.write(pc.red(`Failed to list chats: ${(err as Error).message}\n`));
-        }
-        continue;
-      }
-      if (trimmed.startsWith("/resume ")) {
-        const arg = trimmed.slice(8).trim();
-        if (!arg) {
-          process.stderr.write(pc.red("Usage: /resume <chatId|#>\n"));
-          continue;
-        }
-        let targetId = arg;
-        if (/^\d+$/.test(arg)) {
-          const idx = Number(arg) - 1;
-          if (idx < 0 || idx >= lastChatList.length) {
-            process.stderr.write(pc.red("Invalid chat number. Run /chats first.\n"));
-            continue;
-          }
-          targetId = lastChatList[idx].id;
-        }
-        try {
-          await attachAndReport(session, targetId);
-        } catch (err) {
-          process.stderr.write(pc.red(`Failed to resume chat: ${(err as Error).message}\n`));
-        }
-        continue;
-      }
-
-      try {
-        await runSingleTurnCli(session, trimmed, rl);
-      } catch (err) {
-        if (err instanceof AuthRequiredError || err instanceof VerificationRequiredError) {
-          process.stderr.write(pc.yellow(`\n${err.message}\n`));
-        } else {
-          process.stderr.write(pc.red(`\nError: ${(err as Error).message}\n`));
-        }
-      }
-    }
-  } finally {
-    rl.close();
-    await backend.close?.();
+  const cwd = path.resolve(opts.cwd);
+  const agentArgs = [process.execPath, path.resolve(process.argv[1])];
+  const settings: Array<[string, string | undefined]> = [
+    ["--model", opts.model],
+    ["--thinking", opts.thinking],
+    ["--mode", parseMode(opts.mode)],
+    ["--cdp", opts.cdp],
+    ["--max-steps", opts.maxSteps],
+    ["--resume", opts.resume],
+    ["--mcp-config", opts.mcpConfig && path.resolve(opts.mcpConfig)],
+    ["--web-mode", opts.webMode],
+    ["--video-model", opts.videoModel],
+    ["--image-model", opts.imageModel],
+  ];
+  for (const [flag, value] of settings) {
+    if (value) agentArgs.push(flag, value);
   }
+  if (opts.search) agentArgs.push("--search");
+  if (opts.headless) agentArgs.push("--headless");
+  if (opts.continueLatest) agentArgs.push("--continue");
+  agentArgs.push("acp");
+  const command = agentArgs.map((value) => "'" + value.replaceAll("'", "'\"'\"'") + "'").join(" ");
+  const args = ["acp", "--title", "Qwen Web", "--project-dir", cwd, command];
+  const status = await new Promise<number>((resolve, reject) => {
+    const child = spawn("toad", args, { cwd, stdio: "inherit" });
+    child.once("error", (err: NodeJS.ErrnoException) => {
+      reject(err.code === "ENOENT"
+        ? new Error("Toad is required for interactive chat. Install it with: uv tool install --python 3.14 batrachian-toad")
+        : err);
+    });
+    child.once("exit", (code, signal) => resolve(code ?? (signal === "SIGINT" ? 130 : 1)));
+  });
+  process.exitCode = status;
 }
 
 async function main(): Promise<void> {
@@ -393,12 +287,16 @@ async function main(): Promise<void> {
     .option(
       "--mode <mode>",
       "Permission mode: full-access | auto-accept-edits | approval-required | plan",
-      "full-access",
+      DEFAULT_PERMISSION_MODE,
     )
     .option("-w, --cwd <dir>", "Working directory", process.cwd())
     .option("--cdp <url>", "Connect to an existing Chrome CDP URL (e.g. http://127.0.0.1:9222)")
     .option("--headless", "Launch Chrome in headless mode", false)
     .option("--max-steps <n>", "Max tool-loop steps per turn", "40")
+    .option("--mcp-config <file>", "MCP server list in ACP JSON format", process.env.QWEN_MCP_CONFIG)
+    .option("--web-mode <mode>", `Direct Qwen Web mode: ${Object.keys(WEB_MODES).join(" | ")}`)
+    .option("--video-model <model>", `Video model: ${Object.keys(VIDEO_MODELS).join(" | ")}`)
+    .option("--image-model <model>", `Image model: ${IMAGE_MODELS.map((model) => model.id).join(" | ")}`)
     .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
     .option("--continue", "Continue the most recent chat.qwen.ai chat", false);
 
@@ -516,7 +414,7 @@ async function main(): Promise<void> {
 
   program
     .command("chats")
-    .description("List existing chat.qwen.ai chats (for --resume / /resume)")
+    .description("List existing chat.qwen.ai chats for --resume")
     .option("--page <n>", "Page number", "1")
     .option("--limit <n>", "Max chats to show", "20")
     .option("--json", "Output JSON", false)
@@ -554,52 +452,52 @@ async function main(): Promise<void> {
     .option("--continue", "Continue the most recent chat.qwen.ai chat", false)
     .action(async (promptParts: string[], cmdOpts) => {
       const rootOpts = program.opts();
+      const cwd = cmdOpts.cwd ?? rootOpts.cwd;
       const backend = createBackend({
         cdp: cmdOpts.cdp ?? rootOpts.cdp,
         headless: cmdOpts.headless ?? rootOpts.headless,
       });
-      const session = new AgentSession({
-        cwd: cmdOpts.cwd ?? rootOpts.cwd,
-        backend,
-        model: cmdOpts.model ?? rootOpts.model,
-        thinking: parseThinking(cmdOpts.thinking ?? rootOpts.thinking),
-        autoSearch: Boolean(cmdOpts.search ?? rootOpts.search),
-        mode: parseMode(cmdOpts.mode ?? rootOpts.mode),
-        maxSteps: Number(cmdOpts.maxSteps ?? rootOpts.maxSteps) || 40,
-      });
-
+      const mcp = new McpTools();
       try {
+        const session = new AgentSession({
+          cwd,
+          backend,
+          model: cmdOpts.model ?? rootOpts.model,
+          thinking: parseThinking(cmdOpts.thinking ?? rootOpts.thinking),
+          autoSearch: Boolean(cmdOpts.search ?? rootOpts.search),
+          mode: parseMode(cmdOpts.mode ?? rootOpts.mode),
+          maxSteps: Number(cmdOpts.maxSteps ?? rootOpts.maxSteps) || 40,
+          webMode: rootOpts.webMode && parseWebMode(rootOpts.webMode),
+          videoModel: rootOpts.videoModel && parseVideoModel(rootOpts.videoModel),
+          imageModel: rootOpts.imageModel,
+          tools: await mcp.discover(readMcpConfig(rootOpts.mcpConfig), cwd),
+        });
         const resumeTarget = await resolveResumeTarget(backend, {
           resume: cmdOpts.resume ?? rootOpts.resume,
           continueLatest: Boolean(cmdOpts.continue ?? rootOpts.continue),
         });
         if (resumeTarget) {
-          await attachAndReport(session, resumeTarget);
+          await attachAndReport(session, resumeTarget, rootOpts.webMode ? session.webMode : undefined);
         }
         await runSingleTurnCli(session, promptParts.join(" "));
       } finally {
+        await mcp.close();
         await backend.close?.();
       }
     });
 
   program
     .command("chat")
-    .description("Start interactive Qwen Web coding agent REPL")
+    .description("Open the Qwen Web ACP agent in the Toad terminal UI")
     .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
-    .option("--continue", "Continue the most recent chat.qwen.ai chat", false)
+    .option("--continue", "Continue the most recent chat.qwen.ai chat")
     .action(async (cmdOpts: { resume?: string; continue?: boolean }) => {
-      const rootOpts = program.opts();
-      await runInteractiveChat({
-        model: rootOpts.model,
-        thinking: parseThinking(rootOpts.thinking),
-        search: Boolean(rootOpts.search),
-        mode: parseMode(rootOpts.mode),
-        cwd: rootOpts.cwd,
-        cdp: rootOpts.cdp,
-        headless: Boolean(rootOpts.headless),
-        maxSteps: Number(rootOpts.maxSteps) || 40,
-        resume: cmdOpts.resume ?? rootOpts.resume,
-        continueLatest: Boolean(cmdOpts.continue ?? rootOpts.continue),
+      const root = program.opts();
+      await openToad({
+        ...root,
+        cwd: root.cwd,
+        resume: cmdOpts.resume ?? root.resume,
+        continueLatest: cmdOpts.continue ?? root.continue,
       });
     });
 
@@ -615,6 +513,16 @@ async function main(): Promise<void> {
         cdpUrl: cmdOpts.cdp ?? rootOpts.cdp,
         headless: cmdOpts.headless || Boolean(rootOpts.headless),
         defaultModel: cmdOpts.model ?? rootOpts.model,
+        mode: parseMode(rootOpts.mode),
+        thinking: parseThinking(rootOpts.thinking),
+        autoSearch: Boolean(rootOpts.search),
+        maxSteps: Number(rootOpts.maxSteps) || 40,
+        resume: rootOpts.resume,
+        continueLatest: Boolean(rootOpts.continue),
+        mcpServers: readMcpConfig(rootOpts.mcpConfig),
+        webMode: rootOpts.webMode && parseWebMode(rootOpts.webMode),
+        videoModel: rootOpts.videoModel && parseVideoModel(rootOpts.videoModel),
+        imageModel: rootOpts.imageModel,
       });
     });
 
@@ -665,42 +573,37 @@ async function main(): Promise<void> {
   program.action(async (opts) => {
     if (typeof opts.print === "string" && opts.print.trim()) {
       const backend = createBackend({ cdp: opts.cdp, headless: opts.headless });
-      const session = new AgentSession({
-        cwd: opts.cwd,
-        backend,
-        model: opts.model,
-        thinking: parseThinking(opts.thinking),
-        autoSearch: Boolean(opts.search),
-        mode: parseMode(opts.mode),
-        maxSteps: Number(opts.maxSteps) || 40,
-      });
+      const mcp = new McpTools();
       try {
+        const session = new AgentSession({
+          cwd: opts.cwd,
+          backend,
+          model: opts.model,
+          thinking: parseThinking(opts.thinking),
+          autoSearch: Boolean(opts.search),
+          mode: parseMode(opts.mode),
+          maxSteps: Number(opts.maxSteps) || 40,
+          webMode: opts.webMode && parseWebMode(opts.webMode),
+          videoModel: opts.videoModel && parseVideoModel(opts.videoModel),
+          imageModel: opts.imageModel,
+          tools: await mcp.discover(readMcpConfig(opts.mcpConfig), opts.cwd),
+        });
         const resumeTarget = await resolveResumeTarget(backend, {
           resume: opts.resume,
           continueLatest: Boolean(opts.continue),
         });
         if (resumeTarget) {
-          await attachAndReport(session, resumeTarget);
+          await attachAndReport(session, resumeTarget, opts.webMode ? session.webMode : undefined);
         }
         await runSingleTurnCli(session, opts.print);
       } finally {
+        await mcp.close();
         await backend.close?.();
       }
       return;
     }
 
-    await runInteractiveChat({
-      model: opts.model,
-      thinking: parseThinking(opts.thinking),
-      search: Boolean(opts.search),
-      mode: parseMode(opts.mode),
-      cwd: opts.cwd,
-      cdp: opts.cdp,
-      headless: Boolean(opts.headless),
-      maxSteps: Number(opts.maxSteps) || 40,
-      resume: opts.resume,
-      continueLatest: Boolean(opts.continue),
-    });
+    await openToad({ ...opts, cwd: opts.cwd, continueLatest: opts.continue });
   });
 
   await program.parseAsync(process.argv);

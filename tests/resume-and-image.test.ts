@@ -333,7 +333,7 @@ describe("agent self-call tools", () => {
         model: "qwen3.7-plus",
         chatId,
         parentId: parent,
-        onImageTurn: (rid) => advanced.push(rid),
+        onWebTurn: (rid) => advanced.push(rid),
       },
     );
     expect(res.ok).toBe(true);
@@ -451,6 +451,7 @@ describe("agent self-call tools", () => {
     const toolEvents: string[] = [];
     const res = await session.runTurn("draw the agent loop diagram", {
       onToolStart: (ev) => toolEvents.push(ev.name),
+      requestPermission: async () => "allow_once",
     });
 
     expect(res.stopReason).toBe("end_turn");

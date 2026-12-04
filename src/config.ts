@@ -4,6 +4,7 @@ import path from "node:path";
 
 export type ThinkingSetting = "enabled" | "auto" | "disabled";
 export type AgentPermissionMode = "full-access" | "auto-accept-edits" | "approval-required" | "plan";
+export const DEFAULT_PERMISSION_MODE: AgentPermissionMode = "approval-required";
 
 export interface QwenModelInfo {
   id: string;

@@ -85,6 +85,22 @@ const HAR_CHATS_LIST_RESPONSE = {
 };
 
 describe("chat.qwen.ai protocol fidelity (HAR-derived fixtures)", () => {
+  it("keeps a Web Search turn open after a narration segment finishes", () => {
+    const acc = new QwenSseAccumulator("chat-with-search");
+    acc.waitForStreamEnd = true;
+    const line = (phase: string, content: string) => `data: ${JSON.stringify({
+      choices: [{ delta: { phase, status: "finished", content } }],
+    })}`;
+    acc.feedLine(line("answer", "I'll search."));
+    expect(acc.done).toBe(false);
+    acc.feedLine(line("web_search", ""));
+    acc.feedLine(line("answer", "Here are the results."));
+    expect(acc.done).toBe(false);
+    acc.feedLine("data: [DONE]");
+    expect(acc.done).toBe(true);
+    expect(acc.result().answer).toContain("Here are the results.");
+  });
+
   it("reconstructs the t2i image-generation completion request exactly", () => {
     const built = buildCompletionRequest({
       chatId: "00000000-0000-4000-8000-000000000003",

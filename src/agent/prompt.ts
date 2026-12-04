@@ -30,11 +30,12 @@ export function formatToolsBlock(tools: ToolSpec[]): string {
 export function buildAgentSystemPreamble(
   cwd: string,
   mode: AgentPermissionMode,
+  externalTools: ToolSpec[] = [],
 ): string {
   const activeTools =
     mode === "plan"
-      ? BUILTIN_TOOL_SPECS.filter((t) => t.kind === "read" || t.kind === "search")
-      : BUILTIN_TOOL_SPECS;
+      ? BUILTIN_TOOL_SPECS.filter((t) => t.kind === "read" || t.kind === "search" || t.kind === "think")
+      : [...BUILTIN_TOOL_SPECS, ...externalTools];
 
   const gitSummary = detectGitSummary(cwd);
   const envLine = [
@@ -49,7 +50,7 @@ export function buildAgentSystemPreamble(
   const modeNote =
     mode === "plan"
       ? "You are currently in READ-ONLY PLAN MODE. Only inspect files and search; do not propose or invoke file-editing or command-execution tools. Produce a clear, actionable implementation plan."
-      : "You have full local tool access within the user's permission settings. Inspect existing files before editing, prefer minimal targeted `edit_file` changes over rewriting whole files, and verify edits with tests or build commands via `bash`.";
+      : "Local tools are governed by the user's permission mode. Inspect existing files before editing and verify edits with relevant tests or build commands.";
 
   return [
     "# System Instructions (Coding Agent Harness)",
@@ -59,7 +60,7 @@ export function buildAgentSystemPreamble(
     "",
     "Rules:",
     "- Base every claim strictly on observed file contents and tool outputs; never invent file paths, symbol names, or command results.",
-    "- IMPORTANT: Local workspace tools are executed by the client harness, NOT by the remote web server. NEVER invoke built-in/native function calls or `<tool_call>` tags — those fail on the remote server. Always use `<local_tool_call>` XML tags as shown below.",
+    "- The client harness executes tools listed in <local_tools>. Request them using <local_tool_call> blocks. Use qwen_web for a dedicated web mode during a coding turn, when that tool is available.",
     "- When you need to inspect files, edit code, search, or run commands, emit ONE OR MORE `<local_tool_call>` blocks using raw XML tags (do NOT wrap them in markdown code fences) and stop immediately to wait for `<local_tool_response>`:",
     "<local_tool_call>",
     '{"name": "tool_name", "arguments": {"param": "value"}}',

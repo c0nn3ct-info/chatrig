@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { AgentPermissionMode, ThinkingSetting } from "../config.js";
+import { DEFAULT_PERMISSION_MODE, type AgentPermissionMode, type ThinkingSetting } from "../config.js";
 import { AuthRequiredError, QwenApiError, VerificationRequiredError } from "../errors.js";
 import {
   DEFAULT_IMAGE_MODEL,
@@ -10,13 +10,20 @@ import {
   type QwenCompletionFile,
   type QwenUsage,
 } from "../qwen/protocol.js";
+import { DEFAULT_VIDEO_MODEL, WEB_MODES, type VideoModel, type WebMode } from "../qwen/web-modes.js";
 import { buildAgentSystemPreamble, buildToolFollowUpMessage } from "./prompt.js";
 import { extractToolCalls, ToolStreamFilter } from "./tool-parser.js";
 import {
   describeToolCall,
   executeBuiltinTool,
+  getToolSpec,
+  isWorkspacePath,
+  resolvePathInCwd,
+  type ExternalTool,
+  type PlanEntry,
   type ToolKind,
   type ToolLocation,
+  type ToolExecutionResult,
 } from "./tools.js";
 
 export type PermissionDecision =
@@ -49,6 +56,8 @@ export interface AgentTurnCallbacks {
   onToolUpdate?: (event: TurnToolUpdateEvent) => void;
   requestPermission?: (event: TurnToolStartEvent) => Promise<PermissionDecision>;
   onUsage?: (usage: QwenUsage) => void;
+  onPlan?: (entries: PlanEntry[]) => void;
+  executeShell?: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<ToolExecutionResult>;
 }
 
 export interface AgentTurnResult {
@@ -70,6 +79,10 @@ export interface AgentSessionOptions {
   autoSearch?: boolean;
   mode?: AgentPermissionMode;
   maxSteps?: number;
+  tools?: ExternalTool[];
+  webMode?: WebMode;
+  videoModel?: VideoModel;
+  imageModel?: string;
 }
 
 interface TranscriptEntry {
@@ -93,11 +106,14 @@ export class AgentSession {
   chatType: QwenChatType = "t2t";
   imageModel: string = DEFAULT_IMAGE_MODEL;
   imageSize: string = DEFAULT_IMAGE_SIZE;
+  webMode: WebMode;
+  videoModel: VideoModel;
   private chatModel?: string;
   private initializedPreamble = false;
   private transcript: TranscriptEntry[] = [];
-  private alwaysAllowedKinds = new Set<ToolKind>();
-  private alwaysRejectedKinds = new Set<ToolKind>();
+  private readonly externalTools: Map<string, ExternalTool>;
+  private readonly permissionDecisions = new Map<string, boolean>();
+  private preambleMode?: AgentPermissionMode;
   private turnCounter = 0;
 
   constructor(opts: AgentSessionOptions) {
@@ -107,8 +123,12 @@ export class AgentSession {
     this.model = opts.model;
     this.thinking = opts.thinking ?? "enabled";
     this.autoSearch = opts.autoSearch ?? false;
-    this.mode = opts.mode ?? "full-access";
+    this.mode = opts.mode ?? DEFAULT_PERMISSION_MODE;
     this.maxSteps = opts.maxSteps ?? 40;
+    this.webMode = opts.webMode ?? "chat";
+    this.videoModel = opts.videoModel ?? DEFAULT_VIDEO_MODEL;
+    this.imageModel = opts.imageModel ?? DEFAULT_IMAGE_MODEL;
+    this.externalTools = new Map((opts.tools ?? []).map((tool) => [tool.name, tool]));
   }
 
   resetConversation(): void {
@@ -122,7 +142,15 @@ export class AgentSession {
     this.transcript = [];
   }
 
-  async attachChat(chatId: string): Promise<QwenChatHistory> {
+  setWebMode(mode: WebMode): void {
+    if (mode === "chat" && (this.webMode !== "chat" || this.chatType !== "t2t")) {
+      this.initializedPreamble = false;
+    }
+    this.webMode = mode;
+    if (mode === "chat") this.chatType = "t2t";
+  }
+
+  async attachChat(chatId: string, webMode?: WebMode): Promise<QwenChatHistory> {
     if (!this.backend.getChatHistory) {
       throw new QwenApiError("This backend does not support loading existing chat history.");
     }
@@ -130,6 +158,15 @@ export class AgentSession {
     this.chatId = history.chatId;
     this.chatType =
       history.chatType === "t2i" || history.chatType === "image_edit" ? history.chatType : "t2t";
+    const lastUser = [...history.messages].reverse().find((m) => m.role === "user");
+    const modes = Object.keys(WEB_MODES) as WebMode[];
+    const subType = lastUser?.extraMeta?.subChatType ?? history.chatType;
+    const recordedMode = modes.find((mode) => WEB_MODES[mode].chatType === history.chatType && WEB_MODES[mode].subType === subType);
+    if (webMode) {
+      this.setWebMode(webMode);
+    } else {
+      this.webMode = recordedMode ?? (history.chatType === "i2v" || history.chatType === "t2v" ? "video" : "chat");
+    }
 
     const chatModel = history.models[0];
     if (chatModel) {
@@ -143,7 +180,6 @@ export class AgentSession {
 
     if (this.chatType !== "t2t") {
       this.initializedPreamble = true;
-      const lastUser = [...history.messages].reverse().find((m) => m.role === "user");
       const meta = lastUser?.extraMeta;
       if (meta) {
         if (typeof meta.model === "string" && meta.model.trim()) {
@@ -155,15 +191,18 @@ export class AgentSession {
       }
     } else {
       const firstUser = history.messages.find((m) => m.role === "user");
+      // A resumed web chat may have been opened with a different local tool inventory.
       this.initializedPreamble = Boolean(
+        this.externalTools.size === 0 &&
         firstUser?.content.includes("# System Instructions (Coding Agent Harness)"),
       );
     }
+    this.preambleMode = this.mode;
     return history;
   }
 
   private formatContextReplayPrompt(nextMessage: string): string {
-    const preamble = buildAgentSystemPreamble(this.cwd, this.mode);
+    const preamble = buildAgentSystemPreamble(this.cwd, this.mode, [...this.externalTools.values()]);
     if (this.transcript.length === 0) {
       return `${preamble}\n\n${nextMessage}`;
     }
@@ -202,9 +241,12 @@ export class AgentSession {
     }
 
     const hadExistingChat = Boolean(this.chatId);
-    const isFirstMessageInChat = !this.chatId || !this.initializedPreamble;
+    const webOnly = this.webMode !== "chat" || this.chatType !== "t2t";
+    const isFirstMessageInChat = !webOnly &&
+      (!this.chatId || !this.initializedPreamble || this.preambleMode !== this.mode);
+    const newChatType = this.webMode === "chat" ? this.chatType : WEB_MODES[this.webMode].chatType;
     if (!this.chatId) {
-      this.chatId = await this.backend.createChat(this.model, this.chatType);
+      this.chatId = await this.backend.createChat(this.model, newChatType);
       this.chatModel = this.model;
       this.lastResponseId = null;
       this.initializedPreamble = false;
@@ -215,8 +257,9 @@ export class AgentSession {
       : messageText;
 
     const hasFiles = Boolean(files && files.length > 0);
-    const effectiveType: QwenChatType =
-      hasFiles && this.chatType === "t2i" ? "image_edit" : this.chatType;
+    const hasImage = files?.some((file) => file.type === "image");
+    const effectiveType = hasImage && newChatType === "t2i" ? "image_edit" : newChatType;
+    const isImage = effectiveType === "image_edit" || effectiveType === "t2i";
     const runStream = async (chatId: string, parentId: string | null, content: string) => {
       const filter = new ToolStreamFilter();
       let emittedText = "";
@@ -229,8 +272,10 @@ export class AgentSession {
           thinking: this.thinking,
           autoSearch: this.autoSearch,
           chatType: effectiveType,
-          imageModel: effectiveType !== "t2t" ? this.imageModel : undefined,
-          imageSize: effectiveType === "image_edit" ? "origin" : effectiveType !== "t2t" ? this.imageSize : undefined,
+          webMode: this.webMode,
+          videoModel: this.videoModel,
+          imageModel: isImage ? this.imageModel : undefined,
+          imageSize: effectiveType === "image_edit" ? "origin" : isImage ? this.imageSize : undefined,
           files: hasFiles ? files : undefined,
         },
         {
@@ -260,13 +305,18 @@ export class AgentSession {
 
     try {
       const outcome = await runStream(this.chatId, this.lastResponseId, payloadContent);
-      this.initializedPreamble = true;
+      if (!webOnly) {
+        this.initializedPreamble = true;
+        this.preambleMode = this.mode;
+      }
       this.chatModel = this.model;
       if (outcome.res.responseId) {
         this.lastResponseId = outcome.res.responseId;
       }
       return outcome;
     } catch (err) {
+      // A web tool may already have queued a paid or asynchronous operation.
+      if (webOnly) throw err;
       if (
         err instanceof AuthRequiredError ||
         err instanceof VerificationRequiredError ||
@@ -293,6 +343,7 @@ export class AgentSession {
         try {
           const outcome = await runStream(freshChatId, null, replayContent);
           this.initializedPreamble = true;
+          this.preambleMode = this.mode;
           if (outcome.res.responseId) {
             this.lastResponseId = outcome.res.responseId;
           }
@@ -318,13 +369,20 @@ export class AgentSession {
     event: TurnToolStartEvent,
     callbacks: AgentTurnCallbacks,
   ): Promise<{ allowed: boolean; reason?: string }> {
+    if (event.kind === "think") return { allowed: true };
+    const inspects = event.kind === "read" || event.kind === "search";
+    const pathArg = typeof event.rawInput.path === "string" ? event.rawInput.path : undefined;
+    const withinWorkspace = (inspects || event.kind === "edit") &&
+      isWorkspacePath(this.cwd, resolvePathInCwd(this.cwd, pathArg));
     if (this.mode === "plan") {
-      if (event.kind === "read" || event.kind === "search") {
+      if (inspects && withinWorkspace) {
         return { allowed: true };
       }
       return {
         allowed: false,
-        reason: "Rejected: session is in read-only 'plan' mode; edits and shell execution are disabled.",
+        reason: inspects
+          ? "Rejected: path is outside the workspace in read-only plan mode."
+          : "Rejected: plan mode permits only read-only workspace inspection.",
       };
     }
 
@@ -332,42 +390,25 @@ export class AgentSession {
       return { allowed: true };
     }
 
-    if (this.mode === "auto-accept-edits" && event.kind !== "execute") {
+    if (withinWorkspace && (inspects || this.mode === "auto-accept-edits")) {
       return { allowed: true };
     }
 
-    if (this.mode === "approval-required" && (event.kind === "read" || event.kind === "search")) {
+    const key = JSON.stringify([event.name, event.rawInput]);
+    const remembered = this.permissionDecisions.get(key);
+    if (remembered !== undefined) return { allowed: remembered };
+    const decision = await callbacks.requestPermission?.(event);
+    if (decision === "allow_always" || decision === "reject_always") {
+      this.permissionDecisions.set(key, decision === "allow_always");
+    }
+    if (decision === "allow_once" || decision === "allow_always") {
       return { allowed: true };
-    }
-
-    if (this.alwaysAllowedKinds.has(event.kind)) {
-      return { allowed: true };
-    }
-    if (this.alwaysRejectedKinds.has(event.kind)) {
-      return {
-        allowed: false,
-        reason: `Rejected: user previously denied '${event.kind}' tool operations for this session.`,
-      };
-    }
-
-    if (!callbacks.requestPermission) {
-      return { allowed: true };
-    }
-
-    const decision = await callbacks.requestPermission(event);
-    if (decision === "allow_always") {
-      this.alwaysAllowedKinds.add(event.kind);
-      return { allowed: true };
-    }
-    if (decision === "allow_once") {
-      return { allowed: true };
-    }
-    if (decision === "reject_always") {
-      this.alwaysRejectedKinds.add(event.kind);
     }
     return {
       allowed: false,
-      reason: `User denied permission to run '${event.name}'.`,
+      reason: decision
+        ? `User denied permission to run '${event.name}'.`
+        : `No approval client is available for '${event.name}'.`,
     };
   }
 
@@ -432,7 +473,7 @@ export class AgentSession {
       }
 
       const toolCalls =
-        this.chatType !== "t2t"
+        this.chatType !== "t2t" || this.webMode !== "chat"
           ? []
           : extractToolCalls(res.answer, `t${this.turnCounter}_s${steps}`);
       if (toolCalls.length === 0) {
@@ -474,7 +515,16 @@ export class AgentSession {
           continue;
         }
 
-        const meta = describeToolCall(call.name, call.arguments, this.cwd);
+        const externalTool = this.externalTools.get(call.name);
+        if (!externalTool && !getToolSpec(call.name)) {
+          responseBlocks.push(
+            `<local_tool_response>\n${JSON.stringify({ id: call.id, ok: false, error: `Unknown tool: ${call.name}` })}\n</local_tool_response>`,
+          );
+          continue;
+        }
+        const meta = externalTool
+          ? { title: externalTool.title, kind: externalTool.kind, locations: undefined }
+          : describeToolCall(call.name, call.arguments, this.cwd);
         const startEvent: TurnToolStartEvent = {
           toolCallId: call.id,
           name: call.name,
@@ -509,21 +559,41 @@ export class AgentSession {
           continue;
         }
 
+        if (signal?.aborted) {
+          return {
+            stopReason: "cancelled",
+            text: aggregatedText,
+            thought: aggregatedThought,
+            steps,
+            chatId: this.chatId,
+            responseId: this.lastResponseId ?? undefined,
+          };
+        }
+
         callbacks.onToolUpdate?.({
           toolCallId: call.id,
           status: "in_progress",
           locations: meta.locations,
         });
 
-        const execRes = await executeBuiltinTool(call.name, call.arguments, this.cwd, signal, {
-          backend: this.backend,
-          model: this.model,
-          chatId: this.chatId,
-          parentId: this.lastResponseId,
-          onImageTurn: (responseId) => {
-            this.lastResponseId = responseId;
-          },
-        });
+        let execRes: ToolExecutionResult;
+        if (externalTool) {
+          execRes = await externalTool.execute(call.arguments, signal);
+        } else if (call.name === "bash" && callbacks.executeShell) {
+          execRes = await callbacks.executeShell(call.arguments, signal);
+        } else {
+          execRes = await executeBuiltinTool(call.name, call.arguments, this.cwd, signal, {
+            backend: this.backend,
+            model: this.model,
+            imageModel: this.imageModel,
+            chatId: this.chatId,
+            parentId: this.lastResponseId,
+            onWebTurn: (responseId) => {
+              this.lastResponseId = responseId;
+            },
+            onPlan: callbacks.onPlan,
+          });
+        }
         currentTools.push(`${meta.title} (${execRes.ok ? "succeeded" : "failed"})`);
         const finalLocations = execRes.locations ?? meta.locations;
 

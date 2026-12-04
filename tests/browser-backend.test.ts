@@ -103,6 +103,44 @@ afterEach(() => {
 });
 
 describe("BrowserQwenBackend CDP edge cases", () => {
+  it("submits video to the existing chat and polls the asynchronous task", async () => {
+    const calls: string[] = [];
+    const env = makeFakeBrowserEnv(async (url, init) => {
+      calls.push(url);
+      if (url.includes("/chat/completions")) {
+        const body = JSON.parse(String(init?.body));
+        expect(body.stream).toBe(false);
+        expect(body.parent_id).toBe("previous-turn");
+        expect(body.messages[0]).toMatchObject({ chat_type: "t2v", sub_chat_type: "zaodian_generate_video" });
+        const { req } = JSON.parse(body.messages[0].extra.meta.biz_data);
+        expect(req).toMatchObject({ rootModel: "happyhorse11", params: { size: "16:9", duration: 5 } });
+        return Response.json({
+          success: true,
+          data: { message_id: "video-response", messages: [{ extra: { wanx: { task_id: "video-job" } } }] },
+        });
+      }
+      expect(url).toContain("/api/v2/task/status/video-job");
+      return Response.json({ success: true, data: { task_status: "success", content: "https://example.test/video.mp4" } });
+    });
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+    const onResponseCreated = vi.fn();
+    const onTextDelta = vi.fn();
+    const backend = new BrowserQwenBackend();
+    const result = await backend.streamTurn({
+      chatId: "existing-chat",
+      parentId: "previous-turn",
+      model: "qwen3.7-plus",
+      content: "A clover swaying in the wind",
+      thinking: "disabled",
+      autoSearch: false,
+      webMode: "video",
+    }, { onResponseCreated, onTextDelta });
+    expect(calls).toHaveLength(2);
+    expect(result).toMatchObject({ responseId: "video-response", answer: "https://example.test/video.mp4" });
+    expect(onResponseCreated).toHaveBeenCalledWith(expect.objectContaining({ chatId: "existing-chat", responseId: "video-response" }));
+    expect(onTextDelta).toHaveBeenCalledWith("https://example.test/video.mp4");
+  });
+
   it("generates distinct bindingName per instance and avoids exposeBinding collision on a shared page", async () => {
     const backendA = new BrowserQwenBackend();
     const backendB = new BrowserQwenBackend();

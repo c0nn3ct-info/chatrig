@@ -9,8 +9,14 @@ import {
   type QwenBackend,
   type QwenCompletionFile,
 } from "../qwen/protocol.js";
+import { parseVideoModel, parseWebMode, VIDEO_MODELS, WEB_MODES } from "../qwen/web-modes.js";
 
-export type ToolKind = "read" | "edit" | "search" | "execute";
+export type ToolKind = "read" | "edit" | "search" | "execute" | "think";
+
+export interface PlanEntry {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+}
 
 export interface ToolLocation {
   path: string;
@@ -26,9 +32,11 @@ export interface ToolExecutionResult {
 export interface ToolExecutionContext {
   backend?: QwenBackend;
   model?: string;
+  imageModel?: string;
   chatId?: string;
   parentId?: string | null;
-  onImageTurn?: (responseId: string) => void;
+  onWebTurn?: (responseId: string) => void;
+  onPlan?: (entries: PlanEntry[]) => void;
 }
 
 export interface ToolSpec {
@@ -36,6 +44,11 @@ export interface ToolSpec {
   kind: ToolKind;
   description: string;
   parameters: Record<string, unknown>;
+}
+
+export interface ExternalTool extends ToolSpec {
+  title: string;
+  execute(args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolExecutionResult>;
 }
 
 export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
@@ -140,6 +153,47 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: "update_plan",
+    kind: "think",
+    description: "Show or update a short task plan in the client. Does not modify files.",
+    parameters: {
+      type: "object",
+      properties: {
+        entries: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              content: { type: "string" },
+              status: { enum: ["pending", "in_progress", "completed"] },
+            },
+            required: ["content", "status"],
+          },
+        },
+      },
+      required: ["entries"],
+    },
+  },
+  {
+    name: "qwen_web",
+    kind: "execute",
+    description:
+      "Run a built-in Qwen Web mode inside this chat. Use search, deep research, artifacts, web development, slides, learning, travel, the Qwen Web agent, podcast or video generation. Use chat with images for visual analysis. The web agent runs remotely. For local workspace actions use the local tools.",
+    parameters: {
+      type: "object",
+      properties: {
+        mode: { enum: Object.keys(WEB_MODES) },
+        prompt: { type: "string" },
+        images: { type: "array", items: { type: "string" }, description: "Local input image paths to upload to Qwen Web." },
+        advanced_research: { type: "boolean", description: "Use advanced Deep Research if the account allows it." },
+        video_model: { enum: Object.keys(VIDEO_MODELS) },
+        video_ratio: { enum: ["16:9", "9:16", "1:1", "3:4", "4:3"] },
+        video_seconds: { type: "integer", minimum: 3, maximum: 15 },
+      },
+      required: ["mode", "prompt"],
+    },
+  },
+  {
     name: "generate_image",
     kind: "execute",
     description:
@@ -206,6 +260,28 @@ export function resolvePathInCwd(cwd: string, targetPath?: string): string {
   const raw = (targetPath ?? "").trim();
   if (!raw) return path.resolve(cwd);
   return path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(cwd, raw);
+}
+
+export function isWorkspacePath(cwd: string, target: string): boolean {
+  let ancestor = target;
+  try {
+    const root = fs.realpathSync(cwd);
+    while (true) {
+      try {
+        const relative = path.relative(root, fs.realpathSync(ancestor));
+        return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false;
+        // A dangling symlink is different from a new file and may point outside.
+        if (fs.lstatSync(ancestor, { throwIfNoEntry: false })) return false;
+        const parent = path.dirname(ancestor);
+        if (parent === ancestor) return false;
+        ancestor = parent;
+      }
+    }
+  } catch {
+    return false;
+  }
 }
 
 export function describeToolCall(name: string, args: Record<string, unknown>, cwd: string): {
@@ -584,7 +660,7 @@ async function globTool(
 
   const rg = await runCommandSimple(
     "rg",
-    ["--files", "--hidden", "--glob", "!.git", "--glob", "!node_modules", "--glob", pattern],
+    ["--no-config", "--files", "--hidden", "--glob=!.git", "--glob=!node_modules", `--glob=${pattern}`],
     baseDir,
     signal,
   );
@@ -627,6 +703,7 @@ async function grepTool(
   }
 
   const rgArgs = [
+    "--no-config",
     "-n",
     "--no-heading",
     "--color",
@@ -639,9 +716,9 @@ async function grepTool(
     "!node_modules",
   ];
   if (typeof args.include === "string" && args.include.trim()) {
-    rgArgs.push("--glob", args.include.trim());
+    rgArgs.push(`--glob=${args.include.trim()}`);
   }
-  rgArgs.push(pattern, targetDir);
+  rgArgs.push("--", pattern, targetDir);
 
   const rg = await runCommandSimple("rg", rgArgs, cwd, signal);
   if (rg && (rg.code === 0 || rg.code === 1)) {
@@ -821,6 +898,7 @@ async function collectInputImages(
   cwd: string,
   raw: unknown,
   backend: QwenBackend,
+  signal?: AbortSignal,
 ): Promise<QwenCompletionFile[]> {
   const entries = Array.isArray(raw)
     ? raw.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
@@ -834,6 +912,7 @@ async function collectInputImages(
 
   const files: QwenCompletionFile[] = [];
   for (const entry of entries) {
+    signal?.throwIfAborted();
     const trimmed = entry.trim();
     let data: Buffer;
     let name: string;
@@ -855,7 +934,7 @@ async function collectInputImages(
         throw new Error(`Unsupported input image type (use png/jpg/webp/gif/bmp): ${absPath}`);
       }
     }
-    const uploaded = await backend.uploadFile({ name, mime, data });
+    const uploaded = await backend.uploadFile({ name, mime, data, signal });
     files.push({
       type: "image",
       name: uploaded.name,
@@ -887,12 +966,12 @@ async function generateImageTool(
   }
 
   const imageModel =
-    typeof args.model === "string" && args.model.trim() ? args.model.trim() : DEFAULT_IMAGE_MODEL;
+    typeof args.model === "string" && args.model.trim() ? args.model.trim() : context?.imageModel ?? DEFAULT_IMAGE_MODEL;
   const chatModel = context?.model ?? getDefaultModelId();
   const combined = combineWithTimeout(signal, 300_000);
 
   try {
-    const files = await collectInputImages(cwd, args.images, backend);
+    const files = await collectInputImages(cwd, args.images, backend, combined);
     const imageSize = resolveImageSize(
       imageModel,
       typeof args.size === "string" && args.size.trim() ? args.size.trim() : undefined,
@@ -901,6 +980,7 @@ async function generateImageTool(
     const chatType = files.length > 0 ? "image_edit" : "t2i";
     const reuseSessionChat = Boolean(context?.chatId);
     const chatId = context?.chatId ?? (await backend.createChat(chatModel, "t2i"));
+    let advancedResponseId: string | undefined;
     const res = await backend.streamTurn(
       {
         chatId,
@@ -914,10 +994,20 @@ async function generateImageTool(
         imageSize,
         files: files.length > 0 ? files : undefined,
       },
-      {},
+      {
+        onResponseCreated: ({ responseId }) => {
+          if (reuseSessionChat) {
+            advancedResponseId = responseId;
+            context?.onWebTurn?.(responseId);
+          }
+        },
+      },
       combined,
     );
 
+    if (reuseSessionChat && res.responseId && res.responseId !== advancedResponseId) {
+      context?.onWebTurn?.(res.responseId);
+    }
     if (res.aborted || combined.aborted) {
       return { ok: false, output: "Image generation cancelled or timed out (300s)." };
     }
@@ -925,9 +1015,6 @@ async function generateImageTool(
     if (urls.length === 0) {
       const said = res.answer ? ` Model replied: ${res.answer.slice(0, 500)}` : "";
       return { ok: false, output: `Image generation returned no images.${said}` };
-    }
-    if (reuseSessionChat && res.responseId) {
-      context?.onImageTurn?.(res.responseId);
     }
 
     const rawPath = typeof args.path === "string" ? args.path.trim() : "";
@@ -1016,6 +1103,72 @@ async function askQwenTool(
   }
 }
 
+async function runWebTool(
+  cwd: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  context?: ToolExecutionContext,
+): Promise<ToolExecutionResult> {
+  const mode = parseWebMode(String(args.mode ?? ""));
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (!prompt) return { ok: false, output: "Error: 'prompt' is required." };
+  const backend = context?.backend;
+  if (!backend || !context.chatId) {
+    return { ok: false, output: "qwen_web needs an active Qwen Web chat." };
+  }
+  if (args.images !== undefined && (!Array.isArray(args.images) || args.images.some((image) =>
+    typeof image !== "string" || /^https?:\/\//i.test(image.trim())
+  ))) {
+    return { ok: false, output: "qwen_web expects local file paths for image inputs." };
+  }
+  const videoModel = typeof args.video_model === "string" ? parseVideoModel(args.video_model) : undefined;
+  const duration = typeof args.video_seconds === "number" ? args.video_seconds : undefined;
+  if (duration !== undefined && (!Number.isInteger(duration) || duration < 3 || duration > 15)) {
+    return { ok: false, output: "video_seconds must be an integer from 3 to 15." };
+  }
+  const videoRatio = typeof args.video_ratio === "string" ? args.video_ratio : undefined;
+  if (videoRatio && !["16:9", "9:16", "1:1", "3:4", "4:3"].includes(videoRatio)) {
+    return { ok: false, output: "Unsupported video aspect ratio." };
+  }
+  const files = await collectInputImages(cwd, args.images, backend, signal);
+  const res = await backend.streamTurn({
+    chatId: context.chatId,
+    parentId: context.parentId ?? null,
+    model: context.model ?? getDefaultModelId(),
+    content: prompt,
+    thinking: "auto",
+    autoSearch: mode === "search" || mode.startsWith("deep_research"),
+    webMode: mode,
+    advancedResearch: args.advanced_research === true,
+    videoModel,
+    imageModel: context.imageModel,
+    videoRatio,
+    videoDuration: duration,
+    files,
+  }, { onResponseCreated: ({ responseId }) => context.onWebTurn?.(responseId) }, signal);
+  if (res.responseId) context.onWebTurn?.(res.responseId);
+  if (res.aborted || signal?.aborted) return { ok: false, output: "Qwen Web task cancelled." };
+  const output = [res.answer, ...(res.images ?? [])].filter(Boolean).join("\n").slice(0, 40_000);
+  const link = `Open result on Qwen Web: https://chat.qwen.ai/c/${context.chatId}`;
+  return { ok: true, output: output ? `${output}\n\n${link}` : link };
+}
+
+function updatePlan(args: Record<string, unknown>, context?: ToolExecutionContext): ToolExecutionResult {
+  const entries = args.entries;
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 20 || !entries.every((entry) =>
+    entry && typeof entry.content === "string" && entry.content.trim() &&
+    ["pending", "in_progress", "completed"].includes(entry.status)
+  )) {
+    return { ok: false, output: "Provide 1 to 20 plan entries with content and a valid status." };
+  }
+  if (entries.filter((entry) => entry.status === "in_progress").length > 1) {
+    return { ok: false, output: "Only one plan entry can be in progress." };
+  }
+  const plan: PlanEntry[] = entries.map(({ content, status }) => ({ content: content.trim().slice(0, 500), status }));
+  context?.onPlan?.(plan);
+  return { ok: true, output: plan.map(({ content, status }) => `[${status}] ${content}`).join("\n") };
+}
+
 export async function executeBuiltinTool(
   name: string,
   args: Record<string, unknown>,
@@ -1039,6 +1192,10 @@ export async function executeBuiltinTool(
         return await grepTool(cwd, args, signal);
       case "bash":
         return await bashTool(cwd, args, signal);
+      case "update_plan":
+        return updatePlan(args, context);
+      case "qwen_web":
+        return await runWebTool(cwd, args, signal, context);
       case "generate_image":
         return await generateImageTool(cwd, args, signal, context);
       case "ask_qwen":

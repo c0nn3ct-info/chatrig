@@ -46,6 +46,7 @@ describe("qwen-web acp end-to-end", () => {
 
     const updates: acp.SessionNotification[] = [];
     const permissionRequests: acp.RequestPermissionRequest[] = [];
+    const terminalCommands: string[] = [];
 
     const clientApp = acp
       .client({ name: "vitest-acp-client" })
@@ -60,13 +61,20 @@ describe("qwen-web acp end-to-end", () => {
             optionId: "allow_once",
           },
         };
-      });
+      })
+      .onRequest(acp.methods.client.terminal.create, async ({ params }) => {
+        terminalCommands.push(params.args?.at(-1) ?? "");
+        return { terminalId: "test-terminal" };
+      })
+      .onRequest(acp.methods.client.terminal.waitForExit, async () => ({ exitCode: 0 }))
+      .onRequest(acp.methods.client.terminal.output, async () => ({ output: "mock_bash_ok", truncated: false }))
+      .onRequest(acp.methods.client.terminal.release, async () => ({}));
 
     try {
       await clientApp.connectWith(stream, async (agent) => {
         const initRes = await agent.request(acp.methods.agent.initialize, {
           protocolVersion: acp.PROTOCOL_VERSION,
-          clientCapabilities: {},
+          clientCapabilities: { terminal: true },
           clientInfo: { name: "vitest", version: "1.0.0" },
         });
         expect(initRes.protocolVersion).toBe(acp.PROTOCOL_VERSION);
@@ -88,6 +96,17 @@ describe("qwen-web acp end-to-end", () => {
         });
         const updatedModelOpt = setModelRes.configOptions.find((o) => o.id === "model");
         expect(updatedModelOpt?.type === "select" && updatedModelOpt.currentValue).toBe("qwen4-max");
+
+        const slash = await agent.request(acp.methods.agent.session.prompt, {
+          sessionId: sessionRes.sessionId,
+          prompt: [{ type: "text", text: "/model qwen3.7-plus" }],
+        });
+        expect(slash.stopReason).toBe("end_turn");
+        expect(updates.some(({ update }) => update.sessionUpdate === "available_commands_update" &&
+          update.availableCommands.some(({ name }) => name === "model"))).toBe(true);
+        expect(updates.some(({ update }) => update.sessionUpdate === "config_option_update" &&
+          update.configOptions.some((option) => option.id === "model" &&
+            option.type === "select" && option.currentValue === "qwen3.7-plus"))).toBe(true);
 
         // Switch to approval-required so write_file triggers session/request_permission
         await agent.request(acp.methods.agent.session.setConfigOption, {
@@ -116,9 +135,20 @@ describe("qwen-web acp end-to-end", () => {
           .filter((u) => u.update.sessionUpdate === "agent_message_chunk")
           .map((u) => (u.update.sessionUpdate === "agent_message_chunk" && u.update.content.type === "text" ? u.update.content.text : ""))
           .join("");
-        expect(messageText).toContain("qwen4-max");
+        expect(messageText).toContain("qwen3.7-plus");
         expect(messageText).not.toContain("<tool_call>");
         expect(messageText).not.toContain("<local_tool_call>");
+
+        const shell = await agent.request(acp.methods.agent.session.prompt, {
+          sessionId: sessionRes.sessionId,
+          prompt: [{ type: "text", text: "Run [RUN_BASH]" }],
+        });
+        expect(shell.stopReason).toBe("end_turn");
+        expect(terminalCommands).toEqual(["echo mock_bash_ok"]);
+        expect(permissionRequests).toHaveLength(2);
+        expect(permissionRequests[1].toolCall.content).toEqual([
+          { type: "content", content: { type: "text", text: expect.stringContaining("echo mock_bash_ok") } },
+        ]);
 
         // Verify session/cancel aborts an active turn cleanly
         const slowPromise = agent.request(acp.methods.agent.session.prompt, {

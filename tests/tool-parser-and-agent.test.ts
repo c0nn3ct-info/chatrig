@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AgentSession } from "../src/agent/session.js";
 import { extractToolCalls, ToolStreamFilter } from "../src/agent/tool-parser.js";
 import { executeBuiltinTool } from "../src/agent/tools.js";
+import { MockQwenBackend } from "../src/qwen/protocol.js";
 import type {
   QwenAuthStatus,
   QwenBackend,
@@ -116,6 +117,39 @@ describe("Built-in coding tools", () => {
 });
 
 describe("AgentSession multi-step tool loop", () => {
+  it("denies supervised execution when there is no approval client", async () => {
+    const session = new AgentSession({
+      cwd: makeTempDir(),
+      backend: new MockQwenBackend(),
+      model: "qwen3.7-plus",
+      mode: "approval-required",
+    });
+
+    const statuses: string[] = [];
+    await session.runTurn("[RUN_BASH]", { onToolUpdate: ({ status }) => statuses.push(status) });
+    expect(statuses).toEqual(["failed"]);
+  });
+
+  it("keeps read-only inspection inside the workspace, including symlinks", async () => {
+    const cwd = makeTempDir();
+    const outside = path.join(makeTempDir(), "private.txt");
+    fs.writeFileSync(outside, "outside marker");
+    fs.symlinkSync(outside, path.join(cwd, "shortcut.txt"));
+    const backend = new MockQwenBackend();
+    const stream = backend.streamTurn.bind(backend);
+    backend.streamTurn = (params, callbacks, signal) => {
+      if (params.parentId) return stream(params, callbacks, signal);
+      return Promise.resolve({
+        chatId: params.chatId, responseId: "r1", thought: "",
+        answer: '<local_tool_call>{"name":"read_file","arguments":{"path":"shortcut.txt"}}</local_tool_call>',
+      });
+    };
+    const session = new AgentSession({ cwd, backend, model: "qwen3.7-plus", mode: "plan" });
+    const result = await session.runTurn("Inspect the file");
+    expect(result.text).toContain("outside the workspace");
+    expect(result.text).not.toContain("outside marker");
+  });
+
   it("preserves the task, tool results, and parentId across tool steps", async () => {
     const cwd = makeTempDir();
     const task = "Read note.txt and run the check command, then report both results.";
@@ -165,6 +199,7 @@ describe("AgentSession multi-step tool loop", () => {
     const visibleChunks: string[] = [];
     const res = await session.runTurn(task, {
       onTextDelta: (d) => visibleChunks.push(d),
+      requestPermission: async () => "allow_once",
     });
 
     expect(res.stopReason).toBe("end_turn");

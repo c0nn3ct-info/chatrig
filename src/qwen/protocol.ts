@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { buildVideoMetadata, WEB_MODES, type VideoModel, type WebChatType, type WebMode, type WebSubType } from "./web-modes.js";
 import {
   DEFAULT_FALLBACK_MODELS,
   type QwenModelInfo,
@@ -10,7 +11,8 @@ export const QWEN_WEB_CLIENT_VERSION = "0.3.55";
 export const DEFAULT_IMAGE_MODEL = "qwen-image-3.0";
 export const DEFAULT_IMAGE_SIZE = "1:1";
 
-export type QwenChatType = "t2t" | "t2i" | "image_edit";
+export type QwenChatType = WebChatType | "t2i" | "image_edit" | "i2v";
+export type QwenSubChatType = QwenChatType | WebSubType;
 
 export interface QwenImageModelInfo {
   id: string;
@@ -69,6 +71,11 @@ export interface QwenCompletionFile {
   url: string;
   id?: string;
   size?: number;
+  file?: {
+    id: string;
+    filename: string;
+    meta: { name: string; size: number; content_type: string; parse_meta: { parse_status: "success" } };
+  };
 }
 
 export interface QwenUploadedFile {
@@ -79,6 +86,22 @@ export interface QwenUploadedFile {
   size: number;
 }
 
+export function asCompletionFile(upload: QwenUploadedFile): QwenCompletionFile {
+  const type = ["image", "audio", "video"].find((prefix) => upload.fileType.startsWith(`${prefix}/`)) ?? "file";
+  return {
+    type, name: upload.name, file_type: upload.fileType, showType: type, status: "uploaded",
+    file_class: type === "image" ? "vision" : type === "file" ? "document" : type,
+    url: upload.url, id: upload.id, size: upload.size,
+    ...(type === "file" && {
+      file: {
+        id: upload.id,
+        filename: upload.name,
+        meta: { name: upload.name, size: upload.size, content_type: upload.fileType, parse_meta: { parse_status: "success" } },
+      },
+    }),
+  };
+}
+
 export function formatQwenTimezoneHeader(date: Date = new Date()): string {
   return date.toString().replace(/\s*\(.+\)$/, "");
 }
@@ -86,7 +109,7 @@ export function formatQwenTimezoneHeader(date: Date = new Date()): string {
 export interface QwenFeatureConfig {
   thinking_enabled: boolean;
   output_schema: "phase";
-  research_mode: "normal";
+  research_mode: "normal" | "advance";
   auto_thinking: boolean;
   thinking_mode: "Thinking" | "Auto" | "Fast";
   thinking_format?: "summary";
@@ -116,13 +139,13 @@ export interface QwenCompletionMessage {
   model: "";
   chat_type: QwenChatType;
   feature_config: QwenFeatureConfig;
-  extra: { meta: { subChatType: QwenChatType; size?: string; model?: string } };
-  sub_chat_type: QwenChatType;
+  extra: { meta: { subChatType: QwenSubChatType; size?: string; model?: string; biz_data?: string; videoGenerationMode?: string } };
+  sub_chat_type: QwenSubChatType;
   parent_id: string | null;
 }
 
 export interface QwenCompletionRequest {
-  stream: true;
+  stream: boolean;
   version: "2.1";
   incremental_output: true;
   chatId: string;
@@ -194,6 +217,11 @@ export interface QwenStreamTurnParams {
   imageModel?: string;
   imageSize?: string;
   files?: QwenCompletionFile[];
+  webMode?: WebMode;
+  advancedResearch?: boolean;
+  videoModel?: VideoModel;
+  videoRatio?: string;
+  videoDuration?: number;
 }
 
 export interface QwenChatSummary {
@@ -236,7 +264,7 @@ export interface QwenBackend {
   listChats?(opts?: { page?: number }): Promise<QwenChatSummary[]>;
   getChatHistory?(chatId: string): Promise<QwenChatHistory>;
   downloadImage?(url: string): Promise<Buffer>;
-  uploadFile?(file: { name: string; mime: string; data: Buffer }): Promise<QwenUploadedFile>;
+  uploadFile?(file: { name: string; mime: string; data: Buffer; signal?: AbortSignal }): Promise<QwenUploadedFile>;
   streamTurn(
     params: QwenStreamTurnParams,
     callbacks: QwenStreamCallbacks,
@@ -311,17 +339,27 @@ export function buildCompletionRequest(opts: {
   imageModel?: string;
   imageSize?: string;
   files?: QwenCompletionFile[];
+  webMode?: WebMode;
+  advancedResearch?: boolean;
+  videoModel?: VideoModel;
+  videoRatio?: string;
+  videoDuration?: number;
 }): QwenCompletionRequest {
   const nowSec = Math.floor((opts.nowMs ?? Date.now()) / 1000);
   const parentNullable = opts.parentId && opts.parentId.length > 0 ? opts.parentId : null;
   const parentStr = parentNullable ?? "";
   const fid = opts.fid ?? crypto.randomUUID();
   const childId = opts.childId ?? crypto.randomUUID();
-  const chatType = opts.chatType ?? "t2t";
-  const isImage = chatType === "t2i" || chatType === "image_edit";
+  const web = opts.webMode && opts.webMode !== "chat" ? WEB_MODES[opts.webMode] : undefined;
   const files = opts.files ?? [];
+  const hasImageInput = files.some((file) => file.type === "image");
+  let chatType = web?.chatType ?? opts.chatType ?? "t2t";
+  if (opts.webMode === "video" && hasImageInput) chatType = "i2v";
+  if (opts.webMode === "image" && hasImageInput) chatType = "image_edit";
+  const isImage = chatType === "t2i" || chatType === "image_edit";
+  const subType = isImage ? chatType : web?.subType ?? chatType;
   const imageSize =
-    opts.imageSize ?? (isImage && files.length > 0 ? "origin" : DEFAULT_IMAGE_SIZE);
+    opts.imageSize ?? (chatType === "image_edit" || (isImage && hasImageInput) ? "origin" : DEFAULT_IMAGE_SIZE);
   const featureConfig: QwenFeatureConfig = isImage
     ? {
         thinking_enabled: false,
@@ -331,10 +369,17 @@ export function buildCompletionRequest(opts: {
         thinking_mode: "Fast",
         auto_search: opts.autoSearch ?? true,
       }
-    : buildFeatureConfig(opts.thinking ?? "enabled", opts.autoSearch ?? false);
+    : buildFeatureConfig(
+        subType === "deep_research" || subType === "deep_research_webdev" ? "disabled" : opts.thinking ?? "enabled",
+        subType === "search" || (opts.autoSearch ?? false),
+      );
+  if (subType === "deep_research" && opts.advancedResearch) featureConfig.research_mode = "advance";
+  const videoMetadata = opts.webMode === "video"
+    ? buildVideoMetadata({ model: opts.videoModel, ratio: opts.videoRatio, duration: opts.videoDuration, files })
+    : undefined;
 
   const request: QwenCompletionRequest = {
-    stream: true,
+    stream: !(web && "async" in web),
     version: "2.1",
     incremental_output: true,
     chatId: opts.chatId,
@@ -365,9 +410,9 @@ export function buildCompletionRequest(opts: {
                 size: imageSize,
                 model: opts.imageModel ?? DEFAULT_IMAGE_MODEL,
               }
-            : { subChatType: "t2t" },
+            : { subChatType: subType, ...videoMetadata },
         },
-        sub_chat_type: chatType,
+        sub_chat_type: subType,
         parent_id: parentNullable,
       },
     ],
@@ -375,8 +420,30 @@ export function buildCompletionRequest(opts: {
   };
   if (isImage) {
     request.size = imageSize;
+  } else if (videoMetadata) {
+    request.size = videoMetadata.size;
   }
   return request;
+}
+
+export function parseAsyncCompletion(payload: unknown): {
+  responseId: string;
+  parentId?: string;
+  taskId?: string;
+  answer: string;
+} {
+  const data = (payload as { data?: Record<string, unknown> } | null)?.data;
+  if (typeof data?.message_id !== "string" || !data.message_id) {
+    throw new Error("Qwen returned no message ID for the asynchronous turn.");
+  }
+  const message = Array.isArray(data.messages) ? data.messages.at(-1) : undefined;
+  const taskId: unknown = message?.extra?.wanx?.task_id ?? message?.extra?.aipodcast?.task_id;
+  return {
+    responseId: data.message_id,
+    parentId: typeof data.parent_id === "string" ? data.parent_id : undefined,
+    taskId: typeof taskId === "string" && taskId ? taskId : undefined,
+    answer: typeof message?.content === "string" ? message.content : "",
+  };
 }
 
 export interface QwenDeltaFunctionCallChunk {
@@ -648,6 +715,8 @@ export class QwenSseAccumulator {
   // t2i streams carry the server's internal generate_image function_call deltas;
   // those are the web UI's own image pipeline, not client tool requests.
   imageMode = false;
+  // Web tools can follow a finished narration segment in the same stream.
+  waitForStreamEnd = false;
 
   private lastSummaryTitle = "";
   private lastSummaryThought = "";
@@ -894,10 +963,16 @@ export class QwenSseAccumulator {
       if (evt.content) {
         this.emitAnswer(evt.content, callbacks);
       }
-      if (evt.status === "finished") {
+      if (evt.status === "finished" && !this.waitForStreamEnd) {
         this.finishedAnswer = true;
         this.done = true;
       }
+      return evt;
+    }
+
+    if (evt.phase === "finished" && evt.status === "finished") {
+      this.finishedAnswer = true;
+      this.done = true;
       return evt;
     }
 

@@ -1,9 +1,13 @@
 import crypto from "node:crypto";
 import { Readable, Writable } from "node:stream";
+import path from "node:path";
 import * as acp from "@agentclientprotocol/sdk";
 import { AgentSession, type PermissionDecision } from "../agent/session.js";
+import { McpTools } from "./mcp.js";
+import { executeClientTerminal } from "./terminal.js";
 import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import {
+  DEFAULT_PERMISSION_MODE,
   getCdpUrlOverride,
   getDefaultModelId,
   isMockBackendEnabled,
@@ -14,12 +18,14 @@ import {
 import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "../qwen/browser-backend.js";
 import {
+  asCompletionFile,
   IMAGE_MODELS,
   MockQwenBackend,
   type QwenBackend,
   type QwenChatSummary,
   type QwenCompletionFile,
 } from "../qwen/protocol.js";
+import { DEFAULT_VIDEO_MODEL, VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type VideoModel, type WebMode } from "../qwen/web-modes.js";
 
 const VALID_MODES: AgentPermissionMode[] = [
   "full-access",
@@ -35,8 +41,22 @@ interface AcpSessionRecord {
   models: QwenModelInfo[];
   chats: QwenChatSummary[];
   activeAbort?: AbortController;
+  configuring?: boolean;
   notifyChain: Promise<void>;
 }
+
+const ACP_COMMANDS: acp.AvailableCommand[] = [
+  { name: "models", description: "List chat, image, and video models." },
+  { name: "model", description: "Choose the chat model.", input: { hint: "model ID" } },
+  { name: "image-model", description: "Choose the image model.", input: { hint: "image model ID" } },
+  { name: "video-model", description: "Choose the video model.", input: { hint: "video model ID" } },
+  { name: "web-mode", description: "Choose a Qwen Web mode.", input: { hint: "mode ID, e.g. chat or artifacts" } },
+  { name: "thinking", description: "Set the thinking mode.", input: { hint: "enabled | auto | disabled" } },
+  { name: "search", description: "Toggle web search.", input: { hint: "on | off" } },
+  { name: "chats", description: "List recent Qwen Web chats." },
+  { name: "resume", description: "Resume a Qwen Web chat.", input: { hint: "chat ID or number from /chats" } },
+  { name: "new", description: "Start a fresh Qwen Web chat." },
+];
 
 function redirectConsoleToStderr(): void {
   const writeErr = (...args: unknown[]) => {
@@ -124,6 +144,26 @@ function buildConfigOptions(
         name: m.name,
         description: m.description,
       })),
+    },
+    {
+      id: "web_mode",
+      name: "Qwen Web mode",
+      description: "Use the coding agent or select a direct Qwen Web capability",
+      category: "model_config",
+      type: "select",
+      currentValue: session.webMode,
+      options: Object.entries(WEB_MODES).map(([value, mode]) => ({
+        value, name: value === "chat" ? "Coding agent" : mode.label,
+      })),
+    },
+    {
+      id: "video_model",
+      name: "Video model",
+      description: "Video generation model used in the direct video mode",
+      category: "model_config",
+      type: "select",
+      currentValue: session.videoModel,
+      options: Object.keys(VIDEO_MODELS).map((value) => ({ value, name: value })),
     },
     {
       id: "chat",
@@ -218,47 +258,43 @@ function promptBlocksToText(blocks: acp.ContentBlock[]): string {
       }
     } else if (block.type === "resource_link") {
       parts.push(`[Resource Link: ${block.name} (${block.uri})]`);
-    } else if (block.type === "image") {
-      parts.push(`[Attached image: ${block.mimeType}]`);
-    } else {
-      parts.push(`[Attached ${block.type} content omitted]`);
+    } else if (block.type === "image" || block.type === "audio") {
+      parts.push(`[Attached ${block.type}: ${block.mimeType}]`);
     }
   }
   return parts.join("\n\n");
 }
 
-async function uploadPromptImages(
+async function uploadPromptFiles(
   backend: QwenBackend,
   blocks: acp.ContentBlock[],
+  signal?: AbortSignal,
 ): Promise<{ files: QwenCompletionFile[]; notes: string[] }> {
   const files: QwenCompletionFile[] = [];
   const notes: string[] = [];
   if (!backend.uploadFile) return { files, notes };
   let idx = 0;
   for (const block of blocks) {
-    if (block.type !== "image") continue;
+    const attachment = block.type === "image" || block.type === "audio"
+      ? { data: block.data, mime: block.mimeType, name: undefined }
+      : block.type === "resource" && "blob" in block.resource
+        ? { data: block.resource.blob, mime: block.resource.mimeType ?? "application/octet-stream", name: path.basename(block.resource.uri) }
+        : undefined;
+    if (!attachment) continue;
+    if (signal?.aborted) break;
     idx += 1;
-    const mime = block.mimeType || "image/png";
-    const name = `attachment-${idx}.${mime.split("/")[1]?.replace("jpeg", "jpg") ?? "png"}`;
+    const { mime } = attachment;
+    const name = attachment.name || `attachment-${idx}.${mime.split("/")[1]?.replace("jpeg", "jpg") ?? "bin"}`;
     try {
       const uploaded = await backend.uploadFile({
         name,
         mime,
-        data: Buffer.from(block.data, "base64"),
+        data: Buffer.from(attachment.data, "base64"),
+        signal,
       });
-      files.push({
-        type: "image",
-        name: uploaded.name,
-        file_type: uploaded.fileType,
-        showType: "image",
-        file_class: "vision",
-        status: "uploaded",
-        url: uploaded.url,
-        id: uploaded.id,
-        size: uploaded.size,
-      });
+      files.push(asCompletionFile(uploaded));
     } catch (err) {
-      notes.push(`[Attached image ${name} upload failed: ${(err as Error).message}]`);
+      notes.push(`[Attachment ${name} upload failed: ${(err as Error).message}]`);
     }
   }
   return { files, notes };
@@ -331,31 +367,194 @@ async function maybeRefreshModelsInBackground(
   }
 }
 
+async function configureSession(record: AcpSessionRecord, configId: string, val: string, client: acp.AgentContext): Promise<void> {
+  switch (configId) {
+    case "model": {
+      record.session.model = val;
+      record.models = mergeCurrentModel(record.models, val);
+      break;
+    }
+    case "image_model": {
+      if (!IMAGE_MODELS.some((m) => m.id === val)) {
+        throw acp.RequestError.invalidParams(
+          { configId: configId, value: val },
+          `Invalid image model '${val}'. Expected one of: ${IMAGE_MODELS.map((m) => m.id).join(", ")}`,
+        );
+      }
+      record.session.imageModel = val;
+      break;
+    }
+    case "web_mode": {
+      try {
+        record.session.setWebMode(parseWebMode(val));
+      } catch (err) {
+        throw acp.RequestError.invalidParams({ configId: configId }, (err as Error).message);
+      }
+      break;
+    }
+    case "video_model": {
+      try {
+        record.session.videoModel = parseVideoModel(val);
+      } catch (err) {
+        throw acp.RequestError.invalidParams({ configId: configId }, (err as Error).message);
+      }
+      break;
+    }
+    case "thinking": {
+      if (!VALID_THINKING.includes(val as ThinkingSetting)) {
+        throw acp.RequestError.invalidParams(
+          { configId: configId, value: val },
+          `Invalid thinking value '${val}'. Expected one of: ${VALID_THINKING.join(", ")}`,
+        );
+      }
+      record.session.thinking = val as ThinkingSetting;
+      break;
+    }
+    case "search": {
+      if (val !== "on" && val !== "off") {
+        throw acp.RequestError.invalidParams(
+          { configId: configId, value: val },
+          "Invalid search value. Expected 'on' or 'off'.",
+        );
+      }
+      record.session.autoSearch = val === "on";
+      break;
+    }
+    case "chat": {
+      if (val === "" || val === "new") {
+        record.session.resetConversation();
+        break;
+      }
+      try {
+        const history = await record.session.attachChat(val);
+        if (!record.chats.some((c) => c.id === history.chatId)) {
+          record.chats = [
+            {
+              id: history.chatId,
+              title: history.title,
+              chatType: history.chatType,
+            },
+            ...record.chats,
+          ];
+        }
+        record.models = mergeCurrentModel(record.models, record.session.model);
+      } catch (err) {
+        throw acp.RequestError.internalError(
+          { configId: configId, value: val },
+          `Failed to resume chat: ${(err as Error).message}`,
+        );
+      }
+      break;
+    }
+    case "mode": {
+      if (!VALID_MODES.includes(val as AgentPermissionMode)) {
+        throw acp.RequestError.invalidParams(
+          { configId: configId, value: val },
+          `Invalid mode '${val}'. Expected one of: ${VALID_MODES.join(", ")}`,
+        );
+      }
+      record.session.mode = val as AgentPermissionMode;
+      queueSessionUpdate(record, client, {
+        sessionUpdate: "current_mode_update",
+        currentModeId: record.session.mode,
+      });
+      break;
+    }
+    default:
+      throw acp.RequestError.invalidParams(
+        { configId: configId },
+        `Unknown config option '${configId}'.`,
+      );
+  }
+}
+
+async function runSlashCommand(
+  prompt: string,
+  record: AcpSessionRecord,
+  client: acp.AgentContext,
+): Promise<string | undefined> {
+  const match = /^\/([\w-]+)(?:\s+(.*))?$/s.exec(prompt.trim());
+  const command = ACP_COMMANDS.find((item) => item.name === match?.[1]);
+  if (!command) return undefined;
+  let value = match?.[2]?.trim() ?? "";
+  if (command.name === "models") {
+    return [
+      "Chat models", ...record.models.map((model) => model.id),
+      "Image models", ...IMAGE_MODELS.map((model) => model.id),
+      "Video models", ...Object.keys(VIDEO_MODELS),
+    ].join("\n");
+  }
+  if (command.name === "chats") {
+    record.chats = await record.session.backend.listChats?.() ?? [];
+    return record.chats.slice(0, 20).map((chat, index) => `${index + 1}. ${chat.title} (${chat.id})`).join("\n")
+      || "No Qwen Web chats found.";
+  }
+  if (command.name === "web-mode" && !value) {
+    return Object.entries(WEB_MODES).map(([id, mode]) => `${id} — ${mode.label}`).join("\n");
+  }
+  if (command.input && !value) return `Usage: /${command.name} <${command.input.hint}>`;
+
+  const chatAction = command.name === "resume" || command.name === "new";
+  const configId = chatAction ? "chat" : command.name.replaceAll("-", "_");
+  if (command.name === "resume" && /^\d+$/.test(value)) {
+    value = record.chats[Number(value) - 1]?.id ?? "";
+    if (!value) return "Choose an existing number from /chats.";
+  }
+  await configureSession(record, configId, command.name === "new" ? "" : value, client);
+  queueSessionUpdate(record, client, {
+    sessionUpdate: "config_option_update",
+    configOptions: buildConfigOptions(record.session, record.models, record.chats),
+  });
+  return command.name === "new" ? "Ready for a new chat." : `${command.name}: ${value}`;
+}
+
 export function createAcpAgentApp(opts: {
   backend: QwenBackend;
   defaultModel?: string;
+  mode?: AgentPermissionMode;
+  thinking?: ThinkingSetting;
+  autoSearch?: boolean;
+  maxSteps?: number;
+  resume?: string;
+  continueLatest?: boolean;
+  mcpServers?: acp.McpServer[];
+  mcp?: McpTools;
+  webMode?: WebMode;
+  videoModel?: VideoModel;
+  imageModel?: string;
 }): acp.AgentApp {
   const { backend } = opts;
   const defaultModel = opts.defaultModel ?? getDefaultModelId();
   const sessions = new Map<string, AcpSessionRecord>();
+  const mcp = opts.mcp ?? new McpTools();
+  let terminalSupported = false;
 
   return acp
     .agent({ name: "qwen-web" })
-    .onRequest(acp.methods.agent.initialize, async () => ({
-      protocolVersion: acp.PROTOCOL_VERSION,
-      agentCapabilities: {
-        loadSession: false,
-        promptCapabilities: {
-          embeddedContext: true,
+    .onRequest(acp.methods.agent.initialize, async ({ params }) => {
+      // Toad 0.6 omits process-group termination and its kill handler mismatches
+      // the ACP sessionId field. Use the local process-group runner for it.
+      terminalSupported = params.clientCapabilities?.terminal === true &&
+        params.clientInfo?.name?.toLowerCase() !== "toad";
+      return {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        agentCapabilities: {
+          loadSession: false,
+          mcpCapabilities: { http: true, sse: true },
+          promptCapabilities: {
+            embeddedContext: true,
+            image: true,
+            audio: true,
+          },
         },
-      },
-      agentInfo: {
-        name: "qwen-web",
-        title: "Qwen Web Browser Harness",
-        version: "0.1.0",
-      },
-    }))
-    .onRequest(acp.methods.agent.session.new, async ({ params, client }) => {
+        agentInfo: {
+          name: "qwen-web",
+          title: "Qwen Web Browser Harness",
+          version: "0.1.0",
+        },
+      };
+    })
+    .onRequest(acp.methods.agent.session.new, async ({ params, client, signal }) => {
       const models =
         backend.kind === "mock"
           ? await backend.listModels(false)
@@ -366,15 +565,26 @@ export function createAcpAgentApp(opts: {
         : (models[0]?.id ?? defaultModel);
 
       const sessionId = `qwen_${crypto.randomUUID().slice(0, 12)}`;
+      const cwd = params.cwd || process.cwd();
+      const tools = await mcp.discover([...params.mcpServers, ...(opts.mcpServers ?? [])], cwd, signal);
+      signal.throwIfAborted();
       const session = new AgentSession({
         id: sessionId,
-        cwd: params.cwd || process.cwd(),
+        cwd,
         backend,
         model: selectedModel,
-        thinking: "enabled",
-        autoSearch: false,
-        mode: "full-access",
+        thinking: opts.thinking,
+        autoSearch: opts.autoSearch,
+        mode: opts.mode ?? DEFAULT_PERMISSION_MODE,
+        maxSteps: opts.maxSteps,
+        webMode: opts.webMode,
+        videoModel: opts.videoModel ?? DEFAULT_VIDEO_MODEL,
+        imageModel: opts.imageModel,
+        tools,
       });
+      const resume = opts.resume ?? (opts.continueLatest ? (await backend.listChats?.())?.[0]?.id : undefined);
+      if (resume) await session.attachChat(resume, opts.webMode);
+      else if (opts.continueLatest) throw acp.RequestError.invalidParams(undefined, "No existing Qwen Web chats found.");
 
       const record: AcpSessionRecord = {
         session,
@@ -385,6 +595,10 @@ export function createAcpAgentApp(opts: {
       sessions.set(sessionId, record);
 
       void maybeRefreshModelsInBackground(record, backend, client);
+      setImmediate(() => queueSessionUpdate(record, client, {
+        sessionUpdate: "available_commands_update",
+        availableCommands: ACP_COMMANDS,
+      }));
 
       return {
         sessionId,
@@ -396,6 +610,9 @@ export function createAcpAgentApp(opts: {
       const record = sessions.get(params.sessionId);
       if (!record) {
         throw acp.RequestError.sessionNotFound(params.sessionId);
+      }
+      if (record.activeAbort || record.configuring) {
+        throw acp.RequestError.invalidParams(undefined, "Wait for the active session operation to finish.");
       }
 
       if (
@@ -409,87 +626,11 @@ export function createAcpAgentApp(opts: {
       }
       const val = params.value.trim();
 
-      switch (params.configId) {
-        case "model": {
-          record.session.model = val;
-          record.models = mergeCurrentModel(record.models, val);
-          break;
-        }
-        case "image_model": {
-          if (!IMAGE_MODELS.some((m) => m.id === val)) {
-            throw acp.RequestError.invalidParams(
-              { configId: params.configId, value: val },
-              `Invalid image model '${val}'. Expected one of: ${IMAGE_MODELS.map((m) => m.id).join(", ")}`,
-            );
-          }
-          record.session.imageModel = val;
-          break;
-        }
-        case "thinking": {
-          if (!VALID_THINKING.includes(val as ThinkingSetting)) {
-            throw acp.RequestError.invalidParams(
-              { configId: params.configId, value: val },
-              `Invalid thinking value '${val}'. Expected one of: ${VALID_THINKING.join(", ")}`,
-            );
-          }
-          record.session.thinking = val as ThinkingSetting;
-          break;
-        }
-        case "search": {
-          if (val !== "on" && val !== "off") {
-            throw acp.RequestError.invalidParams(
-              { configId: params.configId, value: val },
-              "Invalid search value. Expected 'on' or 'off'.",
-            );
-          }
-          record.session.autoSearch = val === "on";
-          break;
-        }
-        case "chat": {
-          if (val === "" || val === "new") {
-            record.session.resetConversation();
-            break;
-          }
-          try {
-            const history = await record.session.attachChat(val);
-            if (!record.chats.some((c) => c.id === history.chatId)) {
-              record.chats = [
-                {
-                  id: history.chatId,
-                  title: history.title,
-                  chatType: history.chatType,
-                },
-                ...record.chats,
-              ];
-            }
-            record.models = mergeCurrentModel(record.models, record.session.model);
-          } catch (err) {
-            throw acp.RequestError.internalError(
-              { configId: params.configId, value: val },
-              `Failed to resume chat: ${(err as Error).message}`,
-            );
-          }
-          break;
-        }
-        case "mode": {
-          if (!VALID_MODES.includes(val as AgentPermissionMode)) {
-            throw acp.RequestError.invalidParams(
-              { configId: params.configId, value: val },
-              `Invalid mode '${val}'. Expected one of: ${VALID_MODES.join(", ")}`,
-            );
-          }
-          record.session.mode = val as AgentPermissionMode;
-          queueSessionUpdate(record, client, {
-            sessionUpdate: "current_mode_update",
-            currentModeId: record.session.mode,
-          });
-          break;
-        }
-        default:
-          throw acp.RequestError.invalidParams(
-            { configId: params.configId },
-            `Unknown config option '${params.configId}'.`,
-          );
+      record.configuring = true;
+      try {
+        await configureSession(record, params.configId, val, client);
+      } finally {
+        record.configuring = false;
       }
 
       const configOptions = buildConfigOptions(record.session, record.models, record.chats);
@@ -504,6 +645,9 @@ export function createAcpAgentApp(opts: {
       const record = sessions.get(params.sessionId);
       if (!record) {
         throw acp.RequestError.sessionNotFound(params.sessionId);
+      }
+      if (record.activeAbort || record.configuring) {
+        throw acp.RequestError.invalidParams(undefined, "Wait for the active session operation to finish.");
       }
       if (!VALID_MODES.includes(params.modeId as AgentPermissionMode)) {
         throw acp.RequestError.invalidParams(
@@ -528,6 +672,9 @@ export function createAcpAgentApp(opts: {
       if (!record) {
         throw acp.RequestError.sessionNotFound(params.sessionId);
       }
+      if (record.activeAbort || record.configuring) {
+        throw acp.RequestError.invalidParams(undefined, "Wait for the active session operation to finish.");
+      }
 
       const ac = new AbortController();
       record.activeAbort = ac;
@@ -535,13 +682,29 @@ export function createAcpAgentApp(opts: {
       if (signal.aborted) ac.abort();
       else signal.addEventListener("abort", onReqAbort, { once: true });
 
-      const { files, notes } = await uploadPromptImages(record.session.backend, params.prompt);
-      const userText = [promptBlocksToText(params.prompt), ...notes].filter(Boolean).join("\n\n");
-
       try {
+        if (!ac.signal.aborted && params.prompt.every((block) => block.type === "text")) {
+          const reply = await runSlashCommand(promptBlocksToText(params.prompt), record, client);
+          if (reply !== undefined) {
+            queueSessionUpdate(record, client, {
+              sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply },
+            });
+            await record.notifyChain;
+            return { stopReason: "end_turn" as const };
+          }
+        }
+        const { files, notes } = await uploadPromptFiles(record.session.backend, params.prompt, ac.signal);
+        const userText = [promptBlocksToText(params.prompt), ...notes].filter(Boolean).join("\n\n");
         const result = await record.session.runTurn(
           userText,
           {
+            executeShell: terminalSupported
+              ? (args, signal) => executeClientTerminal(client, record.session.id, record.session.cwd, args, signal)
+              : undefined,
+            onPlan: (entries) => queueSessionUpdate(record, client, {
+              sessionUpdate: "plan",
+              entries: entries.map((entry) => ({ ...entry, priority: "medium" })),
+            }),
             onThoughtDelta: (delta) => {
               queueSessionUpdate(record, client, {
                 sessionUpdate: "agent_thought_chunk",
@@ -600,6 +763,10 @@ export function createAcpAgentApp(opts: {
                   name: ev.name,
                   kind: ev.kind,
                   rawInput: ev.rawInput,
+                  content: [{
+                    type: "content",
+                    content: { type: "text", text: JSON.stringify({ cwd: record.session.cwd, arguments: ev.rawInput }, null, 2) },
+                  }],
                   locations: ev.locations?.map((loc) => ({
                     path: loc.path,
                     line: loc.line ?? null,
@@ -692,24 +859,30 @@ export function createAcpAgentApp(opts: {
     });
 }
 
-export async function runAcpServer(opts?: {
-  cdpUrl?: string;
-  headless?: boolean;
-  defaultModel?: string;
-}): Promise<void> {
+export async function runAcpServer(
+  opts?: Omit<Parameters<typeof createAcpAgentApp>[0], "backend" | "mcp"> & {
+    cdpUrl?: string;
+    headless?: boolean;
+  },
+): Promise<void> {
   redirectConsoleToStderr();
 
   const backend: QwenBackend = isMockBackendEnabled()
     ? new MockQwenBackend()
     : new BrowserQwenBackend({ cdpUrl: opts?.cdpUrl, headless: opts?.headless });
 
-  const app = createAcpAgentApp({ backend, defaultModel: opts?.defaultModel });
+  const mcp = new McpTools();
+  const app = createAcpAgentApp({ ...opts, backend, mcp });
 
   const stdoutWeb = Writable.toWeb(process.stdout) as unknown as WritableStream<Uint8Array>;
   const stdinWeb = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>;
   const stream = acp.ndJsonStream(stdoutWeb, stdinWeb);
 
   const connection = app.connect(stream);
-  await connection.closed;
-  await backend.close?.();
+  try {
+    await connection.closed;
+  } finally {
+    await mcp.close();
+    await backend.close?.();
+  }
 }
