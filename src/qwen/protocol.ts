@@ -267,7 +267,7 @@ export interface QwenBackend {
   createChat(modelId: string, chatType?: QwenChatType, projectId?: string): Promise<string>;
   /** Calls a chat.qwen.ai `/api/v2` endpoint and returns its `data` payload. */
   apiRequest?(method: QwenApiMethod, apiPath: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
-  listChats?(opts?: { page?: number }): Promise<QwenChatSummary[]>;
+  listChats?(opts?: { page?: number; signal?: AbortSignal }): Promise<QwenChatSummary[]>;
   getChatHistory?(chatId: string): Promise<QwenChatHistory>;
   downloadImage?(url: string): Promise<Buffer>;
   uploadFile?(file: { name: string; mime: string; data: Buffer; signal?: AbortSignal }): Promise<QwenUploadedFile>;

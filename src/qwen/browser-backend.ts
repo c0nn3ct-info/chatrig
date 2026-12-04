@@ -694,12 +694,13 @@ export class BrowserQwenBackend implements QwenBackend {
     return chatId;
   }
 
-  async listChats(opts?: { page?: number }): Promise<QwenChatSummary[]> {
+  async listChats(opts?: { page?: number; signal?: AbortSignal }): Promise<QwenChatSummary[]> {
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
     const pageNum = Math.max(1, Math.trunc(opts?.page ?? 1));
     const res = await this.fetchJsonInPage(
       page,
       `/api/v2/chats/?page=${pageNum}&exclude_project=true`,
+      { signal: opts?.signal },
     );
     if (res.status !== 200 || !res.json || typeof res.json !== "object") {
       throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
