@@ -1,4 +1,4 @@
-import { ensureQuotaServer } from "../qwen/quota-server.js";
+import { ensureHelperDaemon } from "../browser/daemon.js";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { Readable, Writable } from "node:stream";
@@ -1408,8 +1408,8 @@ export async function runAcpServer(
   },
 ): Promise<void> {
   redirectConsoleToStderr();
-  // Feeds T3 Code's usage bars (settings.usageLimitSources); never blocks startup.
-  void ensureQuotaServer().catch(() => {});
+  // Feeds T3 Code's usage bars and closes idle Chrome; never blocks startup.
+  void ensureHelperDaemon().catch(() => {});
 
   const backend: QwenBackend = isMockBackendEnabled()
     ? new MockQwenBackend()

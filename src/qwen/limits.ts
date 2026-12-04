@@ -74,6 +74,17 @@ export function parsePlan(data: unknown): QwenUsageLimits["plan"] {
   return { name: str(d.memberName) || type, type, expiresAt: num(d.expireTime) };
 }
 
+/** Limits from the credits, agent and plan account-service responses. */
+export function buildUsageLimits(raw: Array<{ name: string; data?: unknown; error?: string }>): QwenUsageLimits {
+  const part = (name: string) => raw.find((r) => r.name === name);
+  return {
+    plan: parsePlan(part("plan")?.data),
+    pools: parseCredits(part("credits")?.data),
+    agent: parseAgentUsage(part("agent")?.data),
+    errors: raw.filter((r) => r.error).map((r) => `${r.name}: ${r.error}`),
+  };
+}
+
 /** Whether Qwen reports that `model` cannot be used now (empty pool or daily cap reached). */
 export function modelLimitReached(limits: QwenUsageLimits, model: string): string | undefined {
   for (const pool of limits.pools) {
@@ -164,7 +175,7 @@ const clampPercent = (v: number) => Math.round(Math.min(100, Math.max(0, v)) * 1
 const iso = (ms: number | undefined) => (ms && Number.isFinite(ms) ? new Date(ms).toISOString() : undefined);
 
 /** Qwen Web limits in the shape of T3 Code's HTTP quota source response. */
-export function toT3Quota(limits: QwenUsageLimits, providerInstanceId?: string): T3QuotaResponse {
+export function toT3Quota(limits: QwenUsageLimits, providerInstanceId?: string, now = Date.now()): T3QuotaResponse {
   const windows: T3QuotaWindow[] = [];
   const push = (w: T3QuotaWindow) => {
     const resetsAt = w.resetsAt;
@@ -174,7 +185,8 @@ export function toT3Quota(limits: QwenUsageLimits, providerInstanceId?: string):
     if (pool.total > 0) {
       push({
         id: `pool:${pool.code}`,
-        kind: pool.code === "model_shared_usage" || pool.code === "daily_credits" ? "other" : "monthly",
+        // T3 has no daily kind: pools that renew within two days count as "other".
+        kind: pool.resetAt && pool.resetAt - now > 2 * 86_400_000 ? "monthly" : "other",
         label: `${pool.label} (${pool.balance}/${pool.total} left)`,
         usedPercent: clampPercent(((pool.total - pool.balance) / pool.total) * 100),
         resetsAt: iso(pool.resetAt),
@@ -186,7 +198,7 @@ export function toT3Quota(limits: QwenUsageLimits, providerInstanceId?: string):
         kind: m.scope.toUpperCase() === "WEEKLY" ? "weekly" : "other",
         label: `${m.model} ${m.scope.toLowerCase() || "daily"} limit`,
         usedPercent: clampPercent(m.usedPercent),
-        resetsAt: iso(m.refreshAt),
+        resetsAt: m.refreshAt && m.refreshAt > now ? iso(m.refreshAt) : undefined,
       });
     }
   }

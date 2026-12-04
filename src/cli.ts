@@ -675,11 +675,11 @@ async function main(): Promise<void> {
 
   program
     .command("quota-server")
-    .description("Serve Qwen Web limits to T3 Code as an HTTP quota source (started automatically by `acp`)")
+    .description("Helper daemon: serves Qwen Web limits to T3 Code and closes the harness Chrome when idle (started automatically)")
     .option("--port <port>", "TCP port", String(DEFAULT_QUOTA_PORT))
     .action(async (cmdOpts: { port: string }) => {
       const port = Number(cmdOpts.port);
-      const { url } = await startQuotaServer({ port: Number.isInteger(port) ? port : DEFAULT_QUOTA_PORT });
+      const { url } = await startQuotaServer({ port: Number.isInteger(port) ? port : DEFAULT_QUOTA_PORT, reapIdleBrowser: true });
       console.log(`Qwen Web quota source for T3 Code: ${url}?instance=qwen_web`);
     });
 

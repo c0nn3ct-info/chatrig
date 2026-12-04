@@ -27,6 +27,8 @@ export interface AcquiredBrowser {
   browser: Browser;
   cdpUrl: string;
   launchedNew: boolean;
+  /** Whether the harness launched this Chrome without a window. */
+  headless?: boolean;
   close(): Promise<void>;
 }
 
@@ -314,6 +316,7 @@ export async function acquireBrowser(opts?: {
           browser,
           cdpUrl: existing.cdpUrl,
           launchedNew: false,
+          headless: existing.headless,
           close: async () => {
             await browser.close().catch(() => {});
           },
@@ -383,6 +386,7 @@ export async function acquireBrowser(opts?: {
       browser,
       cdpUrl,
       launchedNew: true,
+      headless,
       close: async () => {
         await browser.close().catch(() => {});
       },

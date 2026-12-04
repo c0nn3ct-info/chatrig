@@ -25,7 +25,7 @@ describe("T3 quota source", () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it("maps Qwen limits to T3 windows", () => {
-    const quota = toT3Quota(limits, "qwen_web");
+    const quota = toT3Quota(limits, "qwen_web", Date.UTC(2026, 11, 4));
     expect(quota.version).toBe(1);
     const [account] = quota.accounts;
     expect(account).toMatchObject({ id: "qwen-web", label: "Qwen Web · Plus", providerInstanceId: "qwen_web" });

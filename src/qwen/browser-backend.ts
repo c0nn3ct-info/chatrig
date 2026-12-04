@@ -43,11 +43,23 @@ import {
 } from "./protocol.js";
 import { QwenMediaJobStore } from "./media-jobs.js";
 import { BrowserTabRegistry, findSessionTab, openSessionTab, runBrowserAction, type BrowserActionResult } from "./browser-tool.js";
-import { modelLimitReached, parseAgentUsage, parseCredits, parsePlan, saveLimitsCache, type QwenUsageLimits } from "./limits.js";
+import { buildUsageLimits, modelLimitReached, saveLimitsCache, type QwenUsageLimits } from "./limits.js";
+import { touchBrowserActivity } from "../browser/activity.js";
+import { ensureHelperDaemon } from "../browser/daemon.js";
+import {
+  DirectQwenClient,
+  ENTITLEMENT_HOST,
+  jwtExpiry,
+  MEMBER_HOST,
+  qwenCookies,
+  readSessionSnapshot,
+  USAGE_LIMIT_REQUESTS,
+  writeSessionSnapshot,
+  type AccountServiceRequest,
+  type JsonResponse,
+} from "./direct-client.js";
 import { parseBilling, UsageLedger, type QwenBilling, type UsageRecord } from "./usage-ledger.js";
 
-const ENTITLEMENT_HOST = "https://sg-entitlement.qwen.com";
-const MEMBER_HOST = "https://sg-member.qwen.com";
 import { putObjectWithSts, type OssStsCredentials } from "./oss.js";
 
 const MODELS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -151,6 +163,7 @@ export class BrowserQwenBackend implements QwenBackend {
   }
 
   private async ensureBrowser(): Promise<AcquiredBrowser> {
+    touchBrowserActivity();
     if (this.acquired && this.acquired.browser.isConnected()) {
       return this.acquired;
     }
@@ -158,8 +171,11 @@ export class BrowserQwenBackend implements QwenBackend {
       cdpUrl: this.cdpUrl,
       headless: this.headless,
       initialUrl: `${DEFAULT_QWEN_ORIGIN}/`,
-    }).then((acquired) => {
+    }).then(async (acquired) => {
       this.acquired = acquired;
+      // The helper daemon closes this Chrome again once it is idle.
+      if (acquired.launchedNew) void ensureHelperDaemon().catch(() => {});
+      await this.restoreRotatedCookies(acquired).catch(() => {});
       return acquired;
     }).finally(() => {
       this.connecting = undefined;
@@ -209,8 +225,88 @@ export class BrowserQwenBackend implements QwenBackend {
       }
     }
 
-    await this.assertPageNotBlocked(candidate);
+    try {
+      await this.assertPageNotBlocked(candidate);
+    } catch (err) {
+      throw await this.showWindowForUser(err as Error, candidate.url());
+    }
+    await this.saveSession(context, candidate).catch(() => {});
     return { context, page: candidate };
+  }
+
+  private sessionSavedAt = 0;
+
+  /**
+   * A sign-in or verification page needs a person. A headless harness Chrome is
+   * reopened with a window on the same profile so it can be completed there.
+   */
+  private async showWindowForUser(err: Error, url: string): Promise<Error> {
+    if (!(err instanceof VerificationRequiredError || err instanceof AuthRequiredError)) return err;
+    if (this.cdpUrl || !this.acquired?.headless) return err;
+    try {
+      await this.close();
+      this.acquired = await acquireBrowser({ headless: false, initialUrl: url });
+    } catch {
+      return err;
+    }
+    return new (err.constructor as new (message: string) => Error)(
+      `${err.message} A Chrome window is open now: complete the check there, then retry.`,
+    );
+  }
+
+  /**
+   * Saves the sign-in cookies and access token so limits, chat lists and history
+   * can be read without Chrome (see direct-client.ts). At most every 5 minutes.
+   */
+  private async saveSession(context: BrowserContext, page: Page): Promise<void> {
+    if (Date.now() - this.sessionSavedAt < 5 * 60_000) return;
+    const cookies = qwenCookies(await context.cookies());
+    if (!cookies.some((c) => c.name === "refresh_token")) return;
+    const { userAgent, token } = await page.evaluate(() => ({
+      userAgent: navigator.userAgent,
+      token: (window.localStorage?.getItem("token") ?? "").replace(/^"|"$/g, ""),
+    }));
+    const previous = readSessionSnapshot();
+    const pageExpiry = token ? jwtExpiry(token) ?? 0 : 0;
+    // Keep whichever access token lives longer: the page's or one renewed from Node.
+    const keepPrevious = Boolean(previous?.token) && (previous?.tokenExpiresAt ?? 0) > pageExpiry;
+    writeSessionSnapshot({
+      version: 1,
+      savedAt: Date.now(),
+      userAgent,
+      cookies,
+      ...(keepPrevious
+        ? { token: previous?.token, tokenExpiresAt: previous?.tokenExpiresAt }
+        : token ? { token, tokenExpiresAt: pageExpiry || undefined } : {}),
+      ...(previous?.chatApiBlockedUntil ? { chatApiBlockedUntil: previous.chatApiBlockedUntil } : {}),
+    });
+    this.sessionSavedAt = Date.now();
+  }
+
+  /** Copies a refresh token that Node renewed back into Chrome, so both stay signed in. */
+  private async restoreRotatedCookies(acquired: AcquiredBrowser): Promise<void> {
+    const snap = readSessionSnapshot();
+    if (!snap?.cookiesChangedAt || snap.cookiesChangedAt <= snap.savedAt) return;
+    const context = acquired.browser.contexts()[0];
+    const cookie = snap.cookies.find((c) => c.name === "refresh_token");
+    if (!context || !cookie) return;
+    await context.addCookies([{
+      name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path ?? "/",
+      expires: cookie.expires && cookie.expires > 0 ? cookie.expires : -1, httpOnly: true, secure: true, sameSite: "Lax",
+    }]);
+  }
+
+  /** Read-only chat API request: without Chrome when Qwen allows it, otherwise from the Qwen tab. */
+  private async fetchJson(
+    apiPath: string,
+    init?: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; signal?: AbortSignal },
+  ): Promise<JsonResponse> {
+    if ((init?.method ?? "GET") === "GET" && init?.body === undefined && !this.cdpUrl) {
+      const direct = await DirectQwenClient.load()?.chatApiGet(apiPath, init?.signal).catch(() => undefined);
+      if (direct) return direct;
+    }
+    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    return this.fetchJsonInPage(page, apiPath, init);
   }
 
   private async assertPageNotBlocked(page: Page): Promise<void> {
@@ -256,6 +352,7 @@ export class BrowserQwenBackend implements QwenBackend {
   ): Promise<void> {
     try {
       while (this.streamListeners.has(reqId)) {
+        touchBrowserActivity();
         const settledBeforeDrain = isEvaluateSettled();
         let events: unknown[];
         try {
@@ -692,8 +789,7 @@ export class BrowserQwenBackend implements QwenBackend {
     if (!apiPath.startsWith("/api/v2/")) {
       throw new QwenApiError(`Refusing to call a non-/api/v2 path: ${apiPath}`);
     }
-    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
-    const res = await this.fetchJsonInPage(page, apiPath, { method, body, signal });
+    const res = await this.fetchJson(apiPath, { method, body, signal });
     if (res.status !== 200 || !res.json || typeof res.json !== "object") {
       throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
     }
@@ -738,9 +834,18 @@ export class BrowserQwenBackend implements QwenBackend {
    * tab. They accept only the token and the web client's query parameters (CORS).
    */
   private async accountServiceRequests(
-    requests: Array<{ name: string; url: string; method: "GET" | "POST"; params?: Record<string, string>; body?: unknown }>,
+    requests: AccountServiceRequest[],
     signal?: AbortSignal,
   ): Promise<Array<{ name: string; data?: unknown; error?: string }>> {
+    // These services need only the token, so try without Chrome first.
+    const direct = this.cdpUrl ? undefined : DirectQwenClient.load();
+    if (direct) {
+      try {
+        return await direct.accountServiceRequests(requests, signal);
+      } catch {
+        // renew the session through the browser below
+      }
+    }
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
     // Refreshes the access token when it is about to expire.
     await this.fetchJsonInPage(page, "/api/v2/users/user/settings", { signal }).catch(() => {});
@@ -769,18 +874,7 @@ export class BrowserQwenBackend implements QwenBackend {
   }
 
   async getUsageLimits(signal?: AbortSignal): Promise<QwenUsageLimits> {
-    const raw = await this.accountServiceRequests([
-      { name: "credits", url: `${ENTITLEMENT_HOST}/api/entitlement/credits/query`, method: "GET" },
-      { name: "agent", url: `${ENTITLEMENT_HOST}/api/entitlement/agent/usage`, method: "GET" },
-      { name: "plan", url: `${MEMBER_HOST}/api/member/level/query`, method: "POST" },
-    ], signal);
-    const part = (name: string) => raw.find((r) => r.name === name);
-    const limits: QwenUsageLimits = {
-      plan: parsePlan(part("plan")?.data),
-      pools: parseCredits(part("credits")?.data),
-      agent: parseAgentUsage(part("agent")?.data),
-      errors: raw.filter((r) => r.error).map((r) => `${r.name}: ${r.error}`),
-    };
+    const limits = buildUsageLimits(await this.accountServiceRequests(USAGE_LIMIT_REQUESTS, signal));
     if (limits.pools.length) saveLimitsCache(limits);
     return limits;
   }
@@ -851,10 +945,8 @@ export class BrowserQwenBackend implements QwenBackend {
   }
 
   async listChats(opts?: { page?: number; signal?: AbortSignal }): Promise<QwenChatSummary[]> {
-    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
     const pageNum = Math.max(1, Math.trunc(opts?.page ?? 1));
-    const res = await this.fetchJsonInPage(
-      page,
+    const res = await this.fetchJson(
       `/api/v2/chats/?page=${pageNum}&exclude_project=true`,
       { signal: opts?.signal },
     );
@@ -868,7 +960,6 @@ export class BrowserQwenBackend implements QwenBackend {
   }
 
   async getChatHistory(chatId: string, opts?: QwenChatHistoryOptions): Promise<QwenChatHistory> {
-    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
     // Same pagination the web client uses on open; long chats are megabytes otherwise.
     const turns = Math.trunc(opts?.turns ?? 0);
     const hasLimit = Number.isFinite(turns) && turns > 0;
@@ -879,10 +970,7 @@ export class BrowserQwenBackend implements QwenBackend {
       if (opts?.olderCursor) query.set("cursor", opts.olderCursor);
     }
     const suffix = query.size ? `?${query}` : "";
-    const res = await this.fetchJsonInPage(
-      page,
-      `/api/v2/chats/${encodeURIComponent(chatId)}${suffix}`,
-    );
+    const res = await this.fetchJson(`/api/v2/chats/${encodeURIComponent(chatId)}${suffix}`);
     if (res.status !== 200 || !res.json || typeof res.json !== "object") {
       throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
     }
