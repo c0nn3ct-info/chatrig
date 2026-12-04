@@ -47,16 +47,16 @@ function connectTransport(server: McpServer, cwd: string) {
 }
 
 export class McpTools {
-  private readonly clients = new Set<Client>();
+  private readonly clients = new Map<Client, string | undefined>();
 
-  async discover(servers: McpServer[], cwd: string, signal?: AbortSignal): Promise<ExternalTool[]> {
+  async discover(servers: McpServer[], cwd: string, signal?: AbortSignal, owner?: string): Promise<ExternalTool[]> {
     const names = new Set<string>();
     const configured = servers.filter((server) => {
       if (names.has(server.name)) return false;
       names.add(server.name);
       return true;
     });
-    const lists = await Promise.all(configured.map((server) => this.discoverServer(server, cwd, signal)));
+    const lists = await Promise.all(configured.map((server) => this.discoverServer(server, cwd, signal, owner)));
     const tools = new Map<string, ExternalTool>();
     for (const tool of lists.flat()) {
       if (tools.has(tool.name)) {
@@ -67,9 +67,9 @@ export class McpTools {
     return [...tools.values()];
   }
 
-  private async discoverServer(server: McpServer, cwd: string, signal?: AbortSignal): Promise<ExternalTool[]> {
+  private async discoverServer(server: McpServer, cwd: string, signal?: AbortSignal, owner?: string): Promise<ExternalTool[]> {
     const client = new Client({ name: "qwen-web", version: "0.1.0" });
-    this.clients.add(client);
+    this.clients.set(client, owner);
     try {
       const transport = connectTransport(server, cwd);
       const discoverySignal = signal
@@ -136,9 +136,9 @@ export class McpTools {
     }
   }
 
-  async close(): Promise<void> {
-    const clients = [...this.clients];
-    this.clients.clear();
+  async close(owner?: string): Promise<void> {
+    const clients = [...this.clients].filter(([, scope]) => owner === undefined || scope === owner).map(([client]) => client);
+    for (const client of clients) this.clients.delete(client);
     await Promise.allSettled(clients.map((client) => client.close()));
   }
 }

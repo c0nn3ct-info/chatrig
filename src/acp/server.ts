@@ -3,19 +3,23 @@ import { Readable, Writable } from "node:stream";
 import path from "node:path";
 import * as acp from "@agentclientprotocol/sdk";
 import { AgentSession, type PermissionDecision } from "../agent/session.js";
+import { isToolFollowUp } from "../agent/history.js";
+import { ToolStreamFilter } from "../agent/tool-parser.js";
 import { McpTools } from "./mcp.js";
+import { SessionStore } from "./session-store.js";
 import { executeClientTerminal } from "./terminal.js";
 import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import {
   DEFAULT_PERMISSION_MODE,
   getCdpUrlOverride,
   getDefaultModelId,
+  getHarnessPaths,
   isMockBackendEnabled,
   type AgentPermissionMode,
   type QwenModelInfo,
   type ThinkingSetting,
 } from "../config.js";
-import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
+import { AuthRequiredError, QwenApiError, VerificationRequiredError } from "../errors.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "../qwen/browser-backend.js";
 import {
   asCompletionFile,
@@ -41,7 +45,10 @@ interface AcpSessionRecord {
   models: QwenModelInfo[];
   chats: QwenChatSummary[];
   activeAbort?: AbortController;
+  activeDone?: Promise<void>;
+  activePrompt?: string;
   configuring?: boolean;
+  closed?: boolean;
   notifyChain: Promise<void>;
 }
 
@@ -56,6 +63,10 @@ const ACP_COMMANDS: acp.AvailableCommand[] = [
   { name: "chats", description: "List recent Qwen Web chats." },
   { name: "resume", description: "Resume a Qwen Web chat.", input: { hint: "chat ID or number from /chats" } },
   { name: "new", description: "Start a fresh Qwen Web chat." },
+  { name: "history", description: "List conversation rewind points." },
+  { name: "rewind", description: "Rewind the conversation before a user turn.", input: { hint: "turn number, defaults to the last turn" } },
+  { name: "fork", description: "Start a new web chat from the current conversation.", input: { hint: "optional turn number" } },
+  { name: "steer", description: "Interrupt the current turn and continue with a new instruction.", input: { hint: "instruction" } },
 ];
 
 function redirectConsoleToStderr(): void {
@@ -305,6 +316,7 @@ function queueSessionUpdate(
   client: acp.AgentContext,
   update: acp.SessionUpdate,
 ): void {
+  if (record.closed) return;
   record.notifyChain = record.notifyChain
     .then(() =>
       client.notify(acp.methods.client.session.update, {
@@ -315,6 +327,21 @@ function queueSessionUpdate(
     .catch((err) => {
       process.stderr.write(`[qwen-web acp] Failed to send session/update: ${String(err)}\n`);
     });
+}
+
+function replaySessionHistory(record: AcpSessionRecord, client: acp.AgentContext): void {
+  for (const entry of record.session.snapshot().transcript) {
+    if (entry.role === "user" && isToolFollowUp(entry.content)) continue;
+    const filter = new ToolStreamFilter();
+    const content = entry.role === "user" ? entry.content : filter.push(entry.content) + filter.flush();
+    const images = entry.images?.map((url) => `![image](${url})`).join("\n");
+    const text = [content.trim(), images].filter(Boolean).join("\n\n");
+    if (text) queueSessionUpdate(record, client, {
+      sessionUpdate: entry.role === "user" ? "user_message_chunk" : "agent_message_chunk",
+      messageId: crypto.randomUUID(),
+      content: { type: "text", text },
+    });
+  }
 }
 
 async function maybeRefreshModelsInBackground(
@@ -438,6 +465,7 @@ async function configureSession(record: AcpSessionRecord, configId: string, val:
           ];
         }
         record.models = mergeCurrentModel(record.models, record.session.model);
+        replaySessionHistory(record, client);
       } catch (err) {
         throw acp.RequestError.internalError(
           { configId: configId, value: val },
@@ -475,7 +503,7 @@ async function runSlashCommand(
 ): Promise<string | undefined> {
   const match = /^\/([\w-]+)(?:\s+(.*))?$/s.exec(prompt.trim());
   const command = ACP_COMMANDS.find((item) => item.name === match?.[1]);
-  if (!command) return undefined;
+  if (!command || command.name === "steer") return undefined;
   let value = match?.[2]?.trim() ?? "";
   if (command.name === "models") {
     return [
@@ -491,6 +519,24 @@ async function runSlashCommand(
   }
   if (command.name === "web-mode" && !value) {
     return Object.entries(WEB_MODES).map(([id, mode]) => `${id} — ${mode.label}`).join("\n");
+  }
+  if (command.name === "history") {
+    const prompts = record.session.promptHistory();
+    return prompts.map((prompt, i) => `${i + 1}. ${prompt.replace(/\s+/g, " ")}`).join("\n")
+      || "This conversation has no rewind points.";
+  }
+  if (command.name === "rewind" || command.name === "fork") {
+    const turn = value ? Number(value) : undefined;
+    try {
+      if (command.name === "rewind") {
+        const prompt = record.session.rewind(turn);
+        return `Rewound before: ${prompt}\nWorkspace files are unchanged.`;
+      }
+      record.session.fork(turn);
+      return "The next request will start a new web chat with the retained context.";
+    } catch (err) {
+      return (err as Error).message;
+    }
   }
   if (command.input && !value) return `Usage: /${command.name} <${command.input.hint}>`;
 
@@ -522,12 +568,104 @@ export function createAcpAgentApp(opts: {
   webMode?: WebMode;
   videoModel?: VideoModel;
   imageModel?: string;
+  store?: SessionStore;
 }): acp.AgentApp {
   const { backend } = opts;
   const defaultModel = opts.defaultModel ?? getDefaultModelId();
   const sessions = new Map<string, AcpSessionRecord>();
   const mcp = opts.mcp ?? new McpTools();
+  const store = opts.store ?? new SessionStore();
   let terminalSupported = false;
+
+  async function createRecord(
+    id: string,
+    cwd: string,
+    requestedServers: acp.McpServer[],
+    signal: AbortSignal,
+    initial?: ReturnType<AgentSession["snapshot"]>,
+  ): Promise<AcpSessionRecord> {
+    const models = backend.kind === "mock" ? await backend.listModels(false) : readCachedModelsSync().models;
+    const model = initial?.model ?? (models.some((item) => item.id === defaultModel) ? defaultModel : models[0]?.id ?? defaultModel);
+    try {
+      const tools = await mcp.discover([...requestedServers, ...(opts.mcpServers ?? [])], cwd, signal, id);
+      signal.throwIfAborted();
+      const session = new AgentSession({
+        id, cwd, backend, model, tools,
+        thinking: opts.thinking, autoSearch: opts.autoSearch, mode: opts.mode ?? DEFAULT_PERMISSION_MODE,
+        maxSteps: opts.maxSteps, webMode: opts.webMode, videoModel: opts.videoModel ?? DEFAULT_VIDEO_MODEL,
+        imageModel: opts.imageModel,
+      });
+      if (initial) session.restore(initial);
+      return { session, models, chats: [], notifyChain: Promise.resolve() };
+    } catch (err) {
+      await mcp.close(id);
+      throw err;
+    }
+  }
+
+  const workspace = (cwd: string) => path.resolve(cwd || process.cwd());
+  const save = (record: AcpSessionRecord) => store.save(record.session.id, record.session.cwd, record.session.snapshot());
+  const ready = (record: AcpSessionRecord, client: acp.AgentContext, replay = false) => {
+    setImmediate(() => {
+      queueSessionUpdate(record, client, { sessionUpdate: "available_commands_update", availableCommands: ACP_COMMANDS });
+      if (replay) replaySessionHistory(record, client);
+    });
+  };
+  const config = (record: AcpSessionRecord) => ({
+    modes: buildSessionModeState(record.session.mode),
+    configOptions: buildConfigOptions(record.session, record.models, record.chats),
+  });
+  const loading = new Set<string>();
+
+  async function openExisting(
+    params: acp.LoadSessionRequest | acp.ResumeSessionRequest,
+    client: acp.AgentContext,
+    signal: AbortSignal,
+    replay: boolean,
+  ) {
+    const { sessionId } = params;
+    const cwd = workspace(params.cwd);
+    const live = sessions.get(sessionId);
+    if (loading.has(sessionId) || live?.activeAbort || live?.configuring || live?.closed) {
+      throw acp.RequestError.invalidParams(undefined, "Wait for the active session operation to finish.");
+    }
+    const saved = store.read(sessionId);
+    if (saved && saved.cwd !== cwd) {
+      throw acp.RequestError.invalidParams(undefined, "This session belongs to a different working directory.");
+    }
+    if (!saved && !/^[a-zA-Z0-9-]{1,80}$/.test(sessionId)) throw acp.RequestError.sessionNotFound(sessionId);
+    loading.add(sessionId);
+    if (live) live.configuring = true;
+    try {
+      if (live) {
+        await mcp.close(sessionId);
+        live.closed = true;
+        sessions.delete(sessionId);
+      }
+      const record = await createRecord(sessionId, cwd, params.mcpServers ?? [], signal, saved?.state);
+      try {
+        if (!saved) await record.session.attachChat(sessionId);
+        signal.throwIfAborted();
+        save(record);
+      } catch (err) {
+        await mcp.close(sessionId);
+        if (err instanceof QwenApiError && err.status === 404) {
+          throw acp.RequestError.sessionNotFound(sessionId);
+        }
+        throw err;
+      }
+      sessions.set(sessionId, record);
+      if (replay) {
+        replaySessionHistory(record, client);
+        await record.notifyChain;
+      }
+      ready(record, client);
+      return config(record);
+    } finally {
+      loading.delete(sessionId);
+      if (live) live.configuring = false;
+    }
+  }
 
   return acp
     .agent({ name: "qwen-web" })
@@ -539,7 +677,8 @@ export function createAcpAgentApp(opts: {
       return {
         protocolVersion: acp.PROTOCOL_VERSION,
         agentCapabilities: {
-          loadSession: false,
+          loadSession: true,
+          sessionCapabilities: { list: {}, resume: {}, close: {} },
           mcpCapabilities: { http: true, sse: true },
           promptCapabilities: {
             embeddedContext: true,
@@ -555,56 +694,63 @@ export function createAcpAgentApp(opts: {
       };
     })
     .onRequest(acp.methods.agent.session.new, async ({ params, client, signal }) => {
-      const models =
-        backend.kind === "mock"
-          ? await backend.listModels(false)
-          : readCachedModelsSync().models;
-
-      const selectedModel = models.some((m) => m.id === defaultModel)
-        ? defaultModel
-        : (models[0]?.id ?? defaultModel);
-
       const sessionId = `qwen_${crypto.randomUUID().slice(0, 12)}`;
-      const cwd = params.cwd || process.cwd();
-      const tools = await mcp.discover([...params.mcpServers, ...(opts.mcpServers ?? [])], cwd, signal);
-      signal.throwIfAborted();
-      const session = new AgentSession({
-        id: sessionId,
-        cwd,
-        backend,
-        model: selectedModel,
-        thinking: opts.thinking,
-        autoSearch: opts.autoSearch,
-        mode: opts.mode ?? DEFAULT_PERMISSION_MODE,
-        maxSteps: opts.maxSteps,
-        webMode: opts.webMode,
-        videoModel: opts.videoModel ?? DEFAULT_VIDEO_MODEL,
-        imageModel: opts.imageModel,
-        tools,
-      });
-      const resume = opts.resume ?? (opts.continueLatest ? (await backend.listChats?.())?.[0]?.id : undefined);
-      if (resume) await session.attachChat(resume, opts.webMode);
-      else if (opts.continueLatest) throw acp.RequestError.invalidParams(undefined, "No existing Qwen Web chats found.");
-
-      const record: AcpSessionRecord = {
-        session,
-        models,
-        chats: [],
-        notifyChain: Promise.resolve(),
-      };
+      const record = await createRecord(sessionId, workspace(params.cwd), params.mcpServers, signal);
+      let resume = opts.resume;
+      try {
+        if (!resume && opts.continueLatest) resume = (await backend.listChats?.())?.[0]?.id;
+        if (resume) await record.session.attachChat(resume, opts.webMode);
+        else if (opts.continueLatest) throw acp.RequestError.invalidParams(undefined, "No existing Qwen Web chats found.");
+        save(record);
+      } catch (err) {
+        await mcp.close(sessionId);
+        throw err;
+      }
       sessions.set(sessionId, record);
-
       void maybeRefreshModelsInBackground(record, backend, client);
-      setImmediate(() => queueSessionUpdate(record, client, {
-        sessionUpdate: "available_commands_update",
-        availableCommands: ACP_COMMANDS,
+      ready(record, client, Boolean(resume));
+      return { sessionId, ...config(record) };
+    })
+    .onRequest(acp.methods.agent.session.list, async ({ params }) => {
+      const page = params?.cursor == null ? 1 : Number(params.cursor);
+      if (!Number.isSafeInteger(page) || page < 1) throw acp.RequestError.invalidParams();
+      const cwd = workspace(params?.cwd ?? process.cwd());
+      const all = store.list();
+      const saved = params?.cwd ? all.filter(({ entry }) => entry.cwd === cwd) : all;
+      const known = new Set([...all.map(({ id }) => id), ...saved.map(({ entry }) => entry.state.chatId)]);
+      const local = page === 1 ? saved.map(({ id, entry }) => ({
+        sessionId: id, cwd: entry.cwd, updatedAt: entry.updatedAt,
+        title: entry.state.checkpoints[0]?.prompt ?? "New Qwen Web chat",
+      })) : [];
+      let web: QwenChatSummary[];
+      try {
+        web = await backend.listChats?.({ page }) ?? [];
+      } catch (err) {
+        if (local.length && (err instanceof AuthRequiredError || err instanceof VerificationRequiredError)) {
+          return { sessions: local };
+        }
+        throw err;
+      }
+      const online = web.filter(({ id }) => !known.has(id)).map((chat) => ({
+        sessionId: chat.id, cwd, title: chat.title,
+        updatedAt: chat.updatedAt && Number.isFinite(chat.updatedAt) ? new Date(chat.updatedAt * 1000).toISOString() : undefined,
       }));
-
-      return {
-        sessionId,
-        modes: buildSessionModeState(session.mode),
-        configOptions: buildConfigOptions(session, models, record.chats),
-      };
+      const sessionsByDate = [...local, ...online].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+      return { sessions: sessionsByDate, nextCursor: web.length ? String(page + 1) : undefined };
+    })
+    .onRequest(acp.methods.agent.session.load, ({ params, client, signal }) => openExisting(params, client, signal, true))
+    .onRequest(acp.methods.agent.session.resume, ({ params, client, signal }) => openExisting(params, client, signal, false))
+    .onRequest(acp.methods.agent.session.close, async ({ params }) => {
+      const record = sessions.get(params.sessionId);
+      if (!record) return {};
+      if (record.configuring) throw acp.RequestError.invalidParams(undefined, "Wait for the active session operation to finish.");
+      record.configuring = true;
+      record.activeAbort?.abort();
+      await record.activeDone;
+      record.closed = true;
+      sessions.delete(params.sessionId);
+      await mcp.close(params.sessionId);
+      return {};
     })
     .onRequest(acp.methods.agent.session.setConfigOption, async ({ params, client }) => {
       const record = sessions.get(params.sessionId);
@@ -629,6 +775,7 @@ export function createAcpAgentApp(opts: {
       record.configuring = true;
       try {
         await configureSession(record, params.configId, val, client);
+        save(record);
       } finally {
         record.configuring = false;
       }
@@ -656,6 +803,7 @@ export function createAcpAgentApp(opts: {
         );
       }
       record.session.mode = params.modeId as AgentPermissionMode;
+      save(record);
       queueSessionUpdate(record, client, {
         sessionUpdate: "current_mode_update",
         currentModeId: record.session.mode,
@@ -672,19 +820,45 @@ export function createAcpAgentApp(opts: {
       if (!record) {
         throw acp.RequestError.sessionNotFound(params.sessionId);
       }
-      if (record.activeAbort || record.configuring) {
+      if (record.configuring || record.closed) {
         throw acp.RequestError.invalidParams(undefined, "Wait for the active session operation to finish.");
       }
-
+      const text = promptBlocksToText(params.prompt);
+      const control = params.prompt.every((block) => block.type === "text")
+        ? /^\/([\w-]+)(?:\s+(.*))?$/s.exec(text.trim())
+        : null;
+      const command = ACP_COMMANDS.find(({ name }) => name === control?.[1]);
+      const isSteer = command?.name === "steer";
+      if (isSteer && !control?.[2]?.trim()) {
+        throw acp.RequestError.invalidParams(undefined, "Usage: /steer <instruction>.");
+      }
+      const previous = record.activeDone;
+      if (previous && command && !isSteer) {
+        throw acp.RequestError.invalidParams(undefined, "Wait for the active turn or cancel it before running this command.");
+      }
+      const previousPrompt = record.activePrompt;
       const ac = new AbortController();
+      const instruction = isSteer ? control![2].trim() : text;
+      if (signal.aborted) return { stopReason: "cancelled" as const };
+      record.activeAbort?.abort();
       record.activeAbort = ac;
+      record.activePrompt = instruction;
+      let settle!: () => void;
+      record.activeDone = new Promise<void>((resolve) => { settle = resolve; });
       const onReqAbort = () => ac.abort();
       if (signal.aborted) ac.abort();
       else signal.addEventListener("abort", onReqAbort, { once: true });
 
       try {
-        if (!ac.signal.aborted && params.prompt.every((block) => block.type === "text")) {
-          const reply = await runSlashCommand(promptBlocksToText(params.prompt), record, client);
+        if (previous) {
+          await previous;
+          // Let the predecessor's ACP response reach the client before emitting
+          // updates under the same session ID for the replacement prompt.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        if (ac.signal.aborted) return { stopReason: "cancelled" as const };
+        if (command && !isSteer) {
+          const reply = await runSlashCommand(text, record, client);
           if (reply !== undefined) {
             queueSessionUpdate(record, client, {
               sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply },
@@ -694,7 +868,10 @@ export function createAcpAgentApp(opts: {
           }
         }
         const { files, notes } = await uploadPromptFiles(record.session.backend, params.prompt, ac.signal);
-        const userText = [promptBlocksToText(params.prompt), ...notes].filter(Boolean).join("\n\n");
+        const steerText = previous && previousPrompt
+          ? `# Interrupted request\n${previousPrompt}\n\n# Latest user instruction\n${instruction}`
+          : instruction;
+        const userText = [steerText, ...notes].filter(Boolean).join("\n\n");
         const result = await record.session.runTurn(
           userText,
           {
@@ -828,6 +1005,10 @@ export function createAcpAgentApp(opts: {
         }
         return { stopReason: "end_turn" as const };
       } catch (err) {
+        if (ac.signal.aborted) {
+          await record.notifyChain;
+          return { stopReason: "cancelled" as const };
+        }
         if (err instanceof AuthRequiredError || err instanceof VerificationRequiredError) {
           queueSessionUpdate(record, client, {
             sessionUpdate: "agent_message_chunk",
@@ -840,16 +1021,18 @@ export function createAcpAgentApp(opts: {
           return { stopReason: "end_turn" as const };
         }
 
-        if (ac.signal.aborted) {
-          await record.notifyChain;
-          return { stopReason: "cancelled" as const };
-        }
-
         throw acp.RequestError.internalError(undefined, (err as Error).message);
       } finally {
         signal.removeEventListener("abort", onReqAbort);
-        if (record.activeAbort === ac) {
-          record.activeAbort = undefined;
+        try {
+          save(record);
+        } finally {
+          if (record.activeAbort === ac) {
+            record.activeAbort = undefined;
+            record.activePrompt = undefined;
+            record.activeDone = undefined;
+          }
+          settle();
         }
       }
     })
@@ -860,7 +1043,7 @@ export function createAcpAgentApp(opts: {
 }
 
 export async function runAcpServer(
-  opts?: Omit<Parameters<typeof createAcpAgentApp>[0], "backend" | "mcp"> & {
+  opts?: Omit<Parameters<typeof createAcpAgentApp>[0], "backend" | "mcp" | "store"> & {
     cdpUrl?: string;
     headless?: boolean;
   },
@@ -872,7 +1055,9 @@ export async function runAcpServer(
     : new BrowserQwenBackend({ cdpUrl: opts?.cdpUrl, headless: opts?.headless });
 
   const mcp = new McpTools();
-  const app = createAcpAgentApp({ ...opts, backend, mcp });
+  const persistent = backend.kind === "browser" || process.env.QWEN_HARNESS_HOME;
+  const store = new SessionStore(persistent ? path.join(getHarnessPaths().home, "sessions") : undefined);
+  const app = createAcpAgentApp({ ...opts, backend, mcp, store });
 
   const stdoutWeb = Writable.toWeb(process.stdout) as unknown as WritableStream<Uint8Array>;
   const stdinWeb = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>;

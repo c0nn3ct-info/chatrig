@@ -1333,7 +1333,8 @@ export class MockQwenBackend implements QwenBackend {
     return id;
   }
 
-  async listChats(): Promise<QwenChatSummary[]> {
+  async listChats(opts?: { page?: number }): Promise<QwenChatSummary[]> {
+    if ((opts?.page ?? 1) > 1) return [];
     return [...this.chats.values()].map((c) => ({
       id: c.id,
       title: c.title,
@@ -1441,7 +1442,7 @@ export class MockQwenBackend implements QwenBackend {
       return result;
     };
 
-    const content = params.content;
+    const content = params.content.split("\n# Latest user instruction\n").at(-1) ?? params.content;
 
     if (params.chatType === "t2i" || params.chatType === "image_edit" || content.includes("[GENERATE_IMAGE]")) {
       const result: QwenTurnResult = {

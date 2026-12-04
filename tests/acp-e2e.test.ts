@@ -169,7 +169,7 @@ describe("qwen-web acp end-to-end", () => {
     expect(stderrLogs.join("")).not.toContain("UnhandledPromiseRejection");
   }, 20_000);
 
-  it("resumes an existing chat via the chat config option and renders generated images", async () => {
+  it("lists, loads and continues an existing chat over stdio and renders generated images", async () => {
     const cwd = makeTempDir();
     const child = spawn(BIN_PATH, ["acp"], {
       cwd,
@@ -204,27 +204,22 @@ describe("qwen-web acp end-to-end", () => {
           clientInfo: { name: "vitest", version: "1.0.0" },
         });
 
-        const sessionRes = await agent.request(acp.methods.agent.session.new, {
-          cwd,
-          mcpServers: [],
-        });
-        const chatOpt = sessionRes.configOptions?.find((o) => o.id === "chat");
-        expect(chatOpt).toBeDefined();
-        expect(chatOpt?.type === "select" && chatOpt.currentValue).toBe("");
-
-        const resumeRes = await agent.request(acp.methods.agent.session.setConfigOption, {
-          sessionId: sessionRes.sessionId,
-          configId: "chat",
-          value: "mock-existing-chat",
-        });
-        const resumedChatOpt = resumeRes.configOptions.find((o) => o.id === "chat");
+        const listed = await agent.request(acp.methods.agent.session.list, { cwd });
+        const sessionId = listed.sessions[0].sessionId;
+        expect(sessionId).toBe("mock-existing-chat");
+        const resumeRes = await agent.request(acp.methods.agent.session.load, { sessionId, cwd, mcpServers: [] });
+        const resumedChatOpt = resumeRes.configOptions?.find((o) => o.id === "chat");
         expect(resumedChatOpt?.type === "select" && resumedChatOpt.currentValue).toBe("mock-existing-chat");
-        const resumedModelOpt = resumeRes.configOptions.find((o) => o.id === "model");
+        const resumedModelOpt = resumeRes.configOptions?.find((o) => o.id === "model");
         expect(resumedModelOpt?.type === "select" && resumedModelOpt.currentValue).toBe("qwen3.7-plus");
+        expect(updates.map(({ update }) => update)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "previous question" } }),
+          expect.objectContaining({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "previous answer" } }),
+        ]));
 
         updates.length = 0;
         const promptRes = await agent.request(acp.methods.agent.session.prompt, {
-          sessionId: sessionRes.sessionId,
+          sessionId,
           prompt: [{ type: "text", text: "continue the previous topic" }],
         });
         expect(promptRes.stopReason).toBe("end_turn");
@@ -236,13 +231,13 @@ describe("qwen-web acp end-to-end", () => {
 
         // New chat + image generation marker: images must arrive as markdown chunks
         await agent.request(acp.methods.agent.session.setConfigOption, {
-          sessionId: sessionRes.sessionId,
+          sessionId,
           configId: "chat",
           value: "",
         });
         updates.length = 0;
         const imgRes = await agent.request(acp.methods.agent.session.prompt, {
-          sessionId: sessionRes.sessionId,
+          sessionId,
           prompt: [{ type: "text", text: "[GENERATE_IMAGE] a red circle" }],
         });
         expect(imgRes.stopReason).toBe("end_turn");

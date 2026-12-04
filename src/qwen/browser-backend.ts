@@ -1252,6 +1252,17 @@ export class BrowserQwenBackend implements QwenBackend {
     signal?.removeEventListener("abort", onAbort);
 
     if (wasAborted || signal?.aborted) {
+      if (acc.responseId && !acc.done) {
+        await this.fetchJsonInPage(
+          page,
+          `/api/v2/chat/completions/stop?chat_id=${encodeURIComponent(params.chatId)}`,
+          {
+            method: "POST",
+            body: { chat_id: params.chatId, response_id: acc.responseId },
+            signal: AbortSignal.timeout(3_000),
+          },
+        ).catch(() => {});
+      }
       return acc.result(true);
     }
     if (bridgeError) {

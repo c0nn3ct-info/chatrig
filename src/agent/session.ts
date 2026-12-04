@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { DEFAULT_PERMISSION_MODE, type AgentPermissionMode, type ThinkingSetting } from "../config.js";
-import { AuthRequiredError, QwenApiError, VerificationRequiredError } from "../errors.js";
+import { QwenApiError } from "../errors.js";
 import {
   DEFAULT_IMAGE_MODEL,
   DEFAULT_IMAGE_SIZE,
@@ -12,6 +12,7 @@ import {
 } from "../qwen/protocol.js";
 import { DEFAULT_VIDEO_MODEL, WEB_MODES, type VideoModel, type WebMode } from "../qwen/web-modes.js";
 import { buildAgentSystemPreamble, buildToolFollowUpMessage } from "./prompt.js";
+import { isToolFollowUp, visibleUserText, type ConversationCheckpoint, type ConversationState, type TranscriptEntry } from "./history.js";
 import { extractToolCalls, ToolStreamFilter } from "./tool-parser.js";
 import {
   describeToolCall,
@@ -85,11 +86,6 @@ export interface AgentSessionOptions {
   imageModel?: string;
 }
 
-interface TranscriptEntry {
-  role: "user" | "assistant";
-  content: string;
-}
-
 export class AgentSession {
   readonly id: string;
   readonly cwd: string;
@@ -111,6 +107,7 @@ export class AgentSession {
   private chatModel?: string;
   private initializedPreamble = false;
   private transcript: TranscriptEntry[] = [];
+  private checkpoints: ConversationCheckpoint[] = [];
   private readonly externalTools: Map<string, ExternalTool>;
   private readonly permissionDecisions = new Map<string, boolean>();
   private preambleMode?: AgentPermissionMode;
@@ -140,6 +137,73 @@ export class AgentSession {
     this.imageSize = DEFAULT_IMAGE_SIZE;
     this.initializedPreamble = false;
     this.transcript = [];
+    this.checkpoints = [];
+  }
+
+  private position() {
+    return { chatId: this.chatId, chatModel: this.chatModel, responseId: this.lastResponseId, chatType: this.chatType };
+  }
+
+  snapshot(): ConversationState {
+    return {
+      ...this.position(),
+      model: this.model, thinking: this.thinking, autoSearch: this.autoSearch, mode: this.mode,
+      webMode: this.webMode, videoModel: this.videoModel, imageModel: this.imageModel, imageSize: this.imageSize,
+      transcript: [...this.transcript], checkpoints: [...this.checkpoints], turnCounter: this.turnCounter,
+    };
+  }
+
+  restore(state: ConversationState): void {
+    this.chatId = state.chatId;
+    this.chatModel = state.chatModel;
+    this.lastResponseId = state.responseId;
+    this.chatType = state.chatType;
+    this.model = state.model;
+    this.thinking = state.thinking;
+    this.autoSearch = state.autoSearch;
+    this.mode = state.mode;
+    this.webMode = state.webMode;
+    this.videoModel = state.videoModel;
+    this.imageModel = state.imageModel;
+    this.imageSize = state.imageSize;
+    this.turnCounter = state.turnCounter;
+    this.transcript = [...state.transcript];
+    this.checkpoints = [...state.checkpoints];
+    // Model-facing tools may be different after a reconnect.
+    this.initializedPreamble = false;
+  }
+
+  promptHistory(): string[] {
+    return this.checkpoints.map((entry) => entry.prompt);
+  }
+
+  rewind(turn: number = this.checkpoints.length): string {
+    const checkpoint = this.checkpoints[turn - 1];
+    if (!checkpoint || !Number.isSafeInteger(turn)) {
+      throw new Error("Choose a turn number from /history.");
+    }
+    this.transcript.length = checkpoint.offset;
+    this.checkpoints.length = turn - 1;
+    this.chatId = checkpoint.responseId ? checkpoint.chatId : undefined;
+    this.chatModel = checkpoint.responseId ? checkpoint.chatModel : undefined;
+    this.lastResponseId = checkpoint.responseId;
+    this.chatType = checkpoint.chatType;
+    this.initializedPreamble = false;
+    return checkpoint.prompt;
+  }
+
+  fork(turn?: number): void {
+    if (this.webMode !== "chat" || this.chatType !== "t2t") {
+      throw new Error("Switch to Coding agent mode to fork the conversation with its text history.");
+    }
+    if (turn !== undefined) this.rewind(turn);
+    this.chatId = undefined;
+    this.chatModel = undefined;
+    this.lastResponseId = null;
+    this.initializedPreamble = false;
+    this.checkpoints = this.checkpoints.map((checkpoint) => ({
+      ...checkpoint, chatId: undefined, chatModel: undefined, responseId: null,
+    }));
   }
 
   setWebMode(mode: WebMode): void {
@@ -176,7 +240,13 @@ export class AgentSession {
       this.chatModel = this.model;
     }
     this.lastResponseId = history.currentResponseIds[0] ?? history.currentId;
-    this.transcript = history.messages.map((m) => ({ role: m.role, content: m.content }));
+    this.transcript = history.messages.map((m) => ({
+      role: m.role, content: m.role === "user" ? visibleUserText(m.content) : m.content, images: m.images,
+    }));
+    this.checkpoints = history.messages.flatMap((message, offset) => {
+      if (message.role !== "user" || isToolFollowUp(message.content)) return [];
+      return [{ ...this.position(), responseId: message.parentId, offset, prompt: visibleUserText(message.content).slice(0, 240) }];
+    });
 
     if (this.chatType !== "t2t") {
       this.initializedPreamble = true;
@@ -315,52 +385,13 @@ export class AgentSession {
       }
       return outcome;
     } catch (err) {
-      // A web tool may already have queued a paid or asynchronous operation.
-      if (webOnly) throw err;
-      if (
-        err instanceof AuthRequiredError ||
-        err instanceof VerificationRequiredError ||
-        signal?.aborted
-      ) {
-        if (!this.initializedPreamble) {
-          this.chatId = undefined;
-          this.chatModel = undefined;
-          this.lastResponseId = null;
-        }
-        throw err;
-      }
-
-      // If reusing an existing chat failed (e.g. deleted chat or upstream reset), spin up a fresh chat with replay context once
-      if (hadExistingChat) {
+      // Keep the selected web conversation if a continuation or stop races with
+      // Qwen. A second chat would hide the failure and lose the remote history.
+      if (!webOnly && !hadExistingChat && !this.lastResponseId && !signal?.aborted) {
         this.chatId = undefined;
         this.chatModel = undefined;
-        this.lastResponseId = null;
         this.initializedPreamble = false;
-        const freshChatId = await this.backend.createChat(this.model, this.chatType);
-        this.chatId = freshChatId;
-        this.chatModel = this.model;
-        const replayContent = this.formatContextReplayPrompt(messageText);
-        try {
-          const outcome = await runStream(freshChatId, null, replayContent);
-          this.initializedPreamble = true;
-          this.preambleMode = this.mode;
-          if (outcome.res.responseId) {
-            this.lastResponseId = outcome.res.responseId;
-          }
-          return outcome;
-        } catch (retryErr) {
-          this.chatId = undefined;
-          this.chatModel = undefined;
-          this.lastResponseId = null;
-          this.initializedPreamble = false;
-          throw retryErr;
-        }
       }
-
-      this.chatId = undefined;
-      this.chatModel = undefined;
-      this.lastResponseId = null;
-      this.initializedPreamble = false;
       throw err;
     }
   }
@@ -419,6 +450,9 @@ export class AgentSession {
     opts?: { files?: QwenCompletionFile[] },
   ): Promise<AgentTurnResult> {
     this.turnCounter += 1;
+    if (!signal?.aborted) {
+      this.checkpoints.push({ ...this.position(), offset: this.transcript.length, prompt: userPrompt.slice(0, 240) });
+    }
     let nextMessage = userPrompt;
     let pendingFiles = opts?.files;
     let aggregatedText = "";
@@ -458,7 +492,7 @@ export class AgentSession {
       }
 
       this.transcript.push({ role: "user", content: nextMessage });
-      this.transcript.push({ role: "assistant", content: res.answer });
+      this.transcript.push({ role: "assistant", content: res.answer, images: res.images });
 
       if (res.aborted || signal?.aborted) {
         return {
