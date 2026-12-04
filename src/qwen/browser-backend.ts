@@ -43,7 +43,7 @@ import {
 } from "./protocol.js";
 import { QwenMediaJobStore } from "./media-jobs.js";
 import { BrowserTabRegistry, findSessionTab, openSessionTab, runBrowserAction, type BrowserActionResult } from "./browser-tool.js";
-import { modelLimitReached, parseAgentUsage, parseCredits, parsePlan, type QwenUsageLimits } from "./limits.js";
+import { modelLimitReached, parseAgentUsage, parseCredits, parsePlan, saveLimitsCache, type QwenUsageLimits } from "./limits.js";
 import { parseBilling, UsageLedger, type QwenBilling, type UsageRecord } from "./usage-ledger.js";
 
 const ENTITLEMENT_HOST = "https://sg-entitlement.qwen.com";
@@ -775,12 +775,14 @@ export class BrowserQwenBackend implements QwenBackend {
       { name: "plan", url: `${MEMBER_HOST}/api/member/level/query`, method: "POST" },
     ], signal);
     const part = (name: string) => raw.find((r) => r.name === name);
-    return {
+    const limits: QwenUsageLimits = {
       plan: parsePlan(part("plan")?.data),
       pools: parseCredits(part("credits")?.data),
       agent: parseAgentUsage(part("agent")?.data),
       errors: raw.filter((r) => r.error).map((r) => `${r.name}: ${r.error}`),
     };
+    if (limits.pools.length) saveLimitsCache(limits);
+    return limits;
   }
 
   async getBilling(signal?: AbortSignal): Promise<QwenBilling> {

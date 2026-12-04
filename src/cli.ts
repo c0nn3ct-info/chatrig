@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { DEFAULT_QUOTA_PORT, startQuotaServer } from "./qwen/quota-server.js";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import readline from "node:readline/promises";
@@ -670,6 +671,16 @@ async function main(): Promise<void> {
         projectId: rootOpts.project,
         sandbox: rootOpts.sandbox ? parseSandboxMode(rootOpts.sandbox) : undefined,
       });
+    });
+
+  program
+    .command("quota-server")
+    .description("Serve Qwen Web limits to T3 Code as an HTTP quota source (started automatically by `acp`)")
+    .option("--port <port>", "TCP port", String(DEFAULT_QUOTA_PORT))
+    .action(async (cmdOpts: { port: string }) => {
+      const port = Number(cmdOpts.port);
+      const { url } = await startQuotaServer({ port: Number.isInteger(port) ? port : DEFAULT_QUOTA_PORT });
+      console.log(`Qwen Web quota source for T3 Code: ${url}?instance=qwen_web`);
     });
 
   program

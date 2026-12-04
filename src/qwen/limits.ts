@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 // Qwen Web account limits, read the way the web client's Usage & billing page
 // does: entitlements (credit pools, per-model daily caps), agent credits and
 // the membership plan.
@@ -106,4 +110,102 @@ export function formatLimits(limits: QwenUsageLimits): string {
   }
   if (limits.errors.length) lines.push(`Not available: ${limits.errors.join("; ")}`);
   return lines.join("\n") || "Qwen Web returned no limit information.";
+}
+
+// ---- Limits cache and T3 Code quota source ----
+// T3 Code polls "HTTP quota sources" (settings.usageLimitSources, kind "http")
+// and draws their windows as usage bars next to the provider. qwen-web serves
+// one from `qwen-web quota-server`; every limits read also refreshes a cache so
+// the bars stay current without extra Qwen requests.
+
+export interface LimitsCache {
+  fetchedAt: number;
+  limits: QwenUsageLimits;
+}
+
+export function limitsCachePath(): string {
+  const home = process.env.QWEN_HARNESS_HOME?.trim() || path.join(os.homedir(), ".qwen-browser-harness");
+  return path.join(home, "limits-cache.json");
+}
+
+export function saveLimitsCache(limits: QwenUsageLimits, now = Date.now()): void {
+  try {
+    const file = limitsCachePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify({ fetchedAt: now, limits } satisfies LimitsCache), { mode: 0o600 });
+  } catch {
+    // the cache is best effort
+  }
+}
+
+export function readLimitsCache(): LimitsCache | undefined {
+  try {
+    const cache = JSON.parse(fs.readFileSync(limitsCachePath(), "utf8")) as LimitsCache;
+    return typeof cache.fetchedAt === "number" && Array.isArray(cache.limits?.pools) ? cache : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface T3QuotaWindow {
+  id: string;
+  kind: "session" | "weekly" | "monthly" | "other";
+  label: string;
+  usedPercent: number;
+  resetsAt?: string;
+}
+
+export interface T3QuotaResponse {
+  version: 1;
+  accounts: Array<{ id: string; label: string; providerInstanceId?: string; windows: T3QuotaWindow[] }>;
+}
+
+const clampPercent = (v: number) => Math.round(Math.min(100, Math.max(0, v)) * 10) / 10;
+const iso = (ms: number | undefined) => (ms && Number.isFinite(ms) ? new Date(ms).toISOString() : undefined);
+
+/** Qwen Web limits in the shape of T3 Code's HTTP quota source response. */
+export function toT3Quota(limits: QwenUsageLimits, providerInstanceId?: string): T3QuotaResponse {
+  const windows: T3QuotaWindow[] = [];
+  const push = (w: T3QuotaWindow) => {
+    const resetsAt = w.resetsAt;
+    windows.push(resetsAt ? w : { id: w.id, kind: w.kind, label: w.label, usedPercent: w.usedPercent });
+  };
+  for (const pool of limits.pools) {
+    if (pool.total > 0) {
+      push({
+        id: `pool:${pool.code}`,
+        kind: pool.code === "model_shared_usage" || pool.code === "daily_credits" ? "other" : "monthly",
+        label: `${pool.label} (${pool.balance}/${pool.total} left)`,
+        usedPercent: clampPercent(((pool.total - pool.balance) / pool.total) * 100),
+        resetsAt: iso(pool.resetAt),
+      });
+    }
+    for (const m of pool.perModel) {
+      push({
+        id: `model:${pool.code}:${m.model}`,
+        kind: m.scope.toUpperCase() === "WEEKLY" ? "weekly" : "other",
+        label: `${m.model} ${m.scope.toLowerCase() || "daily"} limit`,
+        usedPercent: clampPercent(m.usedPercent),
+        resetsAt: iso(m.refreshAt),
+      });
+    }
+  }
+  if (limits.agent) {
+    push({
+      id: "agent",
+      kind: "other",
+      label: "Agent mode / Deep Research",
+      usedPercent: clampPercent(100 - limits.agent.remainingPercent),
+      resetsAt: iso(limits.agent.resetAt),
+    });
+  }
+  return {
+    version: 1,
+    accounts: [{
+      id: "qwen-web",
+      label: limits.plan ? `Qwen Web · ${limits.plan.name}` : "Qwen Web",
+      ...(providerInstanceId ? { providerInstanceId } : {}),
+      windows,
+    }],
+  };
 }
