@@ -40,6 +40,7 @@ const VALID_MODES: AgentPermissionMode[] = [
 ];
 
 const VALID_THINKING: ThinkingSetting[] = ["enabled", "auto", "disabled"];
+const WORKSPACE_CHOICES_TIMEOUT_MS = 8_000;
 
 interface AcpSessionRecord {
   session: AgentSession;
@@ -417,45 +418,51 @@ function listWorkspaceChats(backend: QwenBackend, projectId?: string, signal?: A
     : backend.listChats?.({ signal }) ?? Promise.resolve([]);
 }
 
-async function refreshWorkspaceChoices(record: AcpSessionRecord, signal: AbortSignal): Promise<boolean> {
+async function refreshWorkspaceChoices(
+  record: AcpSessionRecord,
+  signal: AbortSignal,
+  onChange: () => void,
+): Promise<void> {
   const { backend, projectId } = record.session;
   if (backend.kind === "browser") {
     // The settings probe should not launch Chrome just to fill a picker.
     const target = getCdpUrlOverride() ?? readSavedBrowserState()?.cdpUrl;
-    if (!target || !(await probeCdpEndpoint(target, 1_000))) return false;
+    if (!target || !(await probeCdpEndpoint(target, 1_000))) return;
   }
-  if (signal.aborted || record.closed) return false;
+  const canApply = () => !signal.aborted && !record.closed && projectId === record.session.projectId;
+  if (!canApply()) return;
 
-  const [projects, chats] = await Promise.allSettled([
-    backend.apiRequest ? listProjects(backend, signal) : Promise.resolve([]),
-    listWorkspaceChats(backend, projectId, signal),
+  await Promise.allSettled([
+    backend.apiRequest && listProjects(backend, signal).then((projects) => {
+      if (canApply() && JSON.stringify(projects) !== JSON.stringify(record.projects)) {
+        record.projects = projects;
+        onChange();
+      }
+    }),
+    listWorkspaceChats(backend, projectId, signal).then((chats) => {
+      if (canApply() && JSON.stringify(chats) !== JSON.stringify(record.chats)) {
+        record.chats = chats;
+        onChange();
+      }
+    }),
   ]);
-  if (signal.aborted || record.closed || projectId !== record.session.projectId) return false;
-  let changed = false;
-  if (projects.status === "fulfilled" && JSON.stringify(projects.value) !== JSON.stringify(record.projects)) {
-    record.projects = projects.value;
-    changed = true;
-  }
-  if (chats.status === "fulfilled" && JSON.stringify(chats.value) !== JSON.stringify(record.chats)) {
-    record.chats = chats.value;
-    changed = true;
-  }
-  return changed;
 }
 
 async function loadWorkspaceChoices(record: AcpSessionRecord, signal: AbortSignal): Promise<boolean> {
   const deadline = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let changed = false;
   try {
-    return await Promise.race([
-      refreshWorkspaceChoices(record, AbortSignal.any([signal, deadline.signal])),
-      new Promise<boolean>((resolve) => {
+    await Promise.race([
+      refreshWorkspaceChoices(record, AbortSignal.any([signal, deadline.signal]), () => { changed = true; }),
+      new Promise<void>((resolve) => {
         timer = setTimeout(() => {
           deadline.abort();
-          resolve(false);
-        }, 2_500);
+          resolve();
+        }, WORKSPACE_CHOICES_TIMEOUT_MS);
       }),
     ]);
+    return changed;
   } finally {
     clearTimeout(timer);
   }

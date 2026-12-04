@@ -1,5 +1,5 @@
 import * as acp from "@agentclientprotocol/sdk";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createAcpAgentApp } from "../src/acp/server.js";
 import { SessionStore } from "../src/acp/session-store.js";
 import { createProject, listProjectChats, listProjects } from "../src/qwen/workspace-api.js";
@@ -44,6 +44,38 @@ it("includes ready chat and project choices in the initial response and scopes c
     expect(values(selected.configOptions, "chat").map(({ value }) => value)).toEqual(["", projectChat]);
     await agent.request(acp.methods.agent.session.close, { sessionId });
   });
+});
+
+it("includes chat choices in the first response even when the project list reaches its deadline", async () => {
+  const backend = new MockQwenBackend();
+  const list = backend.listChats.bind(backend);
+  let started!: () => void;
+  const listing = new Promise<void>((resolve) => { started = resolve; });
+  backend.listChats = async (opts) => {
+    started();
+    await new Promise((resolve) => setTimeout(resolve, 3_100));
+    return list(opts);
+  };
+  const api = backend.apiRequest.bind(backend);
+  backend.apiRequest = async (method, url, body) => {
+    if (url === "/api/v2/projects/") await new Promise((resolve) => setTimeout(resolve, 15_000));
+    return api(method, url, body);
+  };
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await acp.client({ name: "picker" }).connectWith(createAcpAgentApp({ backend }), async (agent) => {
+      await initialize(agent);
+      const opening: Promise<acp.NewSessionResponse> = agent.request(acp.methods.agent.session.new, workspace);
+      await listing;
+      await vi.advanceTimersByTimeAsync(9_000);
+      const opened = await opening;
+      expect(values(opened.configOptions, "chat")).toContainEqual(expect.objectContaining({ value: "mock-existing-chat" }));
+      await agent.request(acp.methods.agent.session.close, { sessionId: opened.sessionId });
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("creates a clean project chat and applies a New chat choice only to its original chat", async () => {
