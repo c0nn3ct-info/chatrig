@@ -2,6 +2,7 @@
 import { startQuotaServer } from "./qwen/quota-server.js";
 import { quotaPort } from "./browser/daemon.js";
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import readline from "node:readline/promises";
@@ -404,9 +405,19 @@ async function openToad(opts: {
 }
 
 /** Opens Google's sign-in in the Gemini harness Chrome and waits until Gemini is signed in. */
-async function loginGemini(cmdOpts: { cdp?: string; timeout: string }): Promise<void> {
+async function loginGemini(cmdOpts: { cdp?: string; timeout: string; emailFile?: string; passwordFile?: string; codeFile?: string }): Promise<void> {
   const backend = new GeminiBackend({ cdpUrl: cmdOpts.cdp });
   try {
+    if (cmdOpts.emailFile || cmdOpts.passwordFile) {
+      // Secrets come from files so they stay out of the command line and shell history.
+      const read = (file?: string) => (file ? fs.readFileSync(file, "utf8").trim() : undefined);
+      const email = read(cmdOpts.emailFile);
+      const password = read(cmdOpts.passwordFile);
+      if (!email || !password) throw new Error("--email-file and --password-file are both needed.");
+      await backend.signInWithPassword({ email, password, code: read(cmdOpts.codeFile) });
+      console.log(pc.green("Signed in to Gemini Web."));
+      return;
+    }
     await backend.openLoginWindow();
     console.log("Sign in to your Google account in the Chrome window. It is a separate Chrome profile used only by gemini-web.");
     if (await backend.waitForSignIn(Math.max(10, Number(cmdOpts.timeout) || 300) * 1000)) {
@@ -457,7 +468,10 @@ async function main(): Promise<void> {
     .description("Open the dedicated Chrome profile on chat.qwen.ai and wait for manual sign-in")
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .option("--timeout <sec>", "Wait timeout in seconds", "300")
-    .action(async (cmdOpts: { cdp?: string; timeout: string }) => {
+    .option("--email-file <file>", "Gemini: sign in with the Google email in this file (with --password-file)")
+    .option("--password-file <file>", "Gemini: the Google password, in a file")
+    .option("--code-file <file>", "Gemini: an authenticator code, in a file, when Google asks for one")
+    .action(async (cmdOpts: { cdp?: string; timeout: string; emailFile?: string; passwordFile?: string; codeFile?: string }) => {
       if (currentProvider() === "gemini") {
         await loginGemini(cmdOpts);
         return;

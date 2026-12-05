@@ -6,8 +6,8 @@ import type { QwenBackend } from "./qwen/protocol.js";
 /** The browser backend of the provider this process runs (QWEN_WEB_PROVIDER). */
 export function createBrowserBackend(opts?: { cdpUrl?: string; headless?: boolean; account?: string }): QwenBackend {
   if (currentProvider() === "gemini") {
-    // Gemini Web is driven in a real (minimized) window: never headless.
-    return new GeminiBackend({ cdpUrl: opts?.cdpUrl, account: opts?.account });
+    // A minimized window by default; headless on request (servers without a screen).
+    return new GeminiBackend({ cdpUrl: opts?.cdpUrl, account: opts?.account, headless: opts?.headless });
   }
   return new BrowserQwenBackend(opts);
 }

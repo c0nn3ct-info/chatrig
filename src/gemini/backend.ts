@@ -12,7 +12,7 @@ import {
   runBrowserAction,
   type BrowserActionResult,
 } from "../qwen/browser-tool.js";
-import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, type QwenModelInfo } from "../config.js";
+import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, isHeadlessMode, type QwenModelInfo } from "../config.js";
 import { AuthRequiredError, QWEN_LIMIT_REACHED_PREFIX, QwenApiError } from "../errors.js";
 import { saveLimitsCache, type QwenUsageLimits } from "../qwen/limits.js";
 import { UsageLedger, type UsageRecord } from "../qwen/usage-ledger.js";
@@ -206,6 +206,8 @@ export class GeminiBackend implements QwenBackend {
   readonly canFork = false;
 
   private readonly cdpUrl?: string;
+  /** Headless Chrome (servers without a screen); otherwise a minimized window. */
+  private readonly headless: boolean;
   private acquired: AcquiredBrowser | null = null;
   private connecting?: Promise<AcquiredBrowser>;
   private readonly lanes: Lane[] = [];
@@ -225,8 +227,9 @@ export class GeminiBackend implements QwenBackend {
   private readonly listCursors = new Map<number, string>();
   private readonly chatTitles = new Map<string, string>();
 
-  constructor(opts?: { cdpUrl?: string; account?: string }) {
+  constructor(opts?: { cdpUrl?: string; account?: string; headless?: boolean }) {
     this.cdpUrl = opts?.cdpUrl;
+    this.headless = opts?.headless ?? isHeadlessMode();
     this.account = opts?.account ?? currentAccount();
   }
 
@@ -242,7 +245,8 @@ export class GeminiBackend implements QwenBackend {
     if (this.acquired?.browser.isConnected()) return this.acquired;
     this.connecting ??= acquireBrowser({
       cdpUrl: this.cdpUrl,
-      headless: false,
+      // A window is needed to sign in by hand; everything else also works headless.
+      headless: opts?.visible ? false : this.headless,
       initialUrl: opts?.initialUrl ?? `${GEMINI_ORIGIN}/app`,
       account: this.account,
     }).then(async (acquired) => {
@@ -697,6 +701,78 @@ export class GeminiBackend implements QwenBackend {
     await this.setWindowState(acquired, "normal").catch(() => {});
     await page.bringToFront().catch(() => {});
     return { url };
+  }
+
+  /**
+   * Signs in to Google with the person's own email, password and (when asked)
+   * authenticator code, typed into the sign-in page like a person would. A
+   * passkey prompt is skipped for the password; a captcha or any step this
+   * does not know stops it, for the person to finish in the window.
+   */
+  async signInWithPassword(creds: { email: string; password: string; code?: string }): Promise<void> {
+    const url = `https://accounts.google.com/ServiceLogin?continue=${encodeURIComponent(`${GEMINI_ORIGIN}/app`)}`;
+    const acquired = await this.ensureBrowser({ initialUrl: url });
+    const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const lane: Lane = { page, cdp, busy: true, downstreams: new Map(), mouse: { x: 300, y: 300 } };
+    this.laneByPage.set(page, lane);
+    const typeInto = async (selector: string, value: string, what: string) => {
+      const finder = `document.querySelector(${JSON.stringify(selector)})`;
+      if (!(await this.waitFor(page, `(() => { const e = ${finder}; return e && e.offsetWidth > 0; })()`, 15_000))) throw new QwenApiError(`Google sign-in: the ${what} field did not appear (${new URL(page.url()).pathname}).`);
+      await this.click(cdp, page, finder, what);
+      for (const ch of value) {
+        await cdp.send("Input.insertText", { text: ch });
+        await sleep(35 + Math.random() * 60);
+      }
+      await sleep(300);
+      await page.keyboard.press("Enter");
+      await sleep(4_000);
+    };
+    const clickText = async (pattern: RegExp, what: string) => {
+      const finder = `[...document.querySelectorAll('button, [role=button], [role=link], li')].find(b => b.offsetWidth > 0 && ${pattern}.test((b.innerText || b.getAttribute('aria-label') || '').trim()))`;
+      if (!(await this.waitFor(page, finder, 8_000))) return false;
+      await this.click(cdp, page, finder, what);
+      await sleep(3_500);
+      return true;
+    };
+    const captcha = () => page.evaluate(`(document.querySelector('#captchaimg')?.offsetWidth || 0) > 0 || [...document.querySelectorAll('iframe[src*="recaptcha"]')].some(f => f.offsetWidth > 30)`).catch(() => false) as Promise<boolean>;
+    const at = (re: RegExp) => re.test(new URL(page.url()).pathname);
+    try {
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      await typeInto("#identifierId, input[type=email]", creds.email, "email");
+      for (let step = 0; step < 8 && !page.url().startsWith(GEMINI_ORIGIN); step++) {
+        if (await captcha()) throw new QwenApiError("Google asks for a captcha: finish the sign-in yourself with `gemini-web login`.");
+        if (at(/challenge\/pk/)) {
+          // A passkey prompt: use the password instead.
+          if (!(await clickText(/^try another way$/i, "Try another way"))) throw new QwenApiError("Google sign-in: could not leave the passkey prompt.");
+          continue;
+        }
+        if (at(/challenge\/selection/)) {
+          if (await clickText(/^enter your password$/i, "Enter your password")) continue;
+          if (await clickText(/google authenticator/i, "Authenticator code")) continue;
+          throw new QwenApiError("Google sign-in asks for a verification method the harness does not use: finish it with `gemini-web login`.");
+        }
+        if (at(/challenge\/pwd/)) {
+          await typeInto('input[name="Passwd"]', creds.password, "password");
+          continue;
+        }
+        if (at(/challenge\/totp/)) {
+          if (!creds.code) throw new QwenApiError("Google asks for an authenticator code: run again with --code-file.");
+          await typeInto('input[type="tel"], input[name="totpPin"], #totpPin', creds.code, "code");
+          continue;
+        }
+        await sleep(2_000);
+      }
+      if (!page.url().startsWith(GEMINI_ORIGIN)) {
+        throw new QwenApiError(`Google sign-in did not finish (${new URL(page.url()).pathname}): finish it with \`gemini-web login\`.`);
+      }
+    } finally {
+      await cdp.detach().catch(() => {});
+      this.laneByPage.delete(page);
+      await page.close().catch(() => {});
+    }
   }
 
   /**
