@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Repository documentation: English README with a Russian translation, `docs/`, contributing and security guides, issue and pull request templates, CI and Dependabot.
+- Apache-2.0 license.
+- Architecture diagram (made with the diagram-design skill) and a demo GIF in the README that shows a run in the terminal next to the same chats in the chat.qwen.ai web app.
+- Deleting a conversation deletes its web chats: `/clear`, ACP `session/delete` and deleted T3 Code threads remove the chats the session created (its own, subagent, `ask_qwen` and image chats). Chats that were only attached are kept. Failed deletions are retried by the helper daemon.
+- Subagent context control: a task can be an object with `files`, `conversation` (`none`, `summary`, `recent`, `full`, `fork`), `instructions`, `skills`, a `tools` allowlist, `system`, and per-task `access`, `model` and `thinking`. `dry_run` shows the exact first message of each subagent.
+
+### Changed
+
+- Subagents no longer receive project instructions and the skills index unless the task asks for them (`instructions: true`, `skills: true`).
+
+### Fixed
+
+- After a native Qwen function call was stopped, an image or video request sent right away was stored without a parent and broke the chat (`INVALID_FIRST_MSG` on the next turn). The harness now waits until Qwen closes the stopped reply.
+- A stray closing `</tool_call>` tag no longer shows up in the agent's reply.
+- The harness marks its own chat.qwen.ai tab and keeps using it. Before, it took the first chat.qwen.ai tab in its Chrome, which could be a tab the person opened, and reloading that tab cut the harness's requests.
+
+## [0.1.0] - 2026-12-04
+
+First version.
+
+### Added
+
+- `qwen-web` CLI with the Toad terminal UI, one-shot runs (`-p`, `run`) and JSON/NDJSON output.
+- ACP provider for T3 Code and other ACP clients (`qwen-web acp`): session list, load and resume, inline history, config options, slash commands, diffs in tool calls and approval requests.
+- OpenAI-compatible proxy (`qwen-web serve`) with streaming and tool calls.
+- Coding agent tools: file read, search, edit and write; shell with background jobs and a sandbox (Seatbelt, bubblewrap); `web_fetch`; a test browser tab; subagents; MCP servers; hooks; custom commands and skills; project instructions; permission modes and saved rules.
+- Session controls: resume existing chats, `/history`, `/older`, `/rewind` with file checkpoints, `/compact` and automatic compaction, `/fork`, `/steer`, `/review`.
+- Qwen Web features: web modes (search, deep research, web dev, artifacts, slides and more), image generation and editing, video and podcast jobs, `ask_qwen`, projects, chat management, memories and the library.
+- Reading images and documents with `read_file`.
+- Limits (`/limits`, `qwen-web limits`), usage and cost statistics (`/usage`, `qwen-web usage`) and usage bars in T3 Code through the helper daemon.
+- Automatic retries when Qwen Web is overloaded; errors are shown in the reply instead of ending the session.
+- Lighter browser use: Chrome closes after it has been idle, and limits and chat lists are read without the browser when Qwen allows it.

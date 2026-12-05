@@ -1,0 +1,69 @@
+# Configuration
+
+## Environment variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `QWEN_HARNESS_HOME` | `~/.qwen-browser-harness` | Data directory (Chrome profile, sessions, logs, caches) |
+| `QWEN_CHROME_PATH` | auto-detected | Chrome, Chromium or Brave executable |
+| `QWEN_CDP_URL` | | Use an already running Chrome (same as `--cdp`); it is never closed by the harness |
+| `QWEN_HEADLESS` | `0` | Run Chrome without a window (same as `--headless`) |
+| `QWEN_DEFAULT_MODEL` | `qwen3.7-plus` | Default chat model |
+| `QWEN_MCP_CONFIG` | | MCP server list (same as `--mcp-config`) |
+| `QWEN_WEB_QUOTA_PORT` | `8788` | Port of the helper daemon; `0` disables it |
+| `QWEN_WEB_BROWSER_IDLE_MINUTES` | `10` | Close Chrome after this many idle minutes; `0` keeps it open |
+| `QWEN_WEB_T3_STATE_DB` | `~/.t3/userdata/statev2.sqlite` | T3 Code state database, read to find deleted threads ([T3 Code](./t3-code.md#sessions)) |
+| `QWEN_WEB_TRACE_PROMPTS` | `0` | Include prompt text in the ACP trace log |
+| `QWEN_MOCK_BACKEND` | `0` | Use a scripted mock instead of Qwen Web (tests and development) |
+| `XDG_CONFIG_HOME` | `~/.config` | Location of the `qwen-web/` configuration directory |
+
+## Configuration files
+
+User-wide files live in `~/.config/qwen-web/`, project files in `.qwen-web/` at the project root.
+
+| File | Purpose |
+| --- | --- |
+| `AGENTS.md` (also `QWEN.md`, `CLAUDE.md` in projects) | Instructions for the agent ([details](./tools-and-permissions.md#project-instructions)) |
+| `settings.json` | Hooks ([details](./tools-and-permissions.md#hooks)) |
+| `permissions.json` | Saved allow and deny rules ([details](./tools-and-permissions.md#saved-rules)) |
+| `commands/*.md`, `skills/<name>/SKILL.md` | Custom slash commands and skills; `.claude/` layouts work too |
+| `mcp.json` | MCP servers when passed with `--mcp-config` |
+
+## MCP servers
+
+In T3 Code, MCP servers come from T3. Elsewhere, pass a file with `--mcp-config` or `QWEN_MCP_CONFIG`:
+
+```bash
+qwen-web --mcp-config ~/.config/qwen-web/mcp.json chat
+```
+
+The file is a JSON array of servers in the ACP format; stdio, Streamable HTTP and SSE are supported:
+
+```json
+[
+  {
+    "name": "workspace-tools",
+    "command": "/path/to/mcp-server",
+    "args": [],
+    "env": []
+  }
+]
+```
+
+## Data directory
+
+Everything the harness stores is in `~/.qwen-browser-harness/` (mode `0700`):
+
+| Path | Contents |
+| --- | --- |
+| `chrome-profile/` | The dedicated Chrome profile, signed in to chat.qwen.ai |
+| `browser.json`, `browser-activity` | The running Chrome's CDP address and the time it was last used |
+| `session.json` | Saved Qwen session for requests without the browser ([details](./browser.md#requests-without-the-browser)) |
+| `sessions/` | Working state of ACP sessions: history, rewind points, active branch, web chats the session created |
+| `pending-chat-deletions.json` | Web chats waiting to be deleted while Chrome is closed ([details](./sessions.md#deleting-chats)) |
+| `checkpoints/` | File snapshots for `/rewind` |
+| `jobs/` | Background shell jobs |
+| `usage.ndjson` | Local request and token log for `/usage` |
+| `limits-cache.json`, `models-cache.json` | Cached limits and model list |
+| `browser-tabs.json` | Test browser tabs per session |
+| `logs/` | `chrome.log` and `acp-trace.ndjson` |

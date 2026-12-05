@@ -1,201 +1,175 @@
-# qwen-browser-harness (`qwen-web`)
+<div align="center">
 
-Браузерный агентный харнес для **Qwen Web (`https://chat.qwen.ai`)**. Он использует веб-сессию Qwen, продолжает существующие чаты и объединяет инструменты Qwen Web с локальными инструментами и MCP.
+# qwen-web
 
-1. **Терминал** — [Toad](https://github.com/batrachianai/toad) для интерактивной работы (`qwen-web`, `qwen-web chat`) и `qwen-web run` / `qwen-web -p` для одного запроса.
-2. **Локальный ACP-провайдер для T3 Code** (`qwen-web acp`)
-3. **Локальный OpenAI-совместимый прокси** (`qwen-web serve`)
+**Use your Qwen Web subscription as a coding agent: in the terminal, in T3 Code, or behind an OpenAI-compatible API.**
 
-## Как это работает
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
+[![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](https://nodejs.org/)
+[![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg)](#requirements)
+[![Agent Client Protocol](https://img.shields.io/badge/ACP-agent-8A2BE2.svg)](https://agentclientprotocol.com/)
 
-- Используется настоящий браузер Google Chrome с выделенным профилем `~/.qwen-browser-harness/chrome-profile` и CDP-брокером на `127.0.0.1` (`~/.qwen-browser-harness/browser.json`, права `0600`).
-- Все запросы к `/api/v2/chats/new`, `/api/v2/chat/completions`, `/api/models`, `/api/v2/files/getstsToken` выполняются через `window.fetch(..., { credentials: "include" })` внутри открытой вкладки `https://chat.qwen.ai` — браузер и загруженный веб-клиент Qwen сами обрабатывают сессионные куки и заголовки. Загрузка файлов продолжается прямым OSS PUT (V1-подпись на `node:crypto`; accelerate-endpoint отвергает V4) по выданным STS-реквизитам.
-- Каталог моделей не фильтруется: `qwen-web models` показывает все модели веб-версии (включая image-only, если сервер их отдаёт) плюс клиентский каталог image-моделей (`qwen-image-3.0`, `qwen-image-3.0-pro`) с допустимыми размерами.
-- Авторизация и любые проверки выполняются **только вручную пользователем** в открытом окне Chrome (`qwen-web login`). При `401`/`403`/HTML-challenge харнес сразу останавливается и просит пройти вход/проверку в браузере.
+English | [Русский](./README.ru.md)
 
-## Быстрый старт
+</div>
+
+<p align="center">
+  <img src="./docs/assets/demo.gif" alt="qwen-web demo: on the left, a Qwen4-Max orchestrator in Toad runs two Qwen3.7-Plus subagents, one generating an image and one writing and running code, then builds index.html, shown at the end; on the right, the same work appears live in chat.qwen.ai: the orchestrator's chat and one chat per subagent" width="900">
+  <br>
+  <sub>Real run, sped up where marked. Left: <code>qwen-web</code> in Toad, a Qwen4-Max orchestrator with two Qwen3.7-Plus subagents (<code>generate_image</code> and code). Right: the same run in the chat.qwen.ai web app, all chats in one Qwen project. At the end: the page they built.</sub>
+</p>
+
+> [!IMPORTANT]
+> `qwen-web` is an unofficial, community project. It is not affiliated with, endorsed by or supported by Alibaba Cloud or the Qwen team. It drives the private web API of [chat.qwen.ai](https://chat.qwen.ai) through your own signed-in browser, so it can break whenever the site changes. Read [Disclaimer](#disclaimer) before you use it.
+
+`qwen-web` turns [chat.qwen.ai](https://chat.qwen.ai) into an agentic coding backend. It runs a coding agent loop with local tools (files, shell, MCP, a test browser) on top of Qwen Web chats. All Qwen requests go through a real Chrome tab where you are signed in, so it works with the plan you already have and needs no API key.
+
+## Highlights
+
+- **Your subscription, your browser.** Requests run inside a dedicated Chrome profile signed in to chat.qwen.ai. You sign in and pass any verification yourself; the harness never touches passwords or captchas.
+- **Three ways to use it.** An interactive terminal UI ([Toad](https://github.com/batrachianai/toad)) and one-shot CLI; an [ACP](https://agentclientprotocol.com/) provider for [T3 Code](https://t3.codes) and other ACP clients; a local OpenAI-compatible proxy with streaming and tool calls.
+- **A complete coding agent.** File reading and editing with diffs, shell with background jobs and an optional sandbox, `web_fetch`, a test browser tab, subagents with full control of their context, MCP servers, Claude Code-style hooks, custom commands and skills, `AGENTS.md`/`CLAUDE.md` instructions, permission modes with saved rules, rewind with file checkpoints, compaction and `/review`.
+- **Qwen Web features built in.** Continue existing chats with their history, work inside Qwen projects, call web modes (search, deep research, web dev, artifacts, slides), generate and edit images, run video and podcast jobs and ask other Qwen models in parallel.
+- **Account visibility.** Plan, shared usage pool, per-model daily limits and credits (shown as usage bars in T3 Code), plus local token and cost statistics.
+- **Resilient and light.** Overloaded requests are retried automatically, errors never end a session, limits and chat lists are read without the browser, and Chrome closes itself when idle.
+
+## How it works
+
+<p align="center">
+  <a href="./docs/assets/architecture.html">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
+      <img alt="qwen-web architecture: clients talk to qwen-web over ACP or HTTP; generation runs as fetch() inside a chat.qwen.ai tab in Chrome where Qwen's script signs it; limits for T3 usage bars are read from the saved session without Chrome" src="./docs/assets/architecture-light.png" width="900">
+    </picture>
+  </a>
+</p>
+
+- Generation requests are sent with `window.fetch` from inside an open chat.qwen.ai tab, so Qwen's own web client scripts add the cookies and request signatures it expects.
+- Account endpoints (limits, plan, billing) and read-only chat requests are tried from Node first with the saved session. If Qwen refuses, the harness falls back to the browser.
+- A small helper daemon serves limits to T3 Code and closes Chrome after it has been idle; the next request starts it again with the same profile.
+
+More detail: [Browser and session](./docs/browser.md).
+
+## Requirements
+
+- macOS or Linux
+- Node.js 22 or newer
+- Google Chrome (Chromium and Brave also work; set `QWEN_CHROME_PATH` for other locations)
+- A chat.qwen.ai account
+- Optional: [Toad](https://github.com/batrachianai/toad) for the terminal UI (`uv tool install --python 3.14 batrachian-toad`), [T3 Code](https://t3.codes) for the desktop UI
+
+## Installation
+
+The project is installed from source.
 
 ```bash
-# 1. Сборка и проверка
+git clone <repository-url> qwen-browser-harness
+cd qwen-browser-harness
+npm install          # or: bun install
 npm run build
+npm link             # puts `qwen-web` on your PATH
+```
 
-# 2. Открыть Chrome и войти в https://chat.qwen.ai
+Instead of `npm link`, you can link the launcher yourself: `ln -s "$PWD/bin/qwen-web" ~/.local/bin/qwen-web`.
+
+## Quick start
+
+```bash
+# 1. Open the harness Chrome profile and sign in to chat.qwen.ai
 qwen-web login
 
-# 3. Проверить статус и список моделей
+# 2. Check Chrome, the session and the model list
 qwen-web status
 qwen-web models --refresh
-```
 
-## Использование как CLI-агент
-
-```bash
-# Установить Toad один раз и открыть интерактивный терминал
-uv tool install --python 3.14 batrachian-toad
+# 3. Work interactively in Toad
 qwen-web
 
-# Одноразовый запуск
-qwen-web -p "Изучи структуру проекта" -m qwen3.7-plus
-qwen-web run "Исправь баг в parser.ts" --model qwen4-max --mode auto-accept-edits
+# ...or run one prompt
+qwen-web -p "Explain the structure of this repository"
+qwen-web run "Fix the failing test in parser.ts" --model qwen4-max --mode auto-accept-edits
 ```
 
-Параметры `--cwd`, `--model`, `--mode` и `--web-mode` можно передать перед `chat`. Одноразовый запуск запрашивает подтверждение в интерактивном терминале. При запуске из CI операции, которым требуется подтверждение, отклоняются. Для доверенной автоматизации можно явно выбрать `--mode full-access`.
+### Use it in T3 Code
 
-В Toad введите `/models`, `/model <id>`, `/image-model <id>`, `/video-model <id>`, `/web-mode`, `/thinking <режим>` или `/search <on|off>`. Для выбора чата используйте `/chats`, затем `/resume <id или номер>`. При открытии Toad показывает последние 10 сообщений. Команда `/new` начинает новый чат.
+1. Open **Settings → Providers → Add provider → Show more → Local ACP command**.
+2. Set **Display Name** to `Qwen Web`, **Executable** to the full path of `qwen-web` (`which qwen-web`) and **Arguments** to `acp`.
+3. Pick **Qwen Web**, a model and, optionally, a project or an existing chat.
 
-## Продолжение существующего чата
+To see Qwen Web limits as usage bars, add the quota source to T3 Code settings; see [T3 Code](./docs/t3-code.md).
 
-Харнес умеет выбирать и продолжать уже существующие чаты `chat.qwen.ai` (включая t2i-чаты с картинками): серверная история сохраняется, новый ход отправляется с корректным `parentId`, модель чата подхватывается автоматически.
-
-```bash
-# Список последних чатов (id, тип, дата, заголовок)
-qwen-web chats --limit 20
-
-# Продолжить конкретный чат
-qwen-web run "что мы решили в прошлый раз?" --resume <chatId>
-qwen-web chat --resume <chatId>
-
-# Продолжить самый свежий чат
-qwen-web -p "продолжай" --continue
-
-# Открыть самый свежий чат в Toad
-qwen-web chat --continue
-```
-
-В T3 Code откройте **Settings → Providers → Qwen Web → List sessions** и выберите проект. ACP-провайдер отдаёт список напрямую через `session/list` с постраничной загрузкой. При импорте `session/load` передаёт последние 10 сообщений, включая ссылки на изображения. Харнесс загружает только последние ходы чата, как веб-клиент, поэтому длинные чаты открываются быстро. `/history` и `/rewind` охватывают эти загруженные ходы. Следующий запрос использует восстановленную ветку Qwen Web. Для клиентов с собственной копией истории `session/resume` восстанавливает контекст без повторной отрисовки.
-
-Настройка **Chat** и команда `/resume` также позволяют загрузить другой веб-чат внутри текущей ACP-сессии. В T3 последние 10 сообщений такого чата приходят одним сообщением. Отдельные сообщения T3 создаёт только при импорте через **List sessions**. Харнес хранит рабочее состояние ACP-сессии в `~/.qwen-browser-harness/sessions/`, включая историю и точки перемотки. При повторном подключении он восстанавливает сохранённую ветку. Для t2i-чатов сохраняется режим генерации изображений.
-
-## Управление ходами
-
-- `/history` показывает номера пользовательских ходов.
-- `/older` показывает более ранние сообщения продолжаемого веб-чата, по 10 ходов за вызов.
-- `/rewind [номер]` возвращает контекст к моменту перед выбранным ходом (по умолчанию перед последним) и восстанавливает файлы, изменённые агентом через `write_file` и `edit_file` с того хода. `/rewind [номер] chat` откатывает только разговор. Изменения, сделанные shell-командами, и внешние операции не откатываются. Когда у точки возврата есть родительский ответ, следующий запрос продолжает его в том же веб-чате. `/history` показывает, сколько файлов изменил каждый ход.
-- `/limits` показывает тариф, остаток общего пула запросов к моделям, дневные лимиты отдельных моделей, кредиты на изображения, видео и Agent/Deep Research. То же даёт `qwen-web limits` (`--json` для скриптов), а агенту — `qwen_account` с действием `limits`.
-- Полоски лимитов в интерфейсе T3 Code: `qwen-web acp` сам поднимает `qwen-web quota-server` (127.0.0.1:8788, порт меняется через `QWEN_WEB_QUOTA_PORT`, `0` выключает). В `~/.t3/userdata/settings.json` нужен источник `"usageLimitSources": {"qwen_web": {"kind": "http", "label": "Qwen Web", "url": "http://127.0.0.1:8788/t3/quota?instance=qwen_web", "enabled": true}}`. Лимиты читаются без Chrome (см. ниже), браузер этот сервер никогда не запускает.
-- Экономия ресурсов. `qwen-web quota-server` заодно закрывает Chrome харнесса после 10 минут простоя (`QWEN_WEB_BROWSER_IDLE_MINUTES`, `0` — не закрывать; пока к Chrome подключён какой-то процесс, например открытый Toad, — после 30 минут); следующий запрос сам запустит его снова с тем же профилем. Chrome, подключённый через `--cdp`/`QWEN_CDP_URL`, не трогается.
-- Запросы без браузера. Пока Chrome открыт, харнесс сохраняет сессию (куки Qwen, токен) в `~/.qwen-browser-harness/session.json` (права 0600; в отличие от профиля Chrome файл не зашифрован). По ней из Node обновляется токен и читаются лимиты, тариф и биллинг. Списки чатов, история и проекты сначала тоже пробуются без браузера; если Qwen отказывает, харнесс на 6 часов возвращается к запросам через Chrome. Генерация ответа всегда идёт через Chrome: её подписывает антибот-скрипт Qwen.
-- В headless-режиме (`--headless`, `QWEN_HEADLESS=1`) при капче или входе Chrome сам переоткрывается с окном, чтобы пройти проверку.
-- `/usage [дней]` показывает статистику: запросы и токены (вход, кэш, выход) за сессию, сегодня и за период по моделям и дням, стоимость тарифа в расчёте на запрос в текущем расчётном периоде, баланс кредитов и последние изменения кредитов. Токены считаются по ответам Qwen для запросов через qwen-web на этой машине; сам сайт не учитывается. Журнал лежит в `~/.qwen-browser-harness/usage.ndjson`. То же даёт `qwen-web usage [--days N] [--json]` и агенту — `qwen_account` с действием `usage`.
-- `/compact` просит Qwen кратко изложить задачу, решения и следующие шаги и продолжает в новом веб-чате с этой сводкой. Когда контекст заполнен больше чем на 80 %, это происходит автоматически перед следующим запросом.
-- `/fork [номер]` переносит недавний текстовый контекст в новый веб-чат при следующем запросе в режиме **Coding agent**. Без номера сохраняется текущий контекст. С номером используется история перед указанным ходом.
-- `/steer <указание>` или новый запрос во время активного хода отменяет его и после остановки запускает новый ход с исходной задачей и последним указанием. Клиенты, отправляющие только один запрос за раз, могут сначала использовать **Stop**, а затем отправить новое указание.
-
-## Режимы Qwen Web
-
-В агентном режиме инструмент `qwen_web` запускает веб-возможности в текущем чате. Для прямого запроса выберите **Qwen Web mode** в ACP или передайте `--web-mode`.
-
-- `search`, `deep_research`, `deep_research_webdev`, `web_dev`, `artifacts`, `slides`, `learn`, `travel` и `agent_mode` отправляют запрос в соответствующий веб-режим.
-- `video` и `podcast` ожидают результата фоновой задачи Qwen. Модели HappyHorse и Wan перечислены в `qwen-web models`. Параметры `video_model`, `video_ratio`, `video_seconds` и `images` доступны инструменту `qwen_web`.
-- `image` и `image_edit` переключают чат в режим работы с изображениями. Агентный инструмент `generate_image` также сохраняет результат локально. Параметры `images`, `path`, `size` и `model` управляют входом, сохранением и генерацией. Входы загружаются через STS и OSS PUT.
-- `ask_qwen` обращается к другой модели Qwen в отдельном чате и возвращает её текстовый ответ. В `prompts` можно передать до 8 независимых вопросов: каждый получит свой чат, одновременно выполняются до трёх. Доступ к агентам T3 предоставляют MCP-инструменты.
-
-Доступные режимы и лимиты зависят от модели, подписки и настроек Qwen. Результаты приходят как текст, код, ссылки и изображения. Голос в реальном времени, визуальные редакторы результатов и управление встроенными MCP-аккаунтами Qwen остаются в веб-интерфейсе.
-
-```bash
-qwen-web --web-mode search run "Найди официальную документацию ACP"
-qwen-web --web-mode artifacts chat
-qwen-web run "Нарисуй диаграмму через generate_image и сохрани в docs/arch.png"
-```
-
-## Проекты, чаты и аккаунт Qwen Web
-
-Проект Qwen Web хранит инструкцию и файлы, которые сервер применяет ко всем чатам внутри проекта. Харнесс умеет создавать чаты сразу в проекте и даёт агенту инструменты для работы с проектами и чатами.
-
-```bash
-qwen-web projects                                  # список проектов
-qwen-web run "Обнови README по заметкам проекта" --project <projectId>
-qwen-web --project <projectId> chat                # Toad, новые чаты создаются в проекте
-```
-
-В ACP и Toad выберите существующий проект в настройке **Project** или командами `/projects` и `/project <id | номер | none>`. Меню **Chat** показывает чаты выбранного проекта. При смене проекта следующий запрос откроет новый веб-чат и перенесёт недавний текстовый контекст, как `/fork`.
-
-**Chat → New chat** или `/new` начинает чистый чат в выбранном проекте при следующем запросе. `/project-new <имя>` создаёт и выбирает новый проект Qwen Web в текущем треде. Следующий запрос открывает в нём чистый чат. В T3 команда доступна в списке команд провайдера.
-
-Инструменты агента:
-
-- `qwen_projects` показывает проекты (`list`, `get`, `list_chats`), создаёт, переименовывает и удаляет их, меняет инструкцию, загружает локальные файлы в базу знаний (`add_files`) и удаляет их, переносит чаты в проект и из него (`move_chats`). При удалении проекта его чаты сохраняются.
-- `ask_qwen` с `project_id` задаёт вопрос в новом чате проекта, и ответ учитывает инструкцию и файлы проекта. Значение `"current"` означает проект сессии.
-- `qwen_chats` ищет по всем чатам (`search`), показывает списки, закреплённые и архивные чаты, читает сообщения (`read`), переименовывает, закрепляет, архивирует, клонирует и удаляет чаты. Удалить чат текущей сессии нельзя.
-- `qwen_account` показывает сохранённые воспоминания Qwen, настройки памяти и встроенных инструментов, а также библиотеку созданных файлов, изображений, видео и отчётов. Действия `media_jobs` и `media_result` показывают задачи видео и подкастов и забирают готовый результат, в том числе после перезапуска.
-
-Чтение выполняется без подтверждения. Изменения, загрузка файлов и удаление требуют подтверждения, в режиме `plan` отклоняются, а в `full-access` выполняются сразу. В режиме `plan` агенту доступен только `qwen_account`.
-
-Не подключены: публичные ссылки на чаты и артефакты, папки, синтез и клонирование голоса, сообщество, удаление воспоминаний, тарифы и кредиты.
-
-## Локальные инструменты и разрешения
-
-Для работы с проектом доступны чтение, поиск, список файлов, точечное редактирование, запись, shell и `update_plan`. Когда ACP-клиент поддерживает терминал, агент запускает команды через него. Предлагаемое изменение файла передаётся клиенту ACP как diff ещё в запросе подтверждения.
-
-- **Инструкции проекта.** Харнесс читает `AGENTS.md`, `QWEN.md` и `CLAUDE.md` от корня репозитория до рабочего каталога и общий `~/.config/qwen-web/AGENTS.md`. Более глубокий файл идёт позже и имеет приоритет.
-- **Фоновые команды.** `bash` с `background: true` запускает сервер, watcher или долгую сборку и сразу возвращает id. `bash_output` показывает новый вывод и статус, `bash_kill` останавливает задачу. Задачи переживают перезапуск харнесса.
-- **Песочница shell.** `--sandbox workspace`, настройка **Sandbox** или `/sandbox workspace` разрешают командам писать только в проект, временные каталоги и кэши инструментов. `workspace-offline` дополнительно закрывает сеть, кроме localhost. На macOS используется Seatbelt, на Linux — bubblewrap.
-- **`web_fetch`** читает страницу или JSON по URL. Страницы, которые строятся JavaScript, открываются в отдельной вкладке Chrome. Запрос подтверждается для каждого домена.
-- **`browser`** управляет отдельной тестовой вкладкой Chrome: открыть URL, получить список элементов с номерами, нажать, ввести текст, сделать скриншот, который модель видит сама. В снимке есть ошибки консоли. Подходит для проверки локального dev-сервера. Вкладка использует профиль Chrome харнесса, поэтому действия требуют подтверждения.
-- **`agent`** запускает до шести подзадач в отдельных веб-чатах, до трёх одновременно, и возвращает только их отчёты. По умолчанию подагенты работают в режиме чтения; `access: "full"` даёт им права текущего режима.
-- **Команды и навыки.** Markdown-шаблоны из `.qwen-web/commands/` или `.claude/commands/` становятся slash-командами с `$ARGUMENTS` и `$1`. Навыки из `.qwen-web/skills/<имя>/SKILL.md` или `.claude/skills/` перечисляются агенту, и он загружает нужный инструментом `skill`. Также ищутся `~/.config/qwen-web/` и `~/.claude/`.
-- **`/review [ветка]`** передаёт `git diff` незакоммиченных изменений или изменений относительно ветки и проводит ревью в режиме только чтения.
-- **Хуки** в формате Claude Code (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`) читаются из `~/.config/qwen-web/settings.json` и `.qwen-web/settings.json` проекта. Имена `Bash`, `Edit`, `Write` и другие из Claude Code в `matcher` тоже работают. Код выхода 2 блокирует действие, stderr передаётся агенту. Хуки проекта выполняют команды из репозитория, поэтому подключайте их только в доверенных проектах.
-- **Вывод для скриптов.** `qwen-web -p "…" --output-format json` печатает один JSON с результатом, `stream-json` — поток событий NDJSON.
-
-`read_file` открывает и изображения (png, jpg, webp, gif, bmp), и документы (pdf, docx, xlsx, pptx). Файл загружается в Qwen Web и прикладывается к следующему сообщению модели, поэтому агент видит его сам и не перерисовывает через генератор изображений. Другие бинарные файлы `read_file` не читает и возвращает ошибку. Загрузка файла в Qwen Web требует подтверждения («Upload … to Qwen Web»), а в режиме `plan` отклоняется.
-
-- **`approval-required`** по умолчанию разрешает чтение и поиск внутри рабочего каталога. Запись, команды, операции за пределами каталога, MCP-вызовы и вызовы веб-инструментов агента требуют подтверждения.
-- **`auto-accept-edits`** автоматически допускает также редактирование внутри рабочего каталога.
-- **`plan`** допускает чтение и поиск внутри рабочего каталога и обновление плана. Ссылки с целью за пределами каталога отклоняются.
-- **`full-access`** запускает инструменты без подтверждений. Подтверждённый shell-вызов выполняется с системными правами процесса или ACP-клиента.
-
-Переключение режима: в Toad — `Ctrl+O` или `/mode <режим>`, в T3 — настройка **Mode** или `/mode`, в CLI — `--mode`. Принимаются короткие имена: `plan`, `ask` (`approval-required`), `auto-edit` (`auto-accept-edits`) и `yolo` (`full-access`).
-
-**Сохранённые правила.** «Always allow» записывает правило в `.qwen-web/permissions.json` проекта, и следующие сессии не спрашивают снова. Правила можно задать и вручную, в том же файле или в общем `~/.config/qwen-web/permissions.json`:
-
-```json
-{ "allow": ["bash(npm test*)", "web_fetch(docs.python.org)"], "deny": ["bash(rm -rf*)"] }
-```
-
-Правило — имя инструмента, по желанию с шаблоном: команда для `bash`, путь для файловых инструментов, домен для `web_fetch`. Запреты действуют во всех режимах, включая `full-access`.
-
-## Подключение как провайдер в локальный T3 Code
-
-1. Убедитесь, что `qwen-web login` выполнен хотя бы один раз.
-2. В **T3 Code** откройте **Settings → Providers → Add provider → Show more → Local ACP command**.
-3. Укажите параметры:
-   - **Display Name**: `Qwen Web`
-   - **Executable path/name**: `~/.local/bin/qwen-web`
-   - **Arguments**: `acp` (одна строка)
-4. После добавления выберите **Qwen Web**, модель, чат и нужные параметры провайдера. MCP-серверы, переданные T3, подключаются при создании ACP-сессии.
-
-Харнес использует инструменты, которые T3 выдал этому треду. Например, `mcp__t3-code__orchestrator_capabilities` показывает доступных агентов и модели, а `mcp__t3-code__delegate_task` делегирует задачу. Инструменты тредов позволяют прочитать результат и отправить сообщение. Сервер T3 проверяет полномочия при каждом вызове. ACP-вложения с изображениями, аудио и бинарными ресурсами загружаются в Qwen. Для t2i-чата изображение во входе включает редактирование с исходным размером.
-
-Ошибка Qwen Web `quota_limit` («high demand») обычно означает, что модель временно перегружена. Харнесс сам повторяет тот же запрос с паузами 3, 6, 12, 20, 30 и 30 секунд и сообщает об этом. Перед первым повтором он проверяет лимиты: если дневной лимит модели или общий пул действительно исчерпан, повторы не запускаются, и сообщение называет время сброса. Если повторы не помогли, разговор продолжается от последнего ответа, поэтому запрос достаточно отправить ещё раз.
-
-T3 показывает заполненность контекста по данным Qwen. Харнесс сохраняет принятый ответ сразу, как только Qwen начал его, поэтому после сбоя или перезапуска следующий запрос продолжает тот же веб-чат и не отправляет прошлый запрос повторно. Смена модели тоже продолжает текущий чат. Ошибка Qwen Web показывается в ответе и не обрывает сессию.
-
-Для диагностики харнесс записывает входящие ACP-запросы в `~/.qwen-browser-harness/logs/acp-trace.ndjson`: метод, настройку и её значение. Текст запросов попадает в журнал только при `QWEN_WEB_TRACE_PROMPTS=1`.
-
-Вне T3 подключайте MCP-серверы через `qwen-web --mcp-config ~/.config/qwen-web/mcp.json chat` или переменную `QWEN_MCP_CONFIG`. Файл содержит массив серверов в формате ACP. Поддерживаются stdio, Streamable HTTP и SSE.
-
-```json
-[
-  {
-    "name": "workspace-tools",
-    "command": "/path/to/mcp-server",
-    "args": [],
-    "env": []
-  }
-]
-```
-
-## Использование как OpenAI-совместимый прокси (например, для Qwen Code)
+### Use it as an OpenAI-compatible API
 
 ```bash
 qwen-web serve --port 8787
-```
 
-Прокси поднимается строго на `http://127.0.0.1:8787/v1` (`/v1/models`, `/v1/chat/completions`, поддержка стриминга и двусторонней трансляции `tools`/`tool_calls`):
-
-```bash
 export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
 export OPENAI_API_KEY=qwen-web
 export OPENAI_MODEL=qwen3.7-plus
 ```
+
+The proxy serves `/v1/models` and `/v1/chat/completions` with streaming and `tools`/`tool_calls`. See [OpenAI-compatible proxy](./docs/openai-proxy.md).
+
+## Documentation
+
+| Topic | What it covers |
+| --- | --- |
+| [Terminal and CLI](./docs/terminal.md) | Toad, one-shot runs, JSON output, slash commands, permission modes |
+| [Sessions and chats](./docs/sessions.md) | Resuming chats, history, rewind, compaction, fork, steer |
+| [Tools and permissions](./docs/tools-and-permissions.md) | Local tools, sandbox, background jobs, browser, subagents, hooks, commands, skills, rules |
+| [Qwen Web modes](./docs/web-modes.md) | Search, deep research, web dev, artifacts, images, video, podcasts, `ask_qwen` |
+| [Projects and account](./docs/qwen-account.md) | Qwen projects, chat management, memories, limits, usage and cost |
+| [T3 Code](./docs/t3-code.md) | Provider setup, session import, usage bars, MCP from T3, diagnostics |
+| [OpenAI-compatible proxy](./docs/openai-proxy.md) | Endpoints, streaming, tool calls, client setup |
+| [Browser and session](./docs/browser.md) | Chrome lifecycle, idle shutdown, browserless requests, headless mode |
+| [Configuration](./docs/configuration.md) | Environment variables, files, MCP configuration |
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `qwen-web` / `qwen-web chat` | Open the agent in Toad |
+| `qwen-web -p "<prompt>"` / `qwen-web run "<prompt>"` | Run one prompt and exit (`--output-format json\|stream-json`) |
+| `qwen-web login` | Open Chrome on chat.qwen.ai and wait for you to sign in |
+| `qwen-web status` | Check Chrome, the CDP broker, sign-in and cached models |
+| `qwen-web models` | List Qwen Web models (`--refresh` to reload) |
+| `qwen-web chats` / `qwen-web projects` | List chats for `--resume` and projects for `--project` |
+| `qwen-web limits` / `qwen-web usage` | Plan, pools and per-model limits; request, token and cost statistics |
+| `qwen-web acp` | ACP stdio server for T3 Code and other ACP clients |
+| `qwen-web serve` | OpenAI-compatible proxy on 127.0.0.1 |
+| `qwen-web quota-server` | Helper daemon for T3 usage bars and idle shutdown (started automatically) |
+
+Run `qwen-web --help` or `qwen-web <command> --help` for all options.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| `VERIFICATION_REQUIRED` or a captcha | Run `qwen-web login` and complete the check in the Chrome window. The harness stops and waits; it never solves captchas. |
+| `AUTH_REQUIRED` | Run `qwen-web login` and sign in again. |
+| `quota_limit` / "high demand" | Usually a temporary overload; the harness retries for about two minutes. If the limit is really used up, the message names the reset time. Check with `qwen-web limits`. |
+| Chrome closes by itself | Idle shutdown after 10 minutes. Set `QWEN_WEB_BROWSER_IDLE_MINUTES=0` to keep it open. |
+| No usage bars in T3 Code | Check `curl http://127.0.0.1:8788/t3/quota` and the `usageLimitSources` entry in T3 settings ([T3 Code](./docs/t3-code.md)). |
+
+## Security and privacy
+
+- Everything listens on `127.0.0.1` only. The Chrome DevTools port has no authentication, so any local process can drive the harness Chrome profile, which is signed in to your Qwen account.
+- `~/.qwen-browser-harness/session.json` holds Qwen sign-in cookies in plain text (mode `0600`) so limits and chat lists can be read without Chrome. Treat it like a password.
+- Prompts are not written to logs unless `QWEN_WEB_TRACE_PROMPTS=1` is set. Usage statistics stay on your machine.
+- Hooks and custom commands from a project run code from that project. Enable them only in repositories you trust; `full-access` mode runs tools without asking.
+
+Report vulnerabilities as described in [SECURITY.md](./SECURITY.md).
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](./CONTRIBUTING.md) for the development setup, tests and conventions.
+
+## License
+
+[Apache License 2.0](./LICENSE).
+
+## Disclaimer
+
+This project is not affiliated with, endorsed by or supported by Alibaba Cloud, Qwen or chat.qwen.ai. "Qwen" and related names are trademarks of their respective owners.
+
+`qwen-web` automates a web application through its private, undocumented API. Automated access may be restricted by the [chat.qwen.ai](https://chat.qwen.ai) terms of service; check them before use. You are responsible for your account and for how you use this software. The harness does not bypass sign-in, captchas or other verification: these are always completed by you in the browser. The software is provided "as is", without warranty of any kind, as stated in the [license](./LICENSE).
