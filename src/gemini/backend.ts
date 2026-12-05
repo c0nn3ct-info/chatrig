@@ -119,7 +119,7 @@ const NO_START_MS = 45_000;
 
 /** Gemini stopped sending a reply it had started (or never started one). */
 class GeminiStallError extends QwenApiError {
-  constructor(message: string, readonly conversationId?: string) {
+  constructor(message: string, readonly conversationId?: string, readonly canned = false) {
     super(message);
   }
 }
@@ -138,6 +138,9 @@ export function geminiChatUrl(chatId: string): string {
   const notebook = chatId.startsWith(NEW_CHAT_PREFIX) ? chatId.split(NOTEBOOK_MARK)[1] : undefined;
   return notebook ? `${GEMINI_ORIGIN}/notebook/${notebook}` : `${GEMINI_ORIGIN}/app`;
 }
+
+/** A turn's parameters inside the backend. */
+type GeminiTurnParams = QwenStreamTurnParams & { retriedCanned?: boolean };
 
 interface TurnState {
   startedAt: number;
@@ -841,13 +844,15 @@ export class GeminiBackend implements QwenBackend {
     // when the message is sent again; do that once.
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.sendAndCollect(page, cdp, { ...params, chatId }, callbacks, signal);
+        return await this.sendAndCollect(page, cdp, { ...params, chatId, retriedCanned: attempt > 1 }, callbacks, signal);
       } catch (err) {
         if (!(err instanceof GeminiStallError) || attempt >= 2 || signal?.aborted) throw err;
         await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
         await sleep(1500);
         if (err.conversationId) chatId = err.conversationId;
-        callbacks.onNotice?.("Gemini Web stopped sending the reply; sending the message again.");
+        callbacks.onNotice?.(err.canned
+          ? "Gemini answered with a stock refusal; sending the message again."
+          : "Gemini Web stopped sending the reply; sending the message again.");
       }
     }
   }
@@ -855,7 +860,7 @@ export class GeminiBackend implements QwenBackend {
   private async sendAndCollect(
     page: Page,
     cdp: CDPSession,
-    params: QwenStreamTurnParams,
+    params: GeminiTurnParams,
     callbacks: QwenStreamCallbacks,
     signal?: AbortSignal,
   ): Promise<QwenTurnResult> {
@@ -1071,7 +1076,7 @@ export class GeminiBackend implements QwenBackend {
   private async collectReply(
     page: Page,
     turn: TurnState,
-    params: QwenStreamTurnParams,
+    params: GeminiTurnParams,
     callbacks: QwenStreamCallbacks,
     signal: AbortSignal | undefined,
     setWake: (fn: () => void) => void,
@@ -1155,6 +1160,10 @@ export class GeminiBackend implements QwenBackend {
     if (!text.trim() || isCannedReply(text)) {
       const limit = await this.limitError();
       if (limit) throw limit;
+    }
+    if (isCannedReply(text) && !params.retriedCanned) {
+      // A stock refusal often goes away when the message is sent once more.
+      throw new GeminiStallError("Gemini Web answered with a stock refusal.", conversationId, true);
     }
     if (isCannedReply(text)) {
       callbacks.onNotice?.(
@@ -1380,6 +1389,31 @@ export class GeminiBackend implements QwenBackend {
       }
     }
     return { text: "", media: [], previews: [] };
+  }
+
+  /**
+   * Checks that the parts of the web app the harness drives are where it
+   * expects them (they change with Gemini's web builds).
+   */
+  async checkUi(): Promise<Array<{ name: string; ok: boolean }>> {
+    const lane = await this.acquireLane();
+    try {
+      const { page } = lane;
+      await this.openChat(page, `${NEW_CHAT_PREFIX}doctor`);
+      const checks: Array<[string, string]> = [
+        ["prompt box", `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`],
+        ["model picker", FIND.picker],
+        ["tools menu button", FIND.tools],
+        ["temporary chat toggle", `[...document.querySelectorAll('button')].find(b => /temporary chat|временный/i.test(b.getAttribute('aria-label') || ''))`],
+        ["account link (signed in)", `document.querySelector('a[aria-label^="Google Account"], a[aria-label^="Аккаунт Google"]')`],
+        ["batchexecute token", `(window.WIZ_global_data || {}).SNlM0e`],
+      ];
+      const out: Array<{ name: string; ok: boolean }> = [];
+      for (const [name, finder] of checks) out.push({ name, ok: Boolean(await page.evaluate(`!!(${finder})`).catch(() => false)) });
+      return out;
+    } finally {
+      this.releaseLane(lane);
+    }
   }
 
   /** The text of the Scheduled page (routines Gemini runs for the account). */

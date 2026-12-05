@@ -533,6 +533,19 @@ async function main(): Promise<void> {
         `Cached models:  ${cached.models.length} (${cached.fresh ? "fresh" : "fallback/stale"})`,
       );
       console.log(`Auth status:    ${authLine}`);
+      // Gemini Web is driven through its page: check the parts the harness uses.
+      if (currentProvider() === "gemini" && (diag.alive || cmdOpts.cdp)) {
+        const backend = new GeminiBackend({ cdpUrl: cmdOpts.cdp });
+        try {
+          const checks = await backend.checkUi();
+          const missing = checks.filter((c) => !c.ok).map((c) => c.name);
+          console.log(`Web app:        ${missing.length ? pc.yellow(`missing: ${missing.join(", ")}`) : pc.green(`all ${checks.length} parts found`)}`);
+        } catch (err) {
+          console.log(`Web app:        ${pc.yellow(`not checked (${(err as Error).message})`)}`);
+        } finally {
+          await backend.close();
+        }
+      }
 
       console.log("");
       console.log(pc.bold("T3 Code Local ACP Provider Setup:"));
