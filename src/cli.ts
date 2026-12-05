@@ -2,6 +2,7 @@
 import { DEFAULT_QUOTA_PORT, startQuotaServer } from "./qwen/quota-server.js";
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import readline from "node:readline/promises";
 import { Command } from "commander";
 import pc from "picocolors";
@@ -460,7 +461,9 @@ async function main(): Promise<void> {
       console.log("");
       console.log(pc.bold("T3 Code Local ACP Provider Setup:"));
       console.log("  Settings -> Providers -> Add provider -> Show more -> Local ACP command");
-      console.log(`  Executable:   ~/.local/bin/qwen-web`);
+      // dist/cli.js -> bin/qwen-web, the launcher T3 should run.
+      const launcher = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "qwen-web");
+      console.log(`  Executable:   ${launcher}`);
       console.log(`  Arguments:    acp`);
       console.log(`  Display Name: Qwen Web`);
     });
