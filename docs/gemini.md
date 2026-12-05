@@ -1,6 +1,6 @@
 # Gemini Web (experimental)
 
-The harness also runs on **Gemini Web** (gemini.google.com). The agent loop, local tools, permissions, subagents, hooks, skills, T3 Code (ACP), Toad and the OpenAI-compatible proxy are the same as with Qwen Web; the web chat behind them and the service's own tools differ.
+The harness also runs on **Gemini Web** (gemini.google.com). The agent loop, local tools, permissions, subagents, hooks, skills, T3 Code (ACP), Toad and the OpenAI-compatible proxy are the same as with Qwen Web; the web chat behind them and the service's own tools differ. See [Providers](./providers.md) for how the two fit together.
 
 ```bash
 gemini-web login                # sign in to Google in the harness Chrome (once)
@@ -10,6 +10,8 @@ gemini-web acp                  # T3 Code provider
 gemini-web serve                # OpenAI-compatible proxy
 gemini-web limits               # 5-hour and weekly usage windows
 gemini-web chats                # the account's chat list
+gemini-web projects             # the account's notebooks
+gemini-web status               # Chrome, sign-in and a check of the web app's parts
 ```
 
 `--provider gemini` (or `QWEN_WEB_PROVIDER=gemini`) works with every `qwen-web` command and option, including `--account`.
@@ -20,11 +22,19 @@ gemini-web chats                # the account's chat list
 | --- | --- | --- |
 | Sending a turn | In-page `fetch` of the chat API | The prompt is inserted into the page's composer and the send button is clicked with CDP mouse input, so the page builds its own request with its attestation |
 | Reading the reply | The API's event stream | Read passively from the network: the WebChannel downstream of `processSession`, decoded from protobuf |
-| Chat list, history, delete, limits | REST API | The web app's own `batchexecute` and GraphQL calls from the Gemini tab |
-| Chrome window | Visible or headless | Always a real window, minimized when the harness starts Chrome; the page gets focus emulation so it accepts input |
+| Chat list, history, delete, notebooks, limits | REST API | The web app's own `batchexecute` and GraphQL calls from a Gemini tab |
+| Concurrency | Requests in one tab | A tab per concurrent turn (up to `GEMINI_MAX_TABS`, default 3, per process), claimed by one process at a time, so Toad, T3 Code and the proxy can share an account and subagents run in parallel |
+| Chrome window | Visible or headless | A minimized window (the page gets focus emulation), or headless with `--headless` / `QWEN_HEADLESS=1` |
 | Home directory | `~/.qwen-browser-harness` | `~/.qwen-browser-harness/providers/gemini` (own Chrome profiles, sessions, logs, statistics) |
 | Helper daemon | port 8788 | port 8789 |
+| Token counts | Reported by the service | Estimated from each chat's size (about four characters per token) for context usage, compaction and statistics |
 | Without an account | Not possible | Works, with the Auto model only, no history and no image generation |
+
+## Sign-in
+
+- `gemini-web login` opens the harness Chrome on Google's sign-in page; sign in by hand, and the window minimizes itself.
+- Without a screen (a server, a remote T3 Code): `gemini-web login --email-file F --password-file F [--code-file F]` types your own credentials into the sign-in page, read from files so they stay out of the command line. A passkey prompt is skipped for the password, an authenticator code is used when Google asks for one, and a captcha or any other step stops it for you to finish by hand.
+- `gemini-web --account <name> login` signs in another account; each has its own Chrome profile.
 
 ## Models and thinking
 
@@ -39,9 +49,10 @@ A model the account cannot choose fails with a clear error (Gemini offers an upg
 
 `--thinking` (and the Thinking option in T3 Code) sets the picker's thinking level on plans that have one (Pro and up): `enabled` is High, `disabled` is Low, and `auto` (the Gemini default) keeps the level chosen in the web app. High uses the usage limits faster. Gemini reports the model with its level, for example "4 Neon High".
 
-## Instructions
+## Instructions and notebooks
 
-Project instructions come from `AGENTS.md` and `GEMINI.md` (instead of `QWEN.md`), from the repository root down to the working directory.
+- Project instructions come from `AGENTS.md` and `GEMINI.md` (instead of `QWEN.md`), from the repository root down to the working directory.
+- Gemini **notebooks** are the harness's projects: they group chats and give them shared instructions. `--project <notebook id>`, the Notebook option and `/projects`, `/project`, `/project-new` in T3 Code start new chats inside a notebook. Sources (files) of notebooks are managed in the web app.
 
 ## Tools
 
@@ -50,32 +61,37 @@ The local tools are the same as with Qwen Web. Instead of the Qwen Web tools a G
 | Tool | What it does |
 | --- | --- |
 | `generate_image` | Creates or edits images with Gemini's Create image and saves them to `gemini-images/` |
-| `gemini_web` | Runs a web app tool in the current chat: `search`, `deep_research` (starts the research after the plan and waits for the report, usually several minutes), `canvas`, `video` (Veo, in a chat of its own; a few minutes), `music`, `learning`. Generated media (MP4 video, MP3 music, cover images) are saved to `gemini-media/` |
-| `ask_gemini` | Asks another Gemini instance in a separate chat |
-| `gemini_chats` | Lists, reads, renames, pins, unpins and deletes chats |
-| `gemini_account` | Reads the plan and usage windows, lists the models |
+| `gemini_web` | Runs a web app tool: `search`, `deep_research` (starts the research after the plan, waits for the report and lists its sources; usually several minutes), `canvas`, `video` (Veo, in a chat of its own; a few minutes), `music`, `learning`, `task` (Gemini's own agent; see below). Generated media (MP4 video, MP3 music, cover images) are saved to `gemini-media/` |
+| `ask_gemini` | Asks another Gemini instance in a temporary chat (kept out of the history) |
+| `gemini_chats` | Lists, reads, renames, pins, unpins and deletes chats; `media` downloads the video, music or images of a chat's latest replies (for example a video that finished after the agent stopped); `share` creates a public link and `unshare` deletes it |
+| `gemini_notebooks` | Lists, reads, creates and deletes notebooks and sets their instructions |
+| `gemini_account` | Reads the plan and usage windows, the models, whether Personal Intelligence is on, and the Scheduled page |
+| `gemini_settings` | Switches Personal Intelligence on or off (asks for approval in approval modes) |
 
-Files and images attached to a prompt (in T3 Code or with `read_file` on an image) are uploaded through the composer's upload menu.
+Files and images attached to a prompt (in T3 Code or with `read_file` on an image) are uploaded into the composer.
+
+**Task mode** (`gemini_web` with `task`) hands a job to Gemini's own agent, which acts with the account's connected apps, Personal Intelligence and signed-in sites and may share details with third parties. Its first use needs your consent and a sign-in step in the web app; the harness never gives that consent. Until then, `task` reports how to set it up.
 
 ## Chats
 
 - `/chats`, `/resume`, `--resume <c_id>` and `--continue` use the account's chat list and history.
-- `/clear`, ACP `session/delete` and deleted T3 Code threads delete the chats the session created; the helper daemon retries deletions while the harness Chrome runs.
+- `/clear`, ACP `session/delete` and deleted T3 Code threads delete the chats the session created (also the chats `video` and `task` open); the helper daemon retries deletions while the harness Chrome runs.
 - A Gemini chat only continues from its last reply. `/rewind` therefore continues in a new chat with the conversation up to that point, and a subagent with `conversation: "fork"` gets the conversation as text.
 
 ## Limits
 
 Gemini Apps limits are compute based: a 5-hour window and a weekly cap (`/usage` in the web app). A Google AI Pro plan has about four times the free limits. `gemini-web limits`, `/limits` and `gemini_account` show them; T3 Code shows them as usage bars from `http://127.0.0.1:8789/t3/quota` (see [T3 Code](./t3-code.md)). When a window is used up, a session continues on the next signed-in Gemini account, as with Qwen Web accounts.
 
-## Sign-in and privacy
+## Privacy
 
 - Use a separate Google account. The harness Chrome profile is used only by `gemini-web`, but automated use of a Google account carries a risk of restrictions for the whole account.
-- Gemini's *Personal Intelligence* can add context from Gmail, Photos and other Google data to answers. Turn it off for the account you use with the harness (Gemini: Settings, Personal Intelligence).
+- Gemini's *Personal Intelligence* can add context from Gmail, Photos and other Google data to answers. Check it with `gemini_account` and turn it off with `gemini_settings` (or in Gemini's settings) for the account you use with the harness.
 - Gemini attaches an approximate location (from the IP address) to requests.
 
 ## Troubleshooting
 
-- **A stock reply such as "I'm having a hard time fulfilling your request"**: Gemini sometimes answers automated-looking requests this way. The harness reports it as a notice and checks whether a usage window ran out; sending again or starting a new chat (`/new`) usually helps.
+- **`gemini-web status` reports missing parts of the web app**: Gemini changed its page; the harness needs an update.
+- **A stock reply such as "I'm having a hard time fulfilling your request"**: Gemini sometimes answers automated-looking requests this way. The harness sends the message once more, then reports it as a notice and checks whether a usage window ran out.
 - **The reply stalls**: the harness stops it and sends the message again once.
 - **Look at the page**: `GEMINI_SHOW_WINDOW=1` keeps the harness Chrome window on screen; `gemini-web login` opens it.
 - `GEMINI_DEBUG_FRAMES=<file>` appends a summary of every reply frame to a file, for debugging the protocol. It contains reply text; do not share it.

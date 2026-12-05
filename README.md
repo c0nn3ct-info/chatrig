@@ -39,6 +39,7 @@ Qwen Browser Harness (`qwen-web`) turns chat.qwen.ai into a coding agent. It run
 - **Subagents you configure:** the lead agent picks each subagent's model, tools and context — files, a digest of the conversation or a fork of the current chat — and can preview the exact first message.
 - **Qwen Web built in:** continue existing chats, work inside Qwen projects, call web modes (search, deep research, web dev, artifacts, slides), generate and edit images, run video and podcast jobs, ask other Qwen models in parallel.
 - **Several accounts at once:** each Qwen account gets its own Chrome profile and T3 provider, and a session moves to another account when one runs out of limits.
+- **Gemini Web too (experimental):** `gemini-web` runs the same harness on gemini.google.com: models with thinking levels, notebooks as projects, Deep Research, image, video and music generation, chat management and the 5-hour and weekly usage bars. See [Gemini Web](./docs/gemini.md).
 - **Clean up after itself:** `/clear`, deleting a session, or deleting a thread in T3 Code deletes the web chats that session created. Chats you only attached are kept.
 - **Account visibility:** plan, shared usage pool, per-model daily limits and credits (usage bars in T3 Code), plus local token and cost statistics.
 - **Resilient and light:** overloaded requests are retried, errors never end a session, limits and chat lists are read without the browser, and Chrome closes itself when idle.
@@ -155,7 +156,8 @@ Project instructions come from `AGENTS.md` (and `QWEN.md`); custom commands and 
 | [T3 Code](./docs/t3-code.md) | Provider setup, session import, usage bars, MCP from T3, diagnostics |
 | [OpenAI-compatible proxy](./docs/openai-proxy.md) | Endpoints, streaming, tool calls, client setup |
 | [Several accounts](./docs/accounts.md) | Separate accounts, a T3 provider and usage bars per account, account failover |
-| [Gemini Web (experimental)](./docs/gemini.md) | `gemini-web`: the same harness on gemini.google.com, models, sign-in, what is not supported yet |
+| [Gemini Web (experimental)](./docs/gemini.md) | `gemini-web`: the same harness on gemini.google.com, models, notebooks, tools, sign-in |
+| [Providers](./docs/providers.md) | How the Qwen and Gemini providers fit in, and how to add one |
 | [Browser and session](./docs/browser.md) | Chrome lifecycle, idle shutdown, browserless requests, headless mode |
 
 ## ❓ FAQ
