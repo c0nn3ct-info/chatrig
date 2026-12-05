@@ -1249,6 +1249,41 @@ export class GeminiBackend implements QwenBackend {
     }
   }
 
+  /**
+   * Reads, and with `on` sets, the account's Personal Intelligence switch
+   * (answers that draw on Gmail, Photos and other Google data).
+   */
+  async personalIntelligence(on?: boolean): Promise<boolean> {
+    const lane = await this.acquireLane();
+    try {
+      const { page, cdp } = lane;
+      await this.openChat(page, `${NEW_CHAT_PREFIX}settings`);
+      await this.click(cdp, page, FIND.tools, "the tools menu");
+      const more = `[...document.querySelectorAll('[role="menuitem"]')].find(el => /more tools|другие инструменты/i.test(el.innerText || ''))`;
+      const toggle = `[...document.querySelectorAll('[role="switch"], [role="menuitemcheckbox"]')].find(el => /personal intelligence/i.test(el.innerText || el.getAttribute('aria-label') || ''))`;
+      if (!(await this.waitFor(page, toggle, 1_500)) && (await this.waitFor(page, more, 2_000))) {
+        await this.moveTo(cdp, page, more, "More tools");
+      }
+      if (!(await this.waitFor(page, toggle, 3_000))) {
+        await page.keyboard.press("Escape").catch(() => {});
+        throw new QwenApiError("Gemini Web: this account has no Personal Intelligence switch.");
+      }
+      const state = () => page.evaluate(`(${toggle}).getAttribute('aria-checked') === 'true'`) as Promise<boolean>;
+      let current = await state();
+      if (on !== undefined && on !== current) {
+        await this.click(cdp, page, toggle, "Personal Intelligence", { sideways: true });
+        await sleep(800);
+        current = await state().catch(() => on);
+      }
+      await page.keyboard.press("Escape").catch(() => {});
+      await sleep(150);
+      await page.keyboard.press("Escape").catch(() => {});
+      return current;
+    } finally {
+      this.releaseLane(lane);
+    }
+  }
+
   async deleteChat(chatId: string, signal?: AbortSignal): Promise<void> {
     // A chat that never got its first reply does not exist on Gemini.
     if (!chatId.startsWith("c_")) return;

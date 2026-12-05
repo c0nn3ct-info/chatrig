@@ -46,11 +46,23 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     name: "gemini_account",
     kind: "read",
     description:
-      "Read the Gemini Web account: limits (plan and the 5-hour and weekly usage windows; check before long or expensive work such as Deep Research or video) and models (the models this harness can pick).",
+      "Read the Gemini Web account: limits (plan and the 5-hour and weekly usage windows; check before long or expensive work such as Deep Research or video), models (the models this harness can pick), " +
+      "personal_intelligence (whether answers may draw on the user's Gmail, Photos and other Google data).",
     parameters: {
       type: "object",
-      properties: { action: { enum: ["limits", "models"] } },
+      properties: { action: { enum: ["limits", "models", "personal_intelligence"] } },
       required: ["action"],
+    },
+  },
+  {
+    name: "gemini_settings",
+    kind: "execute",
+    description:
+      "Change Gemini Web account settings. personal_intelligence: on lets answers draw on the user's Gmail, Photos and other Google data, off keeps them out. Change it only when the user asks.",
+    parameters: {
+      type: "object",
+      properties: { personal_intelligence: { enum: ["on", "off"] } },
+      required: ["personal_intelligence"],
     },
   },
 ];
@@ -72,7 +84,15 @@ export async function executeGeminiAccountTool(
   if (!(backend instanceof GeminiBackend)) return { ok: false, output: `${name} requires the Gemini Web backend.` };
   try {
     if (name === "gemini_notebooks") return await notebooksTool(args, backend, context, signal);
+    if (name === "gemini_settings") {
+      const want = args.personal_intelligence === "on" ? true : args.personal_intelligence === "off" ? false : undefined;
+      if (want === undefined) return { ok: false, output: "personal_intelligence must be on or off." };
+      return { ok: true, output: `Personal Intelligence is ${(await backend.personalIntelligence(want)) ? "on" : "off"}.` };
+    }
     if (name === "gemini_account") {
+      if (args.action === "personal_intelligence") {
+        return { ok: true, output: `Personal Intelligence is ${(await backend.personalIntelligence()) ? "on" : "off"}.` };
+      }
       if (args.action === "models") {
         const models = await backend.listModels();
         return { ok: true, output: models.map((m) => `${m.id}: ${m.name}${m.description ? ` (${m.description})` : ""}`).join("\n") };
