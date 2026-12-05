@@ -1,4 +1,4 @@
-import { DEFAULT_ACCOUNT, listAccounts } from "../config.js";
+import { currentProvider, DEFAULT_ACCOUNT, listAccounts } from "../config.js";
 import { readSessionSnapshot } from "./direct-client.js";
 import { readLimitsCache } from "./limits.js";
 import type { QwenBackend } from "./protocol.js";
@@ -21,6 +21,9 @@ export function accountFailoverEnabled(): boolean {
 
 /** Accounts with a saved sign-in, in listAccounts() order. */
 export function signedInAccounts(): string[] {
+  // Gemini Web keeps no browserless session; its usage windows are only readable
+  // (and cached) while the account is signed in.
+  if (currentProvider() === "gemini") return listAccounts().filter((account) => Boolean(readLimitsCache(account)));
   return listAccounts().filter((account) => readSessionSnapshot(account)?.cookies.some((c) => c.name === "refresh_token"));
 }
 
