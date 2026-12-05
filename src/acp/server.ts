@@ -124,7 +124,7 @@ function makeFileTracer(file: string): (event: Record<string, unknown>) => void 
 }
 
 /** Commands for Qwen Web features that other providers do not have. */
-const QWEN_ONLY_COMMANDS = new Set(["image-model", "video-model", "web-mode", "search", "projects", "project", "project-new"]);
+const QWEN_ONLY_COMMANDS = new Set(["image-model", "video-model", "web-mode", "search"]);
 
 /** The slash commands of the provider this process runs, worded for its service. */
 function providerCommands(): acp.AvailableCommand[] {
@@ -135,7 +135,8 @@ function providerCommands(): acp.AvailableCommand[] {
     .map((c) => {
       const description = c.name === "limits"
         ? "Show the plan and the 5-hour and weekly usage windows."
-        : c.name === "models" ? "List the chat models." : c.description.replace(/Qwen Web/g, service);
+        : c.name === "models" ? "List the chat models."
+          : c.description.replace(/Qwen Web project|Qwen project|chat\.qwen\.ai projects?/g, "Gemini notebook").replace(/Qwen Web/g, service);
       return { ...c, description };
     });
 }
@@ -172,7 +173,7 @@ function mergeCurrentModel(models: QwenModelInfo[], currentModel: string): QwenM
 }
 
 /** Config options of Qwen Web features that other providers do not have. */
-const QWEN_ONLY_OPTIONS = new Set(["image_model", "web_mode", "video_model", "project", "search"]);
+const QWEN_ONLY_OPTIONS = new Set(["image_model", "web_mode", "video_model", "search"]);
 
 /** The session options for a provider other than Qwen Web, worded for its service. */
 function providerConfigOptions(options: acp.SessionConfigOption[]): acp.SessionConfigOption[] {
@@ -180,6 +181,7 @@ function providerConfigOptions(options: acp.SessionConfigOption[]): acp.SessionC
   return options.filter((o) => !QWEN_ONLY_OPTIONS.has(o.id)).map((o) => {
     if (o.id === "model") return { ...o, description: `${service} model` };
     if (o.id === "chat") return { ...o, description: `Continue an existing ${service} chat or start a new one` };
+    if (o.id === "project") return { ...o, name: "Notebook", description: "New chats are created in this Gemini notebook and use its instructions" };
     if (o.id === "thinking" && o.type === "select") {
       return {
         ...o,
@@ -539,7 +541,7 @@ function publishConfig(record: AcpSessionRecord, client: acp.AgentContext): void
 }
 
 function listWorkspaceChats(backend: QwenBackend, projectId?: string, signal?: AbortSignal) {
-  return projectId && backend.apiRequest
+  return projectId && (backend.apiRequest || backend.projectsApi)
     ? listProjectChats(backend, projectId, 1, signal)
     : backend.listChats?.({ signal }) ?? Promise.resolve([]);
 }
@@ -559,7 +561,7 @@ async function refreshWorkspaceChoices(
   if (!canApply()) return;
 
   await Promise.allSettled([
-    backend.apiRequest && listProjects(backend, signal).then((projects) => {
+    (backend.apiRequest || backend.projectsApi) && listProjects(backend, signal).then((projects) => {
       if (canApply() && JSON.stringify(projects) !== JSON.stringify(record.projects)) {
         record.projects = projects;
         onChange();
@@ -689,8 +691,8 @@ async function configureSession(
       const projectId = val === "none" ? "" : val.trim();
       if (projectId && !record.projects.some((project) => project.id === projectId)) {
         const backend = record.session.backend;
-        if (!backend.apiRequest) {
-          throw acp.RequestError.invalidParams({ configId }, "This backend does not support Qwen projects.");
+        if (!backend.apiRequest && !backend.projectsApi) {
+          throw acp.RequestError.invalidParams({ configId }, "This backend does not support projects.");
         }
         try {
           const project = await getProject(backend, projectId, signal);
@@ -762,7 +764,7 @@ async function runSlashCommand(
   }
   if (command.name === "projects") {
     const backend = record.session.backend;
-    if (!backend.apiRequest) return "This backend does not support Qwen projects.";
+    if (!backend.apiRequest && !backend.projectsApi) return "This backend does not support projects.";
     record.projects = await listProjects(backend, signal);
     publishConfig(record, client);
     return record.projects.map((project, index) =>
@@ -873,7 +875,7 @@ async function runSlashCommand(
     record.projects = [{ id: projectId, name: value, icon: "", instruction: "" }, ...record.projects];
     record.chats = [];
     publishConfig(record, client);
-    return `Created Qwen Web project "${value}". The next message will start a chat in it.`;
+    return `Created ${currentProvider() === "gemini" ? "Gemini notebook" : "Qwen Web project"} "${value}". The next message will start a chat in it.`;
   }
 
   const chatAction = command.name === "resume" || command.name === "new";

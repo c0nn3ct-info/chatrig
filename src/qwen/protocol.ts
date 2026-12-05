@@ -295,6 +295,16 @@ export interface QwenChatHistoryOptions {
 
 export type QwenApiMethod = "GET" | "POST" | "PUT" | "DELETE";
 
+/** Projects of a service: named spaces with an instruction that new chats can be started in. */
+export interface BackendProjects {
+  list(signal?: AbortSignal): Promise<import("./workspace-api.js").QwenProject[]>;
+  get(id: string, signal?: AbortSignal): Promise<import("./workspace-api.js").QwenProject>;
+  create(input: { name: string; instruction?: string }, signal?: AbortSignal): Promise<string>;
+  update(id: string, changes: { name?: string; instruction?: string }, signal?: AbortSignal): Promise<void>;
+  remove(id: string, signal?: AbortSignal): Promise<void>;
+  chats(id: string, page: number, signal?: AbortSignal): Promise<QwenChatSummary[]>;
+}
+
 export interface QwenBackend {
   readonly kind: "browser" | "mock";
   /** The web chat service behind this backend (default "qwen"). */
@@ -312,6 +322,8 @@ export interface QwenBackend {
   readonly canFork?: boolean;
   /** Deletes a web chat; without it, chats are deleted through the Qwen Web API. */
   deleteChat?(chatId: string, signal?: AbortSignal): Promise<void>;
+  /** The service's projects (Gemini notebooks); without it, projects use the Qwen Web API. */
+  readonly projectsApi?: BackendProjects;
   checkAuthStatus(opts?: { createTabIfMissing?: boolean }): Promise<QwenAuthStatus>;
   listModels(forceRefresh?: boolean): Promise<QwenModelInfo[]>;
   createChat(modelId: string, chatType?: QwenChatType, projectId?: string): Promise<string>;

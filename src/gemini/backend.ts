@@ -18,6 +18,7 @@ import { saveLimitsCache, type QwenUsageLimits } from "../qwen/limits.js";
 import { UsageLedger, type UsageRecord } from "../qwen/usage-ledger.js";
 import { geminiLimitReached, parseGeminiUsage, usageQueryPath } from "./limits.js";
 import type {
+  BackendProjects,
   QwenAuthStatus,
   QwenBackend,
   QwenChatHistory,
@@ -36,12 +37,19 @@ import {
   chatListRequest,
   chatReadRequest,
   chatUpdateRequest,
+  notebookChatsRequest,
+  notebookCreateRequest,
+  notebookListRequest,
+  notebookUpdateRequest,
   parseBatchResponse,
+  parseNotebook,
+  parseNotebookList,
   researchState,
   turnMedia,
   parseChatHistory,
   parseChatList,
   RPC,
+  type GeminiNotebook,
 } from "./rpc.js";
 
 export { GEMINI_DEFAULT_MODEL, GEMINI_MODELS } from "./models.js";
@@ -119,8 +127,15 @@ function showWindow(): boolean {
   return /^(1|true|yes)$/i.test(process.env.GEMINI_SHOW_WINDOW?.trim() ?? "");
 }
 
+const arrOf = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+
+/** Separates a new chat's notebook from its provisional id ("new:<uuid>@<notebook>"). */
+const NOTEBOOK_MARK = "@";
+
 export function geminiChatUrl(chatId: string): string {
-  return chatId.startsWith("c_") ? `${GEMINI_ORIGIN}/app/${chatId.slice(2)}` : `${GEMINI_ORIGIN}/app`;
+  if (chatId.startsWith("c_")) return `${GEMINI_ORIGIN}/app/${chatId.slice(2)}`;
+  const notebook = chatId.startsWith(NEW_CHAT_PREFIX) ? chatId.split(NOTEBOOK_MARK)[1] : undefined;
+  return notebook ? `${GEMINI_ORIGIN}/notebook/${notebook}` : `${GEMINI_ORIGIN}/app`;
 }
 
 interface TurnState {
@@ -683,10 +698,44 @@ export class GeminiBackend implements QwenBackend {
     return geminiModelInfos();
   }
 
-  async createChat(_modelId: string, chatType: QwenChatType = "t2t"): Promise<string> {
+  async createChat(_modelId: string, chatType: QwenChatType = "t2t", projectId?: string): Promise<string> {
     if (!["t2t", "t2i", "image_edit"].includes(chatType)) throw new QwenApiError(`Gemini Web: ${chatType} chats are not supported.`);
-    // Gemini creates the conversation with its first message.
-    return `${NEW_CHAT_PREFIX}${randomUUID()}`;
+    // Gemini creates the conversation with its first message; a project's chat
+    // starts on the notebook's page.
+    const notebook = projectId?.replace(/^notebooks\//, "").trim();
+    return `${NEW_CHAT_PREFIX}${randomUUID()}${notebook ? `${NOTEBOOK_MARK}${notebook}` : ""}`;
+  }
+
+  /** Gemini notebooks as the harness's projects: an instruction and chats grouped together. */
+  readonly projectsApi: BackendProjects = {
+    list: async (signal) => (await this.notebooks(signal)).map((n) => ({ id: n.id, name: n.name, icon: "", instruction: n.instruction })),
+    get: async (id, signal) => {
+      const n = parseNotebook(await this.rpc(RPC.readNotebook, [`notebooks/${id}`], signal));
+      if (!n) throw new QwenApiError(`Gemini notebook ${id} was not found.`);
+      return { id: n.id, name: n.name, icon: "", instruction: n.instruction };
+    },
+    create: async ({ name, instruction }, signal) => {
+      const res = arrOf(await this.rpc(RPC.createNotebook, notebookCreateRequest(name, instruction), signal));
+      const ref = typeof res[0] === "string" ? res[0] : "";
+      if (!ref.startsWith("notebooks/")) throw new QwenApiError("Gemini Web did not create the notebook.");
+      return ref.slice("notebooks/".length);
+    },
+    update: async (id, changes, signal) => {
+      const current = await this.projectsApi.get(id, signal);
+      await this.rpc(RPC.updateNotebook, notebookUpdateRequest(id, changes.name ?? current.name, changes.instruction ?? current.instruction), signal);
+    },
+    remove: async (id, signal) => {
+      // Deletes the notebook with its chats, in Gemini and Gemini Notebook.
+      await this.rpc(RPC.deleteNotebook, [`notebooks/${id}`], signal);
+    },
+    chats: async (id, page, signal) => {
+      if (page > 1) return [];
+      return parseChatList(await this.rpc(RPC.listChats, notebookChatsRequest(id, 50), signal)).chats;
+    },
+  };
+
+  private async notebooks(signal?: AbortSignal): Promise<GeminiNotebook[]> {
+    return parseNotebookList(await this.rpc(RPC.listNotebooks, notebookListRequest(), signal));
   }
 
   async streamTurn(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {

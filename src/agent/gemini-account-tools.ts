@@ -1,10 +1,28 @@
 import { GeminiBackend } from "../gemini/backend.js";
 import { formatLimits } from "../qwen/limits.js";
+import * as api from "../qwen/workspace-api.js";
 import type { ToolExecutionContext, ToolExecutionResult, ToolSpec } from "./tools.js";
 
 // Agent tools for the user's Gemini Web account: chats and limits.
 
 export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
+  {
+    name: "gemini_notebooks",
+    kind: "execute",
+    description:
+      "Manage Gemini notebooks: spaces that group chats and give them shared custom instructions. Read actions: list, get (instructions and chats), list_chats. " +
+      "Changes: create, update (name/instructions), delete (removes the notebook with its chats, also from Gemini Notebook). Use notebook_id \"current\" for the session's notebook.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { enum: ["list", "get", "list_chats", "create", "update", "delete"] },
+        notebook_id: { type: "string" },
+        name: { type: "string" },
+        instructions: { type: "string", description: "Custom instructions for every chat in the notebook." },
+      },
+      required: ["action"],
+    },
+  },
   {
     name: "gemini_chats",
     kind: "execute",
@@ -53,6 +71,7 @@ export async function executeGeminiAccountTool(
   const backend = context?.backend;
   if (!(backend instanceof GeminiBackend)) return { ok: false, output: `${name} requires the Gemini Web backend.` };
   try {
+    if (name === "gemini_notebooks") return await notebooksTool(args, backend, context, signal);
     if (name === "gemini_account") {
       if (args.action === "models") {
         const models = await backend.listModels();
@@ -97,4 +116,50 @@ export async function executeGeminiAccountTool(
   } catch (err) {
     return { ok: false, output: `${name} failed: ${(err as Error).message}` };
   }
+}
+
+async function notebooksTool(
+  args: Record<string, unknown>,
+  backend: GeminiBackend,
+  context: ToolExecutionContext | undefined,
+  signal?: AbortSignal,
+): Promise<ToolExecutionResult> {
+  const action = String(args.action ?? "");
+  const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  const id = () => {
+    const raw = text(args.notebook_id);
+    const value = raw === "current" || !raw ? context?.projectId ?? "" : raw;
+    if (!value) throw new Error("notebook_id is required.");
+    return value.replace(/^notebooks\//, "");
+  };
+  const chatLines = (chats: Array<{ id: string; title: string }>) => chats.map((c) => `${c.id}  ${c.title}`).join("\n") || "No chats in this notebook.";
+  if (action === "list") {
+    const list = await api.listProjects(backend, signal);
+    return { ok: true, output: list.map((n) => `${n.id}  ${n.name}${n.instruction ? `  (instructions: ${n.instruction.slice(0, 60)})` : ""}`).join("\n") || "No notebooks." };
+  }
+  if (action === "get") {
+    const n = await api.getProject(backend, id(), signal);
+    const chats = await api.listProjectChats(backend, n.id, 1, signal);
+    return { ok: true, output: `${n.name} [${n.id}]\nInstructions: ${n.instruction || "(none)"}\nOpen: https://gemini.google.com/notebook/${n.id}\n\nChats:\n${chatLines(chats)}` };
+  }
+  if (action === "list_chats") return { ok: true, output: chatLines(await api.listProjectChats(backend, id(), 1, signal)) };
+  if (action === "create") {
+    if (!text(args.name)) return { ok: false, output: "name is required for create." };
+    const created = await api.createProject(backend, { name: text(args.name), instruction: text(args.instructions) }, signal);
+    return { ok: true, output: `Created notebook ${text(args.name)} [${created}]: https://gemini.google.com/notebook/${created}` };
+  }
+  if (action === "update") {
+    await api.updateProject(backend, id(), {
+      ...(text(args.name) ? { name: text(args.name) } : {}),
+      ...(typeof args.instructions === "string" ? { instruction: args.instructions } : {}),
+    }, signal);
+    return { ok: true, output: "Updated the notebook." };
+  }
+  if (action === "delete") {
+    const target = id();
+    if (target === context?.projectId) return { ok: false, output: "Refusing to delete the notebook this session works in." };
+    await api.deleteProject(backend, target, signal);
+    return { ok: true, output: `Deleted notebook ${target} with its chats.` };
+  }
+  return { ok: false, output: `Unknown action "${action}".` };
 }

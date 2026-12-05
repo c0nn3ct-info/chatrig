@@ -6,6 +6,11 @@ import { QwenApiError } from "../errors.js";
 import type { QwenChatHistory, QwenChatMessage, QwenChatSummary } from "../qwen/protocol.js";
 
 export const RPC = {
+  listNotebooks: "CNgdBe",
+  readNotebook: "HcT8bb",
+  createNotebook: "oMH3Zd",
+  updateNotebook: "kHv0Vd",
+  deleteNotebook: "Nwkn9",
   listChats: "MaZiqc",
   readChat: "hNvQHb",
   deleteChat: "GzXR5e",
@@ -191,4 +196,49 @@ export function turnMedia(payload: unknown, responseId: string): { found: boolea
   };
   walk(reply, 0);
   return { found: true, text, media };
+}
+
+/** A Gemini notebook (the web app's project-like space). */
+export interface GeminiNotebook {
+  id: string;
+  name: string;
+  instruction: string;
+}
+
+const NOTEBOOK_TYPE = [2, null, null, null, 1];
+
+function parseNotebookRecord(rec: unknown): GeminiNotebook | undefined {
+  const r = arr(rec);
+  const ref = str(r[0]);
+  if (!ref?.startsWith("notebooks/")) return undefined;
+  const body = arr(r[1]);
+  return { id: ref.slice("notebooks/".length), name: str(body[0]) ?? "", instruction: str(body[2]) ?? "" };
+}
+
+/** The `CNgdBe` payload that lists notebooks. */
+export function notebookListRequest(lang = "en"): unknown {
+  return [2, [lang], 0, null, [2]];
+}
+
+export function parseNotebookList(payload: unknown): GeminiNotebook[] {
+  return arr(arr(payload)[2]).map(parseNotebookRecord).filter((n): n is GeminiNotebook => Boolean(n));
+}
+
+export function parseNotebook(payload: unknown): GeminiNotebook | undefined {
+  return parseNotebookRecord(arr(payload)[0]);
+}
+
+/** The `oMH3Zd` payload that creates a notebook. */
+export function notebookCreateRequest(name: string, instruction?: string): unknown {
+  return [[name, "", instruction || null, null, null, null, null, null, 0, null, 1, null, null, null, null, null, NOTEBOOK_TYPE]];
+}
+
+/** The `kHv0Vd` payload that sets a notebook's name and instruction. */
+export function notebookUpdateRequest(id: string, name: string, instruction: string): unknown {
+  return [`notebooks/${id}`, [name, "", instruction, null, null, null, null, null, 0, 0, 1, null, [null, null, 0, 1, 0], null, null, 0, NOTEBOOK_TYPE, null, [null, null, null, null, null, null, 1]]];
+}
+
+/** The `MaZiqc` payload for a page of the chats in a notebook. */
+export function notebookChatsRequest(id: string, pageSize: number, cursor?: string): unknown {
+  return [pageSize, cursor ?? null, [null, null, 1, `notebooks/${id}`, 1]];
 }

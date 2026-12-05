@@ -100,12 +100,14 @@ function parseProjectFile(raw: unknown): QwenProjectFile {
 // ---------- Projects ----------
 
 export async function listProjects(backend: QwenBackend, signal?: AbortSignal): Promise<QwenProject[]> {
+  if (backend.projectsApi) return backend.projectsApi.list(signal);
   const data = await call(backend, "GET", "/projects/", undefined, signal);
   return Array.isArray(data) ? data.map(parseProject).filter((p) => p.id) : [];
 }
 
 export async function getProject(backend: QwenBackend, projectId: string, signal?: AbortSignal): Promise<QwenProject> {
   const id = requireId(projectId, "project_id");
+  if (backend.projectsApi) return backend.projectsApi.get(id, signal);
   return parseProject(await call(backend, "GET", `/projects/${enc(id)}`, undefined, signal));
 }
 
@@ -116,6 +118,7 @@ export async function createProject(
 ): Promise<string> {
   const name = input.name.trim();
   if (!name) throw new QwenApiError("Project name is required.");
+  if (backend.projectsApi) return backend.projectsApi.create({ name, instruction: input.instruction }, signal);
   const data = obj(await call(backend, "POST", "/projects/", {
     name,
     icon: input.icon ?? "",
@@ -133,6 +136,7 @@ export async function updateProject(
   signal?: AbortSignal,
 ): Promise<void> {
   const id = requireId(projectId, "project_id");
+  if (backend.projectsApi) return backend.projectsApi.update(id, changes, signal);
   const body: Json = {};
   if (changes.name !== undefined) {
     if (!changes.name.trim()) throw new QwenApiError("Project name cannot be empty.");
@@ -146,6 +150,7 @@ export async function updateProject(
 
 export async function deleteProject(backend: QwenBackend, projectId: string, signal?: AbortSignal): Promise<void> {
   const id = requireId(projectId, "project_id");
+  if (backend.projectsApi) return backend.projectsApi.remove(id, signal);
   await call(backend, "DELETE", `/projects/${enc(id)}`, undefined, signal);
 }
 
@@ -196,6 +201,7 @@ export async function listProjectChats(
   signal?: AbortSignal,
 ): Promise<QwenChatSummary[]> {
   const id = requireId(projectId, "project_id");
+  if (backend.projectsApi) return backend.projectsApi.chats(id, page, signal);
   const pageNum = Math.max(1, Math.trunc(page));
   return parseChatsResponse(await call(backend, "GET", `/chats/?project_id=${enc(id)}&page=${pageNum}`, undefined, signal));
 }
