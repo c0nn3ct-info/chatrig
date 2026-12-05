@@ -99,8 +99,22 @@ export const DEFAULT_FALLBACK_MODELS: QwenModelInfo[] = [
 export const DEFAULT_ACCOUNT = "default";
 const ACCOUNT_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
+/** The web chat service the harness drives. */
+export type HarnessProvider = "qwen" | "gemini";
+
+export function currentProvider(): HarnessProvider {
+  const v = process.env.QWEN_WEB_PROVIDER?.trim().toLowerCase();
+  if (!v || v === "qwen") return "qwen";
+  if (v === "gemini") return "gemini";
+  throw new Error(`Unknown provider "${v}": use qwen or gemini.`);
+}
+
 export function harnessRoot(): string {
-  return process.env.QWEN_HARNESS_HOME?.trim() || path.join(os.homedir(), ".qwen-browser-harness");
+  const explicit = process.env.QWEN_HARNESS_HOME?.trim();
+  if (explicit) return explicit;
+  const base = path.join(os.homedir(), ".qwen-browser-harness");
+  // Each provider keeps its own Chrome profiles, sessions and logs.
+  return currentProvider() === "qwen" ? base : path.join(base, "providers", currentProvider());
 }
 
 export function validateAccountName(name: string): string {
@@ -185,7 +199,7 @@ export function getChromePathOverride(): string | undefined {
 }
 
 export function getDefaultModelId(): string {
-  return process.env.QWEN_DEFAULT_MODEL?.trim() || "qwen3.7-plus";
+  return process.env.QWEN_DEFAULT_MODEL?.trim() || (currentProvider() === "gemini" ? "gemini-auto" : "qwen3.7-plus");
 }
 
 export function isHeadlessMode(): boolean {

@@ -30,7 +30,8 @@ import {
   normalizePermissionMode,
 } from "../config.js";
 import { AuthRequiredError, isQwenOverloaded, QwenApiError, VerificationRequiredError } from "../errors.js";
-import { BrowserQwenBackend, readCachedModelsSync } from "../qwen/browser-backend.js";
+import { readCachedModelsSync } from "../qwen/browser-backend.js";
+import { cliName, createBrowserBackend, serviceName } from "../backends.js";
 import { createProject, getProject, listProjectChats, listProjects, type QwenProject } from "../qwen/workspace-api.js";
 import {
   asCompletionFile,
@@ -998,7 +999,7 @@ export function createAcpAgentApp(opts: {
   };
 
   return acp
-    .agent({ name: "qwen-web" })
+    .agent({ name: cliName() })
     .onRequest(acp.methods.agent.initialize, async ({ params }) => {
       trace("initialize", params);
       // Toad 0.6 omits process-group termination and its kill handler mismatches
@@ -1019,8 +1020,8 @@ export function createAcpAgentApp(opts: {
           },
         },
         agentInfo: {
-          name: "qwen-web",
-          title: "Qwen Web Browser Harness",
+          name: cliName(),
+          title: `${serviceName()} Browser Harness`,
           version: "0.1.0",
         },
       };
@@ -1476,10 +1477,10 @@ export async function runAcpServer(
 
   const backend: QwenBackend = isMockBackendEnabled()
     ? new MockQwenBackend()
-    : new BrowserQwenBackend({ cdpUrl: opts?.cdpUrl, headless: opts?.headless });
+    : createBrowserBackend({ cdpUrl: opts?.cdpUrl, headless: opts?.headless });
 
   const accounts = new AccountPool(backend, backend.kind === "browser"
-    ? { create: (account) => new BrowserQwenBackend({ account, headless: opts?.headless }) }
+    ? { create: (account) => createBrowserBackend({ account, headless: opts?.headless }) }
     : {});
   const mcp = new McpTools();
   const persistent = backend.kind === "browser" || process.env.QWEN_HARNESS_HOME;

@@ -1,0 +1,177 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { AgentSession } from "../src/agent/session.js";
+import { GeminiReplyStream, decodeReplyPayload, isCannedReply } from "../src/gemini/frames.js";
+import { geminiChatUrl, GEMINI_MODELS } from "../src/gemini/backend.js";
+import { currentProvider, getDefaultModelId, harnessRoot } from "../src/config.js";
+import {
+  MockQwenBackend,
+  type QwenStreamCallbacks,
+  type QwenStreamTurnParams,
+  type QwenTurnResult,
+} from "../src/qwen/protocol.js";
+
+// ---------- a tiny protobuf writer for synthetic reply frames ----------
+
+type Field = [number, number | string | Field[]];
+
+function varint(n: number): number[] {
+  const out: number[] = [];
+  let v = n;
+  while (v > 0x7f) {
+    out.push((v & 0x7f) | 0x80);
+    v = Math.floor(v / 128);
+  }
+  out.push(v);
+  return out;
+}
+
+function encode(fields: Field[]): Buffer {
+  const parts: number[] = [];
+  for (const [num, value] of fields) {
+    if (typeof value === "number") {
+      parts.push(...varint(num << 3), ...varint(value));
+    } else {
+      const bytes = typeof value === "string" ? Buffer.from(value, "utf8") : encode(value);
+      parts.push(...varint((num << 3) | 2), ...varint(bytes.length), ...bytes);
+    }
+  }
+  return Buffer.from(parts);
+}
+
+/** A reply frame shaped like Gemini Web's: 2 → 7 → 1 → 4 → 4 = the response. */
+function replyFrame(seq: number, response: Field[], final = false): string {
+  const msg = encode([[2, [[1, seq], [7, [[1, [[1, final ? 1 : 0], [4, [[4, response]]]]]]]]]]);
+  return msg.toString("base64");
+}
+
+function chunk(messages: Array<[number, string[]]>): string {
+  const body = JSON.stringify(messages);
+  return `${body.length}\n${body}`;
+}
+
+const ids: Field = [2, [[1, "c_abc123"], [2, "r_def456"]]];
+
+it("decodes ids, text, thought title, model and the completion flag of a reply frame", () => {
+  const frame = decodeReplyPayload(5, replyFrame(5, [
+    ids,
+    [5, [[1, "rc_1"], [2, [[1, "Hello **world**"]]]]],
+    [7, [[6, [[1, "Thinking about greetings"]]]]],
+    [15, 1],
+    [40, "56fdd199312815e2"],
+    [43, "4 Hydrogen"],
+  ], true));
+  expect(frame).toEqual({
+    seq: 5,
+    conversationId: "c_abc123",
+    responseId: "r_def456",
+    candidateId: "rc_1",
+    text: "Hello **world**",
+    thoughtTitle: "Thinking about greetings",
+    model: "4 Hydrogen",
+    modelId: "56fdd199312815e2",
+    done: true,
+  });
+  // The chat title comes in a later frame of its own.
+  expect(decodeReplyPayload(6, replyFrame(6, [ids, [11, [[1, "Greetings"]]]]))).toMatchObject({ title: "Greetings" });
+  // Other channel messages are not reply frames.
+  expect(decodeReplyPayload(1, encode([[3, "x"]]).toString("base64"))).toBeUndefined();
+});
+
+it("reassembles frames split across network chunks and notices the end of the channel", () => {
+  const stream = new GeminiReplyStream();
+  const data = [
+    chunk([[1, ["noop"]]]),
+    chunk([[3, [replyFrame(3, [ids])]]]),
+    chunk([[4, [replyFrame(4, [ids, [5, [[1, "rc_1"], [2, [[1, "Hi"]]]]]])]]]),
+    chunk([[5, [replyFrame(5, [ids, [5, [[1, "rc_1"], [2, [[1, "Hi there"]]]]], [15, 1]], true)]]]),
+    chunk([[6, ["IgA="]]]),
+  ].join("");
+  const frames = [];
+  // Feed it in uneven pieces, as the network delivers it.
+  for (let i = 0; i < data.length; i += 37) frames.push(...stream.push(data.slice(i, i + 37)));
+  expect(frames.map((f) => f.text)).toEqual([undefined, "Hi", "Hi there"]);
+  expect(frames.at(-1)?.done).toBe(true);
+  expect(stream.ended).toBe(true);
+});
+
+it("recognises Gemini's stock refusals but not ordinary short answers", () => {
+  expect(isCannedReply("I'm having a hard time fulfilling your request. Can I help you with something else instead?")).toBe(true);
+  expect(isCannedReply("Я просто языковая модель. К сожалению, с такими вопросами я помочь не могу.")).toBe(true);
+  expect(isCannedReply("Paris")).toBe(false);
+  expect(isCannedReply(`${"Sorry, something went wrong".padEnd(400, ".")}`)).toBe(false);
+});
+
+it("maps conversation ids to chat links and keeps the model list stable", () => {
+  expect(geminiChatUrl("c_5acdbc1710b36f47")).toBe("https://gemini.google.com/app/5acdbc1710b36f47");
+  expect(geminiChatUrl("new:1")).toBe("https://gemini.google.com/app");
+  expect(GEMINI_MODELS.map((m) => m.id)).toEqual(["gemini-auto", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"]);
+});
+
+// ---------- provider selection ----------
+
+const saved = { ...process.env };
+let home: string;
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-test-"));
+  process.env.QWEN_HARNESS_HOME = home;
+});
+
+afterEach(() => {
+  for (const key of ["QWEN_HARNESS_HOME", "QWEN_WEB_PROVIDER", "QWEN_DEFAULT_MODEL"]) {
+    if (saved[key] === undefined) delete process.env[key];
+    else process.env[key] = saved[key];
+  }
+});
+
+it("selects the provider from QWEN_WEB_PROVIDER, with its own home and default model", () => {
+  delete process.env.QWEN_HARNESS_HOME;
+  delete process.env.QWEN_DEFAULT_MODEL;
+  delete process.env.QWEN_WEB_PROVIDER;
+  expect(currentProvider()).toBe("qwen");
+  expect(getDefaultModelId()).toBe("qwen3.7-plus");
+  process.env.QWEN_WEB_PROVIDER = "gemini";
+  expect(harnessRoot()).toBe(path.join(os.homedir(), ".qwen-browser-harness", "providers", "gemini"));
+  expect(getDefaultModelId()).toBe("gemini-auto");
+  process.env.QWEN_WEB_PROVIDER = "other";
+  expect(() => currentProvider()).toThrow(/Unknown provider/);
+});
+
+// ---------- session behaviour with a Gemini-like backend ----------
+
+/** Creates chats under a provisional id and names them with the first reply, as Gemini does. */
+class ProvisionalChatBackend extends MockQwenBackend {
+  readonly excludedTools = new Set(["generate_image", "ask_qwen"]);
+  readonly prompts: string[] = [];
+  chatUrl(chatId: string): string {
+    return `https://example.test/app/${chatId}`;
+  }
+  async createChat(): Promise<string> {
+    return "new:1";
+  }
+  async streamTurn(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks): Promise<QwenTurnResult> {
+    this.prompts.push(params.content);
+    const chatId = params.chatId.startsWith("new:") ? "c_real" : params.chatId;
+    callbacks.onResponseCreated?.({ chatId, responseId: `r_${this.prompts.length}` });
+    if (this.prompts.length === 1) {
+      return { chatId, responseId: `r_${this.prompts.length}`, thought: "", answer: '<local_tool_call>\n{"name": "generate_image", "arguments": {"prompt": "a cat"}}\n</local_tool_call>' };
+    }
+    return { chatId, responseId: `r_${this.prompts.length}`, thought: "", answer: "done" };
+  }
+}
+
+it("owns the chat under its real id and leaves out the tools the backend cannot serve", async () => {
+  const backend = new ProvisionalChatBackend();
+  const session = new AgentSession({ cwd: home, backend, model: "gemini-auto", mode: "full-access" });
+  const res = await session.runTurn("please call the tool", {});
+  expect(res.stopReason).toBe("end_turn");
+  expect(session.ownedChatIds).toEqual(["c_real"]);
+  // The tool list in the first message has no excluded tools...
+  expect(backend.prompts[0]).not.toContain('"name":"generate_image"');
+  expect(backend.prompts[0]).toContain('"name":"read_file"');
+  // ...and a call to one is refused without running it.
+  expect(backend.prompts[1]).toContain("is not available with this web chat service");
+});

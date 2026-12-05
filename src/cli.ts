@@ -11,6 +11,7 @@ import { McpTools, readMcpConfig } from "./acp/mcp.js";
 import { AgentSession, type PermissionDecision } from "./agent/session.js";
 import {
   currentAccount,
+  currentProvider,
   DEFAULT_ACCOUNT,
   DEFAULT_PERMISSION_MODE,
   getDefaultModelId,
@@ -26,6 +27,8 @@ import {
 import { AuthRequiredError, VerificationRequiredError } from "./errors.js";
 import { OpenAiProxyServer } from "./openai/server.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "./qwen/browser-backend.js";
+import { cliName, createBrowserBackend } from "./backends.js";
+import { GeminiBackend } from "./gemini/backend.js";
 import { IMAGE_MODELS, MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
 import { VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type WebMode } from "./qwen/web-modes.js";
 import { listProjects } from "./qwen/workspace-api.js";
@@ -40,7 +43,7 @@ function createBackend(opts?: { cdp?: string; headless?: boolean }): QwenBackend
   if (isMockBackendEnabled()) {
     return new MockQwenBackend();
   }
-  return new BrowserQwenBackend({
+  return createBrowserBackend({
     cdpUrl: opts?.cdp,
     headless: opts?.headless,
   });
@@ -49,7 +52,7 @@ function createBackend(opts?: { cdp?: string; headless?: boolean }): QwenBackend
 /** The other accounts a session may continue on when this one runs out of limits. */
 function createAccountPool(backend: QwenBackend, headless?: boolean): AccountPool {
   return new AccountPool(backend, backend.kind === "browser"
-    ? { create: (account) => new BrowserQwenBackend({ account, headless }) }
+    ? { create: (account) => createBrowserBackend({ account, headless }) }
     : {});
 }
 
@@ -66,6 +69,13 @@ function applyAccountArgs(argv: string[]): string[] {
       const value = arg === "--account" ? argv[++i] : arg.slice("--account=".length);
       if (!value) throw new Error("--account needs a name, e.g. --account work.");
       process.env.QWEN_WEB_ACCOUNT = validateAccountName(value);
+      continue;
+    }
+    if (arg === "--provider" || arg.startsWith("--provider=")) {
+      const value = arg === "--provider" ? argv[++i] : arg.slice("--provider=".length);
+      if (!value) throw new Error("--provider needs a name: qwen or gemini.");
+      process.env.QWEN_WEB_PROVIDER = value.trim().toLowerCase();
+      currentProvider();
       continue;
     }
     if (arg === "--no-account-failover") {
@@ -391,11 +401,33 @@ async function openToad(opts: {
   process.exitCode = status;
 }
 
+/** Opens Google's sign-in in the Gemini harness Chrome and waits until Gemini is signed in. */
+async function loginGemini(cmdOpts: { cdp?: string; timeout: string }): Promise<void> {
+  const backend = new GeminiBackend({ cdpUrl: cmdOpts.cdp });
+  try {
+    await backend.openLoginWindow();
+    console.log("Sign in to your Google account in the Chrome window. It is a separate Chrome profile used only by gemini-web.");
+    const deadline = Date.now() + Math.max(10, Number(cmdOpts.timeout) || 300) * 1000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 3000));
+      const status = await backend.checkAuthStatus().catch(() => undefined);
+      if (status?.authenticated && !status.reason) {
+        console.log(pc.green("Signed in to Gemini Web."));
+        return;
+      }
+    }
+    console.error(pc.red("Timed out waiting for the Google sign-in."));
+    process.exitCode = 1;
+  } finally {
+    await backend.close();
+  }
+}
+
 async function main(): Promise<void> {
   const argv = applyAccountArgs(process.argv);
   const program = new Command();
   program
-    .name("qwen-web")
+    .name(cliName())
     .description("Qwen Web browser-backed coding agent harness (CLI, T3 Code ACP provider, OpenAI proxy)")
     .version("0.1.0")
     .option("-p, --print <prompt>", "Run one-shot prompt non-interactively and exit")
@@ -429,6 +461,10 @@ async function main(): Promise<void> {
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .option("--timeout <sec>", "Wait timeout in seconds", "300")
     .action(async (cmdOpts: { cdp?: string; timeout: string }) => {
+      if (currentProvider() === "gemini") {
+        await loginGemini(cmdOpts);
+        return;
+      }
       const backend = new BrowserQwenBackend({ cdpUrl: cmdOpts.cdp, headless: false });
       try {
         const opened = await backend.openLoginWindow();
@@ -471,7 +507,7 @@ async function main(): Promise<void> {
       if (isMockBackendEnabled()) {
         authLine = pc.green("mock backend active");
       } else if (diag.alive || cmdOpts.cdp) {
-        const backend = new BrowserQwenBackend({ cdpUrl: cmdOpts.cdp });
+        const backend = createBrowserBackend({ cdpUrl: cmdOpts.cdp });
         try {
           const auth = await backend.checkAuthStatus();
           if (auth.authenticated && !cached.fresh) {
@@ -479,10 +515,10 @@ async function main(): Promise<void> {
             cached = readCachedModelsSync();
           }
           authLine = auth.authenticated
-            ? pc.green("authenticated")
+            ? pc.green(auth.reason ? `usable (${auth.reason})` : "authenticated")
             : pc.yellow(`not authenticated (${auth.reason ?? "unknown"})`);
         } finally {
-          await backend.close();
+          await backend.close?.();
         }
       }
 

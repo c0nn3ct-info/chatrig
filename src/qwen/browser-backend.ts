@@ -4,8 +4,10 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserContext, Page } from "playwright-core";
 import { acquireBrowser, type AcquiredBrowser } from "../browser/broker.js";
+import { geminiModelInfos } from "../gemini/models.js";
 import {
   currentAccount,
+  currentProvider,
   DEFAULT_ACCOUNT,
   DEFAULT_FALLBACK_MODELS,
   DEFAULT_QWEN_ORIGIN,
@@ -78,6 +80,8 @@ type StreamBridgeEvent =
   | { reqId: string; type: "error"; message: string; aborted?: boolean };
 
 export function readCachedModelsSync(account?: string): { models: QwenModelInfo[]; fresh: boolean } {
+  // Gemini Web's model list is fixed by the harness, not cached from the service.
+  if (currentProvider() === "gemini") return { models: geminiModelInfos(), fresh: true };
   const { modelsCachePath } = getHarnessPaths(account);
   if (!fs.existsSync(modelsCachePath)) {
     return { models: [...DEFAULT_FALLBACK_MODELS], fresh: false };

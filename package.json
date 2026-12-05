@@ -29,7 +29,8 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "qwen-web": "./bin/qwen-web"
+    "qwen-web": "./bin/qwen-web",
+    "gemini-web": "./bin/gemini-web"
   },
   "files": [
     "bin/",
