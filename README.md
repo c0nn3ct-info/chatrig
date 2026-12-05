@@ -155,6 +155,7 @@ Project instructions come from `AGENTS.md` (and `QWEN.md`); custom commands and 
 | [T3 Code](./docs/t3-code.md) | Provider setup, session import, usage bars, MCP from T3, diagnostics |
 | [OpenAI-compatible proxy](./docs/openai-proxy.md) | Endpoints, streaming, tool calls, client setup |
 | [Several accounts](./docs/accounts.md) | Separate accounts, a T3 provider and usage bars per account, account failover |
+| [Gemini Web (experimental)](./docs/gemini.md) | `gemini-web`: the same harness on gemini.google.com, models, sign-in, what is not supported yet |
 | [Browser and session](./docs/browser.md) | Chrome lifecycle, idle shutdown, browserless requests, headless mode |
 
 ## ❓ FAQ

@@ -155,6 +155,7 @@ export OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_API_KEY=qwen-web OPENAI_M
 | [T3 Code](./docs/t3-code.md) | Подключение провайдера, импорт сессий, полоски лимитов, MCP из T3, диагностика |
 | [OpenAI-compatible proxy](./docs/openai-proxy.md) | Эндпоинты, стриминг, вызовы инструментов, настройка клиентов |
 | [Several accounts](./docs/accounts.md) | Несколько аккаунтов, провайдер T3 и полоски лимитов на каждый, автопереключение при исчерпании лимитов |
+| [Gemini Web (experimental)](./docs/gemini.md) | `gemini-web`: тот же харнес на gemini.google.com, модели, вход, что пока не поддерживается |
 | [Browser and session](./docs/browser.md) | Жизненный цикл Chrome, закрытие при простое, запросы без браузера, режим без окна |
 
 Подробная документация пока только на английском.

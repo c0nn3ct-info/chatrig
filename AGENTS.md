@@ -28,6 +28,8 @@ Run all three checks before you finish; build before testing, since some tests r
 | `src/agent/*.ts` | Permissions, sandbox, background jobs, hooks, instructions, commands and skills, history state |
 | `src/qwen/protocol.ts` | `QwenBackend` interface, stream parsing, `MockQwenBackend` |
 | `src/qwen/browser-backend.ts` | Real backend: in-page `fetch` through the Qwen tab, streaming, retries, uploads |
+| `src/gemini/` | Gemini Web backend (`--provider gemini`, `gemini-web`): composer input over CDP, reply decoded from the `processSession` downstream |
+| `src/backends.ts` | Picks the backend of the provider this process runs |
 | `src/qwen/direct-client.ts` | Requests from Node with the saved session (token refresh, account services, read-only chat API) |
 | `src/qwen/limits.ts`, `usage-ledger.ts`, `quota-server.ts` | Limits, usage statistics, the helper daemon (T3 usage bars, idle Chrome shutdown) |
 | `src/browser/` | Chrome launch and CDP broker, activity tracking, daemon launcher |
