@@ -18,7 +18,67 @@ export const RPC = {
   deleteChatActivity: "qWymEb",
   /** Updates a chat's title and/or pinned state (with a field mask). */
   updateChat: "MUAZcd",
+  /** The account's own skills (formerly Gems). */
+  listSkills: "cCSu7",
+  deleteSkill: "SL49ud",
+  /** Adds a source (a website, or a file uploaded by the page) to a notebook. */
+  addNotebookSource: "ko3zcd",
+  removeNotebookSource: "AptDmf",
 } as const;
+
+/** A source of a notebook: a file or website Gemini refers to in the notebook's chats. */
+export interface GeminiNotebookSource {
+  /** notebooks/<id>/sources/<id> */
+  ref: string;
+  id: string;
+  title: string;
+  /** Whether Gemini has finished processing it. */
+  ready: boolean;
+  addedAt?: number;
+}
+
+/** The sources in a `HcT8bb` notebook read. */
+export function parseNotebookSources(payload: unknown): GeminiNotebookSource[] {
+  const body = arr(arr(arr(payload)[0])[1]);
+  return arr(arr(body[10])[0]).map((row) => {
+    const r = arr(row);
+    const ref = str(r[5]) ?? "";
+    return { ref, id: ref.split("/").pop() ?? "", title: str(r[2]) ?? "", ready: r[1] === 3, addedAt: seconds(r[9]) };
+  }).filter((s) => s.ref.includes("/sources/"));
+}
+
+/** The `ko3zcd` payload that adds a website as a notebook source. */
+export function notebookWebSourceRequest(notebookId: string, url: string): unknown {
+  return [`notebooks/${notebookId}`, [null, url, null, [url], null, null, null, null, "text/html"], [1, 3]];
+}
+
+/** A skill of the account (Gemini's Agent Skills, which replaced Gems). */
+export interface GeminiSkill {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  enabled: boolean;
+  /** The skill's SKILL.md as Gemini stores it. */
+  skillMd: string;
+  createdAt?: number;
+}
+
+/** The account's skills from a `cCSu7` read. */
+export function parseSkills(payload: unknown): GeminiSkill[] {
+  return arr(arr(payload)[0]).map((row) => {
+    const r = arr(row);
+    return {
+      id: str(r[0]) ?? "",
+      name: str(r[1]) ?? "",
+      description: str(r[2]) ?? "",
+      instructions: str(r[3]) ?? "",
+      enabled: r[4] === true,
+      skillMd: str(r[7]) ?? "",
+      createdAt: seconds(r[9]),
+    };
+  }).filter((s) => s.id && s.name);
+}
 
 /** The `MUAZcd` payload that renames a chat and/or pins or unpins it. */
 export function chatUpdateRequest(chatId: string, title: string, pinned?: boolean): unknown {

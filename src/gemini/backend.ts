@@ -52,8 +52,13 @@ import {
   turnMedia,
   parseChatHistory,
   parseChatList,
+  parseNotebookSources,
+  notebookWebSourceRequest,
+  parseSkills,
   RPC,
   type GeminiNotebook,
+  type GeminiNotebookSource,
+  type GeminiSkill,
 } from "./rpc.js";
 
 export { GEMINI_DEFAULT_MODEL, GEMINI_MODELS } from "./models.js";
@@ -1659,6 +1664,110 @@ export class GeminiBackend implements ChatBackend {
       });
     } finally {
       if (!lane) this.releaseLane(own);
+    }
+  }
+
+  // ---------- notebook sources ----------
+
+  async notebookSources(notebookId: string, signal?: AbortSignal): Promise<GeminiNotebookSource[]> {
+    return parseNotebookSources(await this.rpc(RPC.readNotebook, [`notebooks/${notebookId}`], signal));
+  }
+
+  /** Adds websites as sources of a notebook. */
+  async addNotebookWebSources(notebookId: string, urls: string[], signal?: AbortSignal): Promise<void> {
+    for (const url of urls) await this.rpc(RPC.addNotebookSource, notebookWebSourceRequest(notebookId, url), signal);
+  }
+
+  async removeNotebookSource(ref: string, signal?: AbortSignal): Promise<void> {
+    await this.rpc(RPC.removeNotebookSource, [ref, [1, 3]], signal);
+  }
+
+  /**
+   * Uploads local files as sources of a notebook with the notebook page's own
+   * upload (the page sends the files and adds them), then waits until Gemini
+   * lists them.
+   */
+  async addNotebookFileSources(notebookId: string, files: string[], signal?: AbortSignal): Promise<GeminiNotebookSource[]> {
+    const before = new Set((await this.notebookSources(notebookId, signal)).map((s) => s.ref));
+    const lane = await this.acquireLane();
+    const { page, cdp } = lane;
+    try {
+      await page.goto(`${GEMINI_ORIGIN}/notebook/${notebookId}`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      // "Add sources" on an empty notebook, a chip such as "2 Sources" otherwise.
+      const panel = `[...document.querySelectorAll('button, [role="button"]')].find(b => /^(add sources|\\d+ sources?)$/i.test((b.getAttribute('aria-label') || b.innerText || '').replace(/\\s+/g, ' ').trim()) && b.offsetWidth > 0)`;
+      if (!(await this.waitFor(page, panel, 20_000))) throw new WebChatError("Gemini Web: the notebook's sources button is not on the page.");
+      await this.click(cdp, page, panel, "Sources");
+      const upload = `[...document.querySelectorAll('.cdk-overlay-container button')].find(b => /^upload files/i.test(b.getAttribute('aria-label') || b.innerText || '') && b.offsetWidth > 0)`;
+      if (!(await this.waitFor(page, upload, 10_000))) throw new WebChatError("Gemini Web: the notebook's Upload files button did not appear.");
+      const chooser = page.waitForEvent("filechooser", { timeout: 15_000 });
+      await this.click(cdp, page, upload, "Upload files");
+      await (await chooser).setFiles(files);
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline) {
+        signal?.throwIfAborted();
+        await sleep(2_000);
+        const added = (await this.notebookSources(notebookId, signal).catch(() => [])).filter((s) => !before.has(s.ref));
+        if (added.length >= files.length && added.every((s) => s.ready)) return added;
+      }
+      return (await this.notebookSources(notebookId, signal)).filter((s) => !before.has(s.ref));
+    } finally {
+      await page.keyboard.press("Escape").catch(() => {});
+      await page.goto(`${GEMINI_ORIGIN}/app`, { waitUntil: "domcontentloaded" }).catch(() => {});
+      this.releaseLane(lane);
+    }
+  }
+
+  // ---------- skills ----------
+
+  /** The account's skills (Gemini's Agent Skills, which replaced Gems). */
+  async listSkills(signal?: AbortSignal): Promise<GeminiSkill[]> {
+    return parseSkills(await this.rpc(RPC.listSkills, [], signal));
+  }
+
+  async deleteSkill(id: string, signal?: AbortSignal): Promise<void> {
+    await this.rpc(RPC.deleteSkill, [id], signal);
+    // The list catches up a moment later.
+    for (let i = 0; i < 8; i++) {
+      if (!(await this.listSkills(signal).catch(() => [])).some((s) => s.id === id)) return;
+      await sleep(1_000);
+    }
+  }
+
+  /**
+   * Creates a skill with the web app's skill editor (the app packs and uploads
+   * the skill itself), and returns it once it is listed.
+   */
+  async createSkill(skill: { name: string; description: string; instructions: string }, signal?: AbortSignal): Promise<GeminiSkill> {
+    const lane = await this.acquireLane();
+    const { page, cdp } = lane;
+    try {
+      await page.goto(`${GEMINI_ORIGIN}/gems/create`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      const field = (label: string) => `document.querySelector('[aria-label="${label}"]')`;
+      if (!(await this.waitFor(page, field("Skill name"), 20_000))) throw new WebChatError("Gemini Web: the skill editor did not open.");
+      await sleep(800);
+      for (const [label, text] of [["Skill name", skill.name], ["Skill description", skill.description], ["Skill instructions", skill.instructions]] as const) {
+        await page.evaluate(`${field(label)}.scrollIntoView({ block: "center" })`);
+        await this.click(cdp, page, field(label), label);
+        await sleep(150);
+        await cdp.send("Input.insertText", { text });
+        await sleep(200);
+      }
+      const save = `[...document.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Save skill' && b.offsetWidth > 0)`;
+      await page.evaluate(`(${save}) && (${save}).scrollIntoView({ block: "center" })`);
+      await sleep(300);
+      await this.click(cdp, page, save, "Create");
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline) {
+        signal?.throwIfAborted();
+        await sleep(1_500);
+        const found = (await this.listSkills(signal).catch(() => [])).find((s) => s.name === skill.name);
+        if (found) return found;
+      }
+      const problem = await page.evaluate(`(() => { const e = document.querySelector('skill-editor [role="alert"], skill-editor .error, mat-error'); return e ? e.innerText.trim() : ""; })()`).catch(() => "");
+      throw new WebChatError(`Gemini Web did not create the skill${problem ? `: ${problem}` : "."}`);
+    } finally {
+      await page.goto(`${GEMINI_ORIGIN}/app`, { waitUntil: "domcontentloaded" }).catch(() => {});
+      this.releaseLane(lane);
     }
   }
 

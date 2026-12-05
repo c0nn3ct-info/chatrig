@@ -183,7 +183,7 @@ it("owns the chat under its real id and leaves out the tools the backend cannot 
 
 // ---------- batchexecute RPCs, limits and tools ----------
 
-import { chatListRequest, chatUpdateRequest, parseBatchResponse, parseChatHistory, parseChatList } from "../src/gemini/rpc.js";
+import { chatListRequest, chatUpdateRequest, notebookWebSourceRequest, parseBatchResponse, parseChatHistory, parseChatList, parseNotebookSources, parseSkills } from "../src/gemini/rpc.js";
 import { geminiLimitReached, parseGeminiUsage } from "../src/gemini/limits.js";
 import { toT3Quota } from "../src/qwen/limits.js";
 import { builtinToolSpecs } from "../src/agent/tools.js";
@@ -264,4 +264,22 @@ it("cleans Gemini's rendering artifacts from reply text", async () => {
   expect(cleanReplyText('<TextBox text="Bonjour"/>')).toBe("Bonjour");
   expect(cleanReplyText('Weather:\nhttp://googleusercontent.com/card_content/0')).toBe("Weather:");
   expect(cleanReplyText('<Image alt="A leaf" src="image_agent_tag_1"/>')).toBe("[image: A leaf]");
+});
+
+it("parses skills and notebook sources, and builds the website source request", () => {
+  const skills = parseSkills([[
+    ["f669", "meeting-notes", "Use for meeting notes.", "Summarize.", true, "", [[["SKILL.md", "", "text/markdown"]]], "---\nname: meeting-notes\n---\nSummarize.\n", "https://example.invalid/d", [1796504187, 60168029], false, "", null, "2dce", 0, 1],
+    ["bad"],
+  ]]);
+  expect(skills).toEqual([{ id: "f669", name: "meeting-notes", description: "Use for meeting notes.", instructions: "Summarize.", enabled: true, skillMd: "---\nname: meeting-notes\n---\nSummarize.\n", createdAt: 1796504187 }]);
+
+  const notebook = [["notebooks/nb1", ["Notes", null, null, null, null, null, ["", null, null, [], []], null, null, null, [[
+    [null, 3, "notes.md", null, null, "notebooks/nb1/sources/s1", null, [null, "https://example.invalid/f"], null, [1796504781, 0]],
+    [null, 0, "https://example.com/", null, null, "notebooks/nb1/sources/s2", null, null, null, [1796504790, 0]],
+  ]]]]];
+  expect(parseNotebookSources(notebook)).toEqual([
+    { ref: "notebooks/nb1/sources/s1", id: "s1", title: "notes.md", ready: true, addedAt: 1796504781 },
+    { ref: "notebooks/nb1/sources/s2", id: "s2", title: "https://example.com/", ready: false, addedAt: 1796504790 },
+  ]);
+  expect(notebookWebSourceRequest("nb1", "https://example.com/")).toEqual(["notebooks/nb1", [null, "https://example.com/", null, ["https://example.com/"], null, null, null, null, "text/html"], [1, 3]]);
 });

@@ -24,7 +24,7 @@ gemini-web status               # Chrome, sign-in and a check of the web app's p
 | Reading the reply | The API's event stream | Read passively from the network: the WebChannel downstream of `processSession`, decoded from protobuf |
 | Chat list, history, delete, notebooks, limits | REST API | The web app's own `batchexecute` and GraphQL calls from a Gemini tab |
 | Concurrency | Requests in one tab | A tab per concurrent turn (up to `GEMINI_MAX_TABS`, default 3, per process), claimed by one process at a time, so Toad, T3 Code and the proxy can share an account and subagents run in parallel |
-| Chrome window | Visible or headless | A minimized window (the page gets focus emulation), or headless with `--headless` / `CHATRIG_HEADLESS=1` |
+| Chrome window | Visible or headless | A minimized window (the page gets focus emulation; new tabs open in the background so the window stays minimized), or headless with `--headless` / `CHATRIG_HEADLESS=1` |
 | Home directory | `~/.chatrig` | `~/.chatrig/providers/gemini` (own Chrome profiles, sessions, logs, statistics) |
 | Helper daemon | port 8788 | port 8789 |
 | Token counts | Reported by the service | Estimated from each chat's size (about four characters per token) for context usage, compaction and statistics |
@@ -52,7 +52,7 @@ A model the account cannot choose fails with a clear error (Gemini offers an upg
 ## Instructions and notebooks
 
 - Project instructions come from `AGENTS.md` and `GEMINI.md` (instead of `QWEN.md`), from the repository root down to the working directory.
-- Gemini **notebooks** are the harness's projects: they group chats and give them shared instructions. `--project <notebook id>`, the Notebook option and `/projects`, `/project`, `/project-new` in T3 Code start new chats inside a notebook. Sources (files) of notebooks are managed in the web app.
+- Gemini **notebooks** are the harness's projects: they group chats and give them shared instructions. `--project <notebook id>`, the Notebook option and `/projects`, `/project`, `/project-new` in T3 Code start new chats inside a notebook. Their sources (files and websites) are managed with `gemini_notebooks`.
 
 ## Tools
 
@@ -64,13 +64,16 @@ The local tools are the same as with Qwen Web. Instead of the Qwen Web tools a G
 | `gemini_web` | Runs a web app tool: `search`, `deep_research` (starts the research after the plan, waits for the report and lists its sources; usually several minutes), `canvas`, `video` (Veo, in a chat of its own; a few minutes), `music`, `learning`, `task` (Gemini's own agent; see below). Generated media (MP4 video, MP3 music, cover images) are saved to `gemini-media/` |
 | `ask_gemini` | Asks another Gemini instance in a temporary chat (kept out of the history) |
 | `gemini_chats` | Lists, reads, renames, pins, unpins and deletes chats; `media` downloads the video, music or images of a chat's latest replies (for example a video that finished after the agent stopped); `share` creates a public link and `unshare` deletes it |
-| `gemini_notebooks` | Lists, reads, creates and deletes notebooks and sets their instructions |
+| `gemini_notebooks` | Lists, reads, creates and deletes notebooks and sets their instructions; lists, adds (websites, or local files uploaded through the notebook page) and removes their sources |
+| `gemini_skills` | Lists, reads, creates (from a name, description and instructions, or a local `SKILL.md`) and deletes the account's skills: Gemini's Agent Skills, which replaced Gems and apply in every chat when a request matches |
 | `gemini_account` | Reads the plan and usage windows, the models, whether Personal Intelligence is on, and the Scheduled page |
 | `gemini_settings` | Switches Personal Intelligence on or off (asks for approval in approval modes) |
 
 Files and images attached to a prompt (in T3 Code or with `read_file` on an image) are uploaded into the composer.
 
-**Task mode** (`gemini_web` with `task`) hands a job to Gemini's own agent, which acts with the account's connected apps, Personal Intelligence and signed-in sites and may share details with third parties. Its first use needs your consent and a sign-in step in the web app; the harness never gives that consent. Until then, `task` reports how to set it up.
+**Task mode** (`gemini_web` with `task`) hands a job to Gemini's own agent, which acts with the account's connected apps, Personal Intelligence and signed-in sites (or a remote browser) and may share details with third parties. Its first use needs your consent and a sign-in step in the web app; the harness never gives that consent. Until then, `task` reports how to set it up.
+
+A task runs in a chat of its own and keeps working after its first reply; the harness follows it until it completes. When it stops to ask (for example "Let Gemini use a browser to work on your tasks?" with Don't allow, Allow once and Always allow), the result lists the question and its options, and the agent answers with `gemini_web` `task`, the task's `chat` and `answer`. In approval modes you approve that answer like any other tool call.
 
 ## Chats
 

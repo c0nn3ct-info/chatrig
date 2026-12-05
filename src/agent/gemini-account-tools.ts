@@ -3,6 +3,7 @@ import path from "node:path";
 import { GeminiBackend } from "../gemini/backend.js";
 import { formatLimits } from "../qwen/limits.js";
 import * as api from "../qwen/workspace-api.js";
+import { parseFrontmatter } from "./extensions.js";
 import type { ToolExecutionContext, ToolExecutionResult, ToolSpec } from "./tools.js";
 
 // Agent tools for the user's Gemini Web account: chats and limits.
@@ -13,14 +14,18 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     kind: "execute",
     description:
       "Manage Gemini notebooks: spaces that group chats and give them shared custom instructions. Read actions: list, get (instructions and chats), list_chats. " +
-      "Changes: create, update (name/instructions), delete (removes the notebook with its chats, also from Gemini Notebook). Use notebook_id \"current\" for the session's notebook.",
+      "Changes: create, update (name/instructions), delete (removes the notebook with its chats, also from Gemini Notebook). " +
+      "Sources (files and websites Gemini refers to in the notebook's chats): sources (list), add_source (urls, or local file paths), remove_source (source id or title). Use notebook_id \"current\" for the session's notebook.",
     parameters: {
       type: "object",
       properties: {
-        action: { enum: ["list", "get", "list_chats", "create", "update", "delete"] },
+        action: { enum: ["list", "get", "list_chats", "create", "update", "delete", "sources", "add_source", "remove_source"] },
         notebook_id: { type: "string" },
         name: { type: "string" },
         instructions: { type: "string", description: "Custom instructions for every chat in the notebook." },
+        urls: { type: "array", items: { type: "string" }, description: "add_source: websites (or YouTube videos) to add." },
+        paths: { type: "array", items: { type: "string" }, description: "add_source: local files to upload (documents, data, code)." },
+        source: { type: "string", description: "remove_source: the source's id or title." },
       },
       required: ["action"],
     },
@@ -58,6 +63,25 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: "gemini_skills",
+    kind: "execute",
+    description:
+      "Manage the Gemini Web account's skills (Gemini's Agent Skills, which replaced Gems): instructions Gemini applies on its own when a request matches a skill's description, in every chat. " +
+      "Read actions: list, get (a skill's SKILL.md). Changes: create (name, description, instructions; or path to a local skill folder or SKILL.md), delete. Create or delete skills only when the user asks.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { enum: ["list", "get", "create", "delete"] },
+        skill: { type: "string", description: "Skill id or name (get, delete)." },
+        name: { type: "string", description: "Lowercase words joined by hyphens, e.g. meeting-notes-summarizer." },
+        description: { type: "string", description: "What the skill does and when Gemini should use it." },
+        instructions: { type: "string" },
+        path: { type: "string", description: "A local skill folder or SKILL.md to create the skill from (its frontmatter gives name and description)." },
+      },
+      required: ["action"],
+    },
+  },
+  {
     name: "gemini_settings",
     kind: "execute",
     description:
@@ -87,7 +111,8 @@ export async function executeGeminiAccountTool(
   const backend = context?.backend;
   if (!(backend instanceof GeminiBackend)) return { ok: false, output: `${name} requires the Gemini Web backend.` };
   try {
-    if (name === "gemini_notebooks") return await notebooksTool(args, backend, context, signal);
+    if (name === "gemini_notebooks") return await notebooksTool(args, backend, context, cwd, signal);
+    if (name === "gemini_skills") return await skillsTool(args, backend, cwd, signal);
     if (name === "gemini_settings") {
       const want = args.personal_intelligence === "on" ? true : args.personal_intelligence === "off" ? false : undefined;
       if (want === undefined) return { ok: false, output: "personal_intelligence must be on or off." };
@@ -174,6 +199,7 @@ async function notebooksTool(
   args: Record<string, unknown>,
   backend: GeminiBackend,
   context: ToolExecutionContext | undefined,
+  cwd: string,
   signal?: AbortSignal,
 ): Promise<ToolExecutionResult> {
   const action = String(args.action ?? "");
@@ -195,6 +221,30 @@ async function notebooksTool(
     return { ok: true, output: `${n.name} [${n.id}]\nInstructions: ${n.instruction || "(none)"}\nOpen: https://gemini.google.com/notebook/${n.id}\n\nChats:\n${chatLines(chats)}` };
   }
   if (action === "list_chats") return { ok: true, output: chatLines(await api.listProjectChats(backend, id(), 1, signal)) };
+  const sourceLines = (sources: Array<{ id: string; title: string; ready: boolean }>) =>
+    sources.map((s) => `${s.id}  ${s.title}${s.ready ? "" : " (processing)"}`).join("\n") || "No sources in this notebook.";
+  if (action === "sources") return { ok: true, output: sourceLines(await backend.notebookSources(id(), signal)) };
+  if (action === "add_source") {
+    const target = id();
+    const urls = Array.isArray(args.urls) ? args.urls.filter((u): u is string => typeof u === "string" && /^https?:\/\//.test(u.trim())).map((u) => u.trim()) : [];
+    const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => path.resolve(cwd, p.trim())) : [];
+    if (!urls.length && !paths.length) return { ok: false, output: "add_source needs urls or paths." };
+    const missing = paths.filter((p) => !fs.existsSync(p) || !fs.statSync(p).isFile());
+    if (missing.length) return { ok: false, output: `Not files: ${missing.join(", ")}` };
+    if (urls.length) await backend.addNotebookWebSources(target, urls, signal);
+    if (paths.length) await backend.addNotebookFileSources(target, paths, signal);
+    return { ok: true, output: `Sources of the notebook now:\n${sourceLines(await backend.notebookSources(target, signal))}` };
+  }
+  if (action === "remove_source") {
+    const target = id();
+    const key = text(args.source);
+    if (!key) return { ok: false, output: "source (id or title) is required." };
+    const sources = await backend.notebookSources(target, signal);
+    const found = sources.find((s) => s.id === key || s.ref === key || s.title === key);
+    if (!found) return { ok: false, output: `No source "${key}". Sources:\n${sourceLines(sources)}` };
+    await backend.removeNotebookSource(found.ref, signal);
+    return { ok: true, output: `Removed the source ${found.title}.` };
+  }
   if (action === "create") {
     if (!text(args.name)) return { ok: false, output: "name is required for create." };
     const created = await api.createProject(backend, { name: text(args.name), instruction: text(args.instructions) }, signal);
@@ -225,4 +275,47 @@ function mediaType(buf: Buffer): string | undefined {
   if (head.toString("latin1", 4, 8) === "ftyp") return ".mp4";
   if (head.toString("latin1", 0, 3) === "ID3" || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) return ".mp3";
   return undefined;
+}
+
+async function skillsTool(args: Record<string, unknown>, backend: GeminiBackend, cwd: string, signal?: AbortSignal): Promise<ToolExecutionResult> {
+  const action = String(args.action ?? "");
+  const find = async () => {
+    const key = typeof args.skill === "string" ? args.skill.trim() : "";
+    if (!key) throw new Error("skill (id or name) is required.");
+    const skills = await backend.listSkills(signal);
+    const found = skills.find((s) => s.id === key || s.name === key);
+    if (!found) throw new Error(`No skill "${key}". Skills: ${skills.map((s) => s.name).join(", ") || "none"}.`);
+    return found;
+  };
+  if (action === "list") {
+    const skills = await backend.listSkills(signal);
+    if (!skills.length) return { ok: true, output: "No skills of your own on this Gemini account." };
+    return { ok: true, output: skills.map((s) => `${s.name}${s.enabled ? "" : " (off)"}  [${s.id}]\n  ${s.description}`).join("\n") };
+  }
+  if (action === "get") {
+    const skill = await find();
+    return { ok: true, output: `${skill.name} [${skill.id}]\n\n${skill.skillMd || `${skill.description}\n\n${skill.instructions}`}` };
+  }
+  if (action === "delete") {
+    const skill = await find();
+    await backend.deleteSkill(skill.id, signal);
+    return { ok: true, output: `Deleted the skill ${skill.name}.` };
+  }
+  if (action === "create") {
+    let name = typeof args.name === "string" ? args.name.trim() : "";
+    let description = typeof args.description === "string" ? args.description.trim() : "";
+    let instructions = typeof args.instructions === "string" ? args.instructions.trim() : "";
+    if (typeof args.path === "string" && args.path.trim()) {
+      let file = path.resolve(cwd, args.path.trim());
+      if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "SKILL.md");
+      const { meta, body } = parseFrontmatter(fs.readFileSync(file, "utf8"));
+      name ||= meta.name ?? path.basename(path.dirname(file));
+      description ||= meta.description ?? "";
+      instructions ||= body.trim();
+    }
+    if (!name || !description || !instructions) return { ok: false, output: "create needs name, description and instructions (or a path to a SKILL.md)." };
+    const skill = await backend.createSkill({ name, description, instructions }, signal);
+    return { ok: true, output: `Created the skill ${skill.name} [${skill.id}].` };
+  }
+  return { ok: false, output: "action must be list, get, create or delete." };
 }
