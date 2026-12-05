@@ -694,8 +694,9 @@ export class GeminiBackend implements QwenBackend {
       const state = researchState(await this.rpc(RPC.readChat, chatReadRequest(chatId, 3), signal).catch(() => undefined), responseId, ack);
       sources = Math.max(sources, state.sources);
       if (state.report) {
-        callbacks.onTextDelta?.(state.report);
-        return { chatId, responseId, thought: plan.thought, answer: state.report };
+        const report = cleanReplyText(state.report);
+        callbacks.onTextDelta?.(report);
+        return { chatId, responseId, thought: plan.thought, answer: report };
       }
       if (Date.now() - lastNotice > 3 * 60_000) {
         lastNotice = Date.now();
