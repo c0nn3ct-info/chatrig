@@ -500,6 +500,17 @@ export class GeminiBackend implements QwenBackend {
     return page.evaluate((sel) => (document.querySelector(sel) as HTMLElement | null)?.innerText ?? "", SELECTORS.composer).catch(() => "");
   }
 
+  /** Makes the new chat a temporary one: Gemini keeps it out of the history (and Gemini Apps Activity). */
+  private async useTemporaryChat(cdp: CDPSession, page: Page): Promise<void> {
+    const on = `[...document.querySelectorAll('button')].find(b => /turn off temporary chat|выключить временный/i.test(b.getAttribute('aria-label') || ''))`;
+    if (await page.evaluate(`!!(${on})`).catch(() => false)) return;
+    const toggle = `[...document.querySelectorAll('button')].find(b => /turn on temporary chat|включить временный/i.test(b.getAttribute('aria-label') || ''))`;
+    if (!(await this.waitFor(page, toggle, 3_000))) return; // not offered (signed out): an ordinary chat
+    await this.click(cdp, page, toggle, "Temporary chat");
+    await this.waitFor(page, on, 3_000);
+    await sleep(400);
+  }
+
   /** Closes dialogs left open (an upsell, a notice) that would catch the next clicks. */
   private async dismissDialogs(page: Page): Promise<void> {
     for (let i = 0; i < 3; i++) {
@@ -735,6 +746,7 @@ export class GeminiBackend implements QwenBackend {
     signal?: AbortSignal,
   ): Promise<QwenTurnResult> {
     await this.openChat(page, params.chatId);
+    if (params.temporary && params.chatId.startsWith(NEW_CHAT_PREFIX)) await this.useTemporaryChat(cdp, page);
     await this.selectModel(cdp, page, params.model);
     await this.selectThinking(cdp, page, params.thinking);
     signal?.throwIfAborted();

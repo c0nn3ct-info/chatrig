@@ -244,6 +244,8 @@ export interface QwenStreamTurnParams {
   videoDuration?: number;
   /** A tool of the provider's web app to switch on for this turn (Gemini: deep_research, canvas, ...). */
   webTool?: string;
+  /** Start the chat as one the service keeps out of its history (Gemini's temporary chats). */
+  temporary?: boolean;
 }
 
 export interface QwenChatSummary {

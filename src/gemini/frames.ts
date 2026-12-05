@@ -154,9 +154,19 @@ const CONTENT_PLACEHOLDER = /\n?https?:\/\/googleusercontent\.com\/[a-z_]+_conte
  */
 const AUTOLINK = /\[((?:https?|mailto):[^\]\s]+)\]\(\1\)/g;
 
-/** Reply text as the model wrote it: no citation markers, rich-content placeholders or autolinks. */
+/** Gemini's own layout widgets in reply text, which its page renders as UI. */
+const TEXTBOX_WIDGET = /<TextBox\s+text="([^"]*)"\s*\/>/g;
+const IMAGE_WIDGET = /<Image\s+alt="([^"]*)"[^>]*\/>/g;
+const unquote = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+/** Reply text as the model wrote it: no citation markers, rich-content placeholders, autolinks or layout widgets. */
 export function cleanReplyText(text: string): string {
-  return text.replace(CITATION_MARKER, "").replace(CONTENT_PLACEHOLDER, "").replace(AUTOLINK, "$1");
+  return text
+    .replace(CITATION_MARKER, "")
+    .replace(CONTENT_PLACEHOLDER, "")
+    .replace(AUTOLINK, "$1")
+    .replace(TEXTBOX_WIDGET, (_m, inner: string) => unquote(inner))
+    .replace(IMAGE_WIDGET, (_m, alt: string) => `[image: ${unquote(alt)}]`);
 }
 
 /** Decodes one base64 reply payload, or returns undefined for other messages. */

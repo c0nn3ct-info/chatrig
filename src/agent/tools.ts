@@ -1522,14 +1522,17 @@ async function askQwenTool(
   const askOne = async (prompt: string): Promise<ToolExecutionResult> => {
     try {
       const chatId = await backend.createChat(model, "t2t", projectId);
-      context?.onChatCreated?.(chatId);
+      // A one-off question goes into a temporary chat where the service has them (Gemini):
+      // it stays out of the history and needs no cleanup.
+      const temporary = backend.provider === "gemini";
+      if (!temporary) context?.onChatCreated?.(chatId);
       const res = await backend.streamTurn(
-        { chatId, parentId: null, model, content: prompt, thinking, autoSearch: false },
+        { chatId, parentId: null, model, content: prompt, thinking, autoSearch: false, temporary },
         {},
         combined,
       );
       // Some services name the chat only with its first reply.
-      if (res.chatId && res.chatId !== chatId) context?.onChatCreated?.(res.chatId);
+      if (!temporary && res.chatId && res.chatId !== chatId) context?.onChatCreated?.(res.chatId);
       if (res.aborted || combined.aborted) {
         return { ok: false, output: "The sub-chat was cancelled or timed out (180s)." };
       }

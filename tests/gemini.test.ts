@@ -253,3 +253,12 @@ it("offers Gemini's own tools instead of Qwen Web's in a Gemini process", () => 
   delete process.env.QWEN_WEB_PROVIDER;
   expect(builtinToolSpecs().map((t) => t.name)).toContain("qwen_web");
 });
+
+it("cleans Gemini's rendering artifacts from reply text", async () => {
+  const { cleanReplyText } = await import("../src/gemini/frames.js");
+  expect(cleanReplyText('{"url": "[https://example.com](https://example.com)"} [docs](https://x.y)')).toBe('{"url": "https://example.com"} [docs](https://x.y)');
+  expect(cleanReplyText('Blue.[cite: 1]')).toBe("Blue.");
+  expect(cleanReplyText('<TextBox text="Bonjour"/>')).toBe("Bonjour");
+  expect(cleanReplyText('Weather:\nhttp://googleusercontent.com/card_content/0')).toBe("Weather:");
+  expect(cleanReplyText('<Image alt="A leaf" src="image_agent_tag_1"/>')).toBe("[image: A leaf]");
+});
