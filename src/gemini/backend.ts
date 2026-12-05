@@ -270,6 +270,30 @@ export class GeminiBackend implements ChatBackend {
   }
 
   /** Minimized keeps the harness Chrome off the screen; the page still renders and gets input. */
+  /**
+   * A new tab, opened in the background. On macOS a tab opened in the
+   * foreground brings the minimized harness window back on screen.
+   */
+  private async newTab(acquired: AcquiredBrowser): Promise<Page> {
+    const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
+    // Without a window a background tab would open one anyway; headless has no window to keep hidden.
+    if (this.headless || showWindow() || !context.pages().some((p) => !p.isClosed())) return context.newPage();
+    const marker = `about:blank#chatrig-${randomUUID()}`;
+    const session = await acquired.browser.newBrowserCDPSession();
+    try {
+      await session.send("Target.createTarget", { url: marker, background: true, focus: false });
+    } finally {
+      await session.detach().catch(() => {});
+    }
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const page = context.pages().find((p) => p.url() === marker);
+      if (page) return page;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new WebChatError("Chrome did not open a new tab.");
+  }
+
   private async setWindowState(acquired: AcquiredBrowser, state: "minimized" | "normal"): Promise<void> {
     const context = acquired.browser.contexts()[0];
     const page = context?.pages()[0];
@@ -327,7 +351,7 @@ export class GeminiBackend implements ChatBackend {
         await candidate.evaluate((n) => { window.name = n; }, name);
         return candidate;
       }
-      const fresh = await context.newPage();
+      const fresh = await this.newTab(acquired);
       await fresh.goto(`${GEMINI_ORIGIN}/app`, { waitUntil: "domcontentloaded", timeout: 30_000 });
       await fresh.evaluate((n) => { window.name = n; }, name);
       return fresh;
@@ -716,7 +740,7 @@ export class GeminiBackend implements ChatBackend {
     const url = `https://accounts.google.com/ServiceLogin?continue=${encodeURIComponent(`${GEMINI_ORIGIN}/app`)}`;
     const acquired = await this.ensureBrowser({ initialUrl: url });
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
-    const page = await context.newPage();
+    const page = await this.newTab(acquired);
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const lane: Lane = { page, cdp, busy: true, downstreams: new Map(), mouse: { x: 300, y: 300 } };
@@ -1653,8 +1677,7 @@ export class GeminiBackend implements ChatBackend {
 
   async renderPage(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number }> {
     const acquired = await this.ensureBrowser();
-    const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
-    const page = await context.newPage();
+    const page = await this.newTab(acquired);
     const onAbort = () => void page.close().catch(() => {});
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
@@ -1677,7 +1700,7 @@ export class GeminiBackend implements ChatBackend {
     return runBrowserAction(async (create) => {
       let page = this.sessionTabs.get(key);
       if (!page || page.isClosed()) page = await findSessionTab(context, registry, key);
-      if ((!page || page.isClosed()) && create) page = await openSessionTab(context, registry, key);
+      if ((!page || page.isClosed()) && create) page = await openSessionTab(context, registry, key, () => this.newTab(acquired));
       if (page && !page.isClosed()) this.sessionTabs.set(key, page);
       else this.sessionTabs.delete(key);
       return page;

@@ -70,8 +70,13 @@ export async function findSessionTab(context: BrowserContext, registry: BrowserT
   return undefined;
 }
 
-export async function openSessionTab(context: BrowserContext, registry: BrowserTabRegistry, key: string): Promise<Page> {
-  const page = await context.newPage();
+export async function openSessionTab(
+  context: BrowserContext,
+  registry: BrowserTabRegistry,
+  key: string,
+  open: () => Promise<Page> = () => context.newPage(),
+): Promise<Page> {
+  const page = await open();
   registry.set(key, await targetIdOf(context, page));
   return page;
 }
