@@ -1609,12 +1609,15 @@ async function geminiWebTool(
       },
     }, combined);
     if (res.responseId && res.responseId !== advanced) context.onWebTurn?.(res.responseId);
+    // Tools such as video run in a chat of their own; it belongs to this session.
+    if (res.chatId && res.chatId !== context.chatId) context.onChatCreated?.(res.chatId);
     if (res.aborted || combined.aborted) {
       return { ok: false, output: `gemini_web ${tool} was cancelled or timed out.` };
     }
     const lines = [res.answer.trim() || "(no text in the reply)"];
     const locations: ToolLocation[] = [];
-    const media = res.images ?? [];
+    // Originals (audio, video) when the reply has them, otherwise its images.
+    const media = res.media?.length ? res.media : res.images ?? [];
     if (media.length && backend.downloadImage) {
       const rawPath = typeof args.path === "string" ? args.path.trim() : "";
       const dir = rawPath ? resolvePathInCwd(cwd, rawPath) : path.join(cwd, "gemini-media");
@@ -1622,7 +1625,10 @@ async function geminiWebTool(
       for (const [i, url] of media.entries()) {
         try {
           const buf = await backend.downloadImage(url);
-          const file = path.join(dir, `${tool}-${Date.now()}-${i + 1}${mediaExtension(buf)}`);
+          const ext = mediaExtension(buf);
+          // Gemini also links its own project data next to the media; keep only media files.
+          if (ext === ".bin") continue;
+          const file = path.join(dir, `${tool}-${Date.now()}-${i + 1}${ext}`);
           fs.mkdirSync(dir, { recursive: true });
           fs.writeFileSync(file, buf);
           locations.push({ path: file });

@@ -598,7 +598,7 @@ async function main(): Promise<void> {
 
   program
     .command("accounts")
-    .description("List Qwen accounts: sign-in, Chrome and cached limits (add one with `qwen-web --account <name> login`)")
+    .description(`List ${serviceName()} accounts: sign-in, Chrome and cached limits (add one with \`${cliName()} --account <name> login\`)`)
     .option("--json", "Output JSON", false)
     .action(async (cmdOpts: { json: boolean }) => {
       const signedIn = new Set(signedInAccounts());
@@ -622,19 +622,22 @@ async function main(): Promise<void> {
         return;
       }
       const w = Math.max(8, ...rows.map((r) => r.account.length));
-      console.log(`  ${"ACCOUNT".padEnd(w)}  SIGNED IN  CHROME   PLAN        SHARED POOL`);
+      const planW = Math.max(10, ...rows.map((r) => (r.plan ?? "-").length));
+      // Gemini's first pool is the 5-hour window; Qwen's is the shared model pool.
+      const poolTitle = currentProvider() === "gemini" ? "5-HOUR WINDOW" : "SHARED POOL";
+      console.log(`  ${"ACCOUNT".padEnd(w)}  SIGNED IN  CHROME   ${"PLAN".padEnd(planW)}  ${poolTitle}`);
       for (const r of rows) {
         console.log([
           r.account.padEnd(w),
           (r.signedIn ? "yes" : "no").padEnd(9),
           (r.chrome ? "running" : "-").padEnd(7),
-          (r.plan ?? "-").padEnd(10),
+          (r.plan ?? "-").padEnd(planW),
           r.sharedPoolLeft === undefined ? "-" : `${r.sharedPoolLeft}% left`,
         ].join("  ").replace(/^/, r.current ? "* " : "  "));
       }
       console.log("");
       console.log(`Account failover: ${accountFailoverEnabled() ? "on" : "off"} (QWEN_WEB_ACCOUNT_FAILOVER, --no-account-failover)`);
-      console.log(pc.dim("Add an account: qwen-web --account <name> login"));
+      console.log(pc.dim(`Add an account: ${cliName()} --account <name> login`));
     });
 
   program

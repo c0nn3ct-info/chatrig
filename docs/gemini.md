@@ -31,13 +31,13 @@ gemini-web chats                # the account's chat list
 | ID | In the model picker | Note |
 | --- | --- | --- |
 | `gemini-auto` (default) | Auto | Gemini picks the model per request (Flash-Lite, Hydrogen, ...); the only model a free account can choose |
-| `gemini-4-hydrogen` | 4 Hydrogen | Needs a paid Google AI plan to choose explicitly |
-| `gemini-4-neon` | 4 Neon | Needs a paid Google AI plan |
-| `gemini-4-carbon` | 4 Carbon | Needs a paid Google AI plan |
+| `gemini-4-hydrogen` | 4 Hydrogen | Google AI Pro and up (the Pro default) |
+| `gemini-4-neon` | 4 Neon | Google AI Pro and up |
+| `gemini-4-carbon` | 4 Carbon | Google AI Ultra |
 
 A model the account cannot choose fails with a clear error (Gemini offers an upgrade instead) rather than silently falling back to Auto. On a free account the light models Auto often picks follow the tool protocol less reliably; they sometimes answer from their own tools (for example draw an image themselves) instead of calling the harness's.
 
-`--thinking` (and the Thinking option in T3 Code) sets the picker's thinking level: `enabled` is High, `disabled` is Low, and `auto` (the Gemini default) keeps the level chosen in the web app. High uses the usage limits faster.
+`--thinking` (and the Thinking option in T3 Code) sets the picker's thinking level on plans that have one (Pro and up): `enabled` is High, `disabled` is Low, and `auto` (the Gemini default) keeps the level chosen in the web app. High uses the usage limits faster. Gemini reports the model with its level, for example "4 Neon High".
 
 ## Instructions
 
@@ -50,7 +50,7 @@ The local tools are the same as with Qwen Web. Instead of the Qwen Web tools a G
 | Tool | What it does |
 | --- | --- |
 | `generate_image` | Creates or edits images with Gemini's Create image and saves them to `gemini-images/` |
-| `gemini_web` | Runs a web app tool in the current chat: `search`, `deep_research` (starts the research after the plan and waits for the report), `canvas`, `video`, `music`, `learning`; generated media are saved to `gemini-media/` |
+| `gemini_web` | Runs a web app tool in the current chat: `search`, `deep_research` (starts the research after the plan and waits for the report, usually several minutes), `canvas`, `video` (Veo, in a chat of its own; a few minutes), `music`, `learning`. Generated media (MP4 video, MP3 music, cover images) are saved to `gemini-media/` |
 | `ask_gemini` | Asks another Gemini instance in a separate chat |
 | `gemini_chats` | Lists, reads, renames, pins, unpins and deletes chats |
 | `gemini_account` | Reads the plan and usage windows, lists the models |

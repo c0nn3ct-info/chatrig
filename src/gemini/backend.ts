@@ -38,6 +38,7 @@ import {
   chatUpdateRequest,
   parseBatchResponse,
   researchState,
+  turnMedia,
   parseChatHistory,
   parseChatList,
   RPC,
@@ -65,7 +66,8 @@ const FIND = {
   send: `(document.querySelector('button.send-button:not([disabled])') || [...document.querySelectorAll('button')].find(b => /^(send message|отправить)/i.test(b.getAttribute('aria-label') || '')))`,
   stop: `[...document.querySelectorAll('button')].find(b => /^(stop response|остановить)/i.test(b.getAttribute('aria-label') || ''))`,
   picker: `[...document.querySelectorAll('button')].find(b => /mode picker|выбор режима/i.test(b.getAttribute('aria-label') || ''))`,
-  upsell: `[...document.querySelectorAll('[role="dialog"], mat-dialog-container, .cdk-overlay-pane')].find(d => d.offsetWidth > 0 && /unlock more models|upgrade to|\\/month/i.test(d.innerText || ''))`,
+  // A dialog, not the picker menu: on paid plans the menu itself carries an upgrade banner.
+  upsell: `[...document.querySelectorAll('[role="dialog"], mat-dialog-container')].find(d => d.offsetWidth > 0 && !d.closest('[role="menu"]') && /unlock more models|\\/month/i.test(d.innerText || ''))`,
   tools: `[...document.querySelectorAll('button')].find(b => /^upload (&|and) tools|^загрузка/i.test(b.getAttribute('aria-label') || ''))`,
   uploadItem: `[...document.querySelectorAll('[role="menuitem"]')].find(el => /^(upload files|загрузить файлы)/i.test((el.innerText || el.getAttribute('aria-label') || '').trim()))`,
 } as const;
@@ -78,16 +80,34 @@ const STALL_MS = 90_000;
 const LONG_STALL_MS = 15 * 60_000;
 /** How long to follow a Deep Research run for its report. */
 const RESEARCH_MS = 65 * 60_000;
+/** How long to wait for a generated video. */
+const VIDEO_MS = 20 * 60_000;
 
-/** The composer tools gemini_web switches on, by their menu labels. */
-const WEB_TOOLS: Record<string, RegExp> = {
-  search: /search google|поиск в google/i,
-  deep_research: /deep research/i,
-  canvas: /\bcanvas\b/i,
-  video: /create video|создать видео/i,
-  music: /create music|создать музыку/i,
-  learning: /guided learning/i,
+/** Reply text without the placeholder links of generated videos. */
+function stripVideoPlaceholders(text: string): string {
+  return text.replace(/\n?https?:\/\/googleusercontent\.com\/generated_video_content\/\d+\n?/g, "\n").trim();
+}
+
+/** A composer tool: its item in the tools menu and the chip it shows when on. */
+interface ComposerTool {
+  menu: RegExp;
+  chip: RegExp;
+}
+
+const IMAGE_TOOL: ComposerTool = { menu: /create image|создать изображение/i, chip: /image|изображ/i };
+
+/** The composer tools gemini_web switches on. */
+const WEB_TOOLS: Record<string, ComposerTool> = {
+  search: { menu: /search google|поиск в google/i, chip: /search|поиск/i },
+  deep_research: { menu: /deep research/i, chip: /research/i },
+  canvas: { menu: /\bcanvas\b/i, chip: /canvas/i },
+  video: { menu: /create video|создать видео/i, chip: /video|видео/i },
+  music: { menu: /create music|создать музыку/i, chip: /music|музык/i },
+  learning: { menu: /guided learning/i, chip: /learning/i },
 };
+
+/** The "Deselect ..." chips of composer tools that are on. */
+const TOOL_CHIPS = `[...document.querySelectorAll('button')].filter(b => /^(deselect|отключить)\\b/i.test(b.getAttribute('aria-label') || '') && b.offsetWidth > 0)`;
 /** No reply at all for this long after sending. */
 const NO_START_MS = 45_000;
 
@@ -301,8 +321,8 @@ export class GeminiBackend implements QwenBackend {
   }
 
   /** Moves the pointer along a curve and clicks, as a hand on a mouse would. */
-  private async click(cdp: CDPSession, page: Page, finder: string, what: string): Promise<void> {
-    const { x: tx, y: ty } = await this.moveTo(cdp, page, finder, what);
+  private async click(cdp: CDPSession, page: Page, finder: string, what: string, opts?: { sideways?: boolean }): Promise<void> {
+    const { x: tx, y: ty } = await this.moveTo(cdp, page, finder, what, opts);
     await sleep(60 + Math.random() * 110);
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tx, y: ty, button: "left", clickCount: 1 });
     await sleep(45 + Math.random() * 70);
@@ -310,12 +330,28 @@ export class GeminiBackend implements QwenBackend {
   }
 
   /** Moves the pointer onto an element along a curve and returns where it rests. */
-  private async moveTo(cdp: CDPSession, page: Page, finder: string, what: string): Promise<{ x: number; y: number }> {
+  /**
+   * `sideways` first moves straight across into a submenu, then along it, so
+   * the pointer never leaves the open submenu's trigger for another item.
+   */
+  private async moveTo(cdp: CDPSession, page: Page, finder: string, what: string, opts?: { sideways?: boolean }): Promise<{ x: number; y: number }> {
     const r = await this.rect(page, finder);
     if (!r || r.w === 0) throw new QwenApiError(`Gemini Web: ${what} is not on the page.`);
     const tx = r.x + r.w * (0.3 + Math.random() * 0.4);
     const ty = r.y + r.h * (0.3 + Math.random() * 0.4);
     const from = this.mouse;
+    if (opts?.sideways) {
+      const legs: Array<[number, number, number, number]> = [[from.x, from.y, tx, from.y], [tx, from.y, tx, ty]];
+      for (const [x0, y0, x1, y1] of legs) {
+        const steps = 8 + Math.floor(Math.random() * 5);
+        for (let k = 1; k <= steps; k++) {
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x0 + ((x1 - x0) * k) / steps, y: y0 + ((y1 - y0) * k) / steps });
+          await sleep(10 + Math.random() * 12);
+        }
+      }
+      this.mouse = { x: tx, y: ty };
+      return { x: tx, y: ty };
+    }
     const cx = (from.x + tx) / 2 + (Math.random() - 0.5) * 120;
     const cy = (from.y + ty) / 2 + (Math.random() - 0.5) * 120;
     const steps = 16 + Math.floor(Math.random() * 12);
@@ -412,7 +448,7 @@ export class GeminiBackend implements QwenBackend {
       throw new QwenApiError("Gemini Web: the model picker did not appear.");
     }
     const current = await this.currentModelLabel(page);
-    if (current && current.toLowerCase().endsWith(model.label.toLowerCase())) return;
+    if (current && showsModel(current, model.label)) return;
     await this.click(cdp, page, FIND.picker, "the model picker");
     const item = `[...document.querySelectorAll('[role="menuitemradio"]')].find(el => new RegExp('\\\\b${model.label}\\\\b', 'i').test(el.innerText || ''))`;
     if (!(await this.waitFor(page, item, 4_000))) {
@@ -431,11 +467,11 @@ export class GeminiBackend implements QwenBackend {
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
       await sleep(250);
+      if (showsModel(await this.currentModelLabel(page), model.label)) return;
       if (await page.evaluate(`!!(${FIND.upsell})`).catch(() => false)) {
         await this.dismissDialogs(page);
-        throw new QwenApiError(`${model.name} needs a paid Google AI plan on this account (Gemini offers an upgrade instead). Use ${GEMINI_DEFAULT_MODEL}, which picks a model itself.`);
+        throw new QwenApiError(`${model.name} is not included in this account's plan (Gemini offers an upgrade instead). Use another model, or ${GEMINI_DEFAULT_MODEL}, which picks one itself.`);
       }
-      if ((await this.currentModelLabel(page))?.toLowerCase().endsWith(model.label.toLowerCase())) return;
     }
     await this.dismissDialogs(page);
     await page.keyboard.press("Escape").catch(() => {});
@@ -450,26 +486,25 @@ export class GeminiBackend implements QwenBackend {
     const level = thinking === "disabled" ? "Low" : thinking === "enabled" ? "High" : undefined;
     if (!level || this.thinkingLevel === level) return;
     await this.click(cdp, page, FIND.picker, "the model picker");
-    const submenu = `[...document.querySelectorAll('[role="menuitem"]')].find(el => /thinking level|уровень/i.test(el.innerText || ''))`;
-    if (!(await this.waitFor(page, submenu, 3_000))) {
-      // This model or account has no thinking levels.
-      await page.keyboard.press("Escape").catch(() => {});
-      this.thinkingLevel = level;
-      return;
+    const item = `[...document.querySelectorAll('[role="menuitemradio"]')].find(el => /\\b${level}\\b/i.test(el.innerText || '') && el.offsetWidth > 0)`;
+    let found = await this.waitFor(page, item, 1_500);
+    if (!found) {
+      // Some accounts fold the levels under a "Thinking level" entry that opens on hover.
+      const submenu = `[...document.querySelectorAll('[role="menuitem"]')].find(el => /thinking level|уровень/i.test(el.innerText || ''))`;
+      if (await this.waitFor(page, submenu, 1_000)) {
+        await this.moveTo(cdp, page, submenu, "the thinking level menu");
+        found = await this.waitFor(page, item, 2_500);
+      }
     }
-    await this.click(cdp, page, submenu, "the thinking level menu");
-    const item = `[...document.querySelectorAll('[role="menuitemradio"]')].find(el => /\\b${level}\\b/i.test(el.innerText || ''))`;
-    if (await this.waitFor(page, item, 3_000)) {
+    if (found) {
       const state = await page.evaluate(`(() => { const el = ${item}; return { checked: el.getAttribute('aria-checked') === 'true', disabled: el.getAttribute('aria-disabled') === 'true' }; })()`) as { checked: boolean; disabled: boolean };
       if (!state.checked && !state.disabled) await this.click(cdp, page, item, `thinking level ${level}`);
     }
     await sleep(300);
-    // The picker stays open after a submenu choice.
     if (await page.evaluate(`!!document.querySelector('[role="menuitemradio"]')`).catch(() => false)) {
       await page.keyboard.press("Escape").catch(() => {});
-      await sleep(150);
-      await page.keyboard.press("Escape").catch(() => {});
     }
+    // An account or model without thinking levels keeps its own behavior.
     this.thinkingLevel = level;
   }
 
@@ -612,12 +647,11 @@ export class GeminiBackend implements QwenBackend {
     const attachments = this.takeFiles(params);
     if (attachments.length) await this.attachFiles(cdp, page, attachments);
     const imageTurn = params.chatType === "t2i" || params.chatType === "image_edit";
-    if (imageTurn) await this.enableTool(cdp, page, /create image|создать изображение/i);
-    if (params.webTool) {
-      const tool = WEB_TOOLS[params.webTool];
-      if (!tool) throw new QwenApiError(`Unknown Gemini web tool "${params.webTool}".`);
-      await this.enableTool(cdp, page, tool);
-    }
+    const tool = params.webTool ? WEB_TOOLS[params.webTool] : imageTurn ? IMAGE_TOOL : undefined;
+    if (params.webTool && !tool) throw new QwenApiError(`Unknown Gemini web tool "${params.webTool}".`);
+    // A tool left on from an earlier turn would change this one.
+    await this.disableTools(cdp, page, tool);
+    if (tool) await this.enableTool(cdp, page, tool);
     const content = imageTurn && params.imageSize && /^\d+:\d+$/.test(params.imageSize)
       ? `${params.content}\n\nAspect ratio: ${params.imageSize}.`
       : params.content;
@@ -635,12 +669,72 @@ export class GeminiBackend implements QwenBackend {
     this.turn = turn;
     try {
       await this.send(cdp, page);
+      if (params.webTool === "video") return await this.followVideo(turn, (fn) => { wake = fn; }, params, callbacks, signal);
       const first = await this.collectReply(page, turn, params, callbacks, signal, (fn) => { wake = fn; }, stallMs);
       if (params.webTool !== "deep_research" || first.aborted) return first;
       return await this.startResearch(page, cdp, params, callbacks, signal, first);
     } finally {
       this.turn = undefined;
     }
+  }
+
+  /**
+   * Waits for the first frames of a reply that keeps working in the background
+   * (Deep Research, video): its ids and the acknowledgement text.
+   */
+  private async waitForAck(
+    turn: TurnState,
+    setWake: (fn: () => void) => void,
+    chatId: string,
+    signal?: AbortSignal,
+  ): Promise<{ chatId: string; responseId: string; ack: string }> {
+    let responseId: string | undefined;
+    let ack = "";
+    const deadline = Date.now() + 90_000;
+    while (Date.now() < deadline && !(responseId && ack)) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 500);
+        setWake(() => { clearTimeout(timer); resolve(); });
+      });
+      for (const frame of turn.frames.splice(0)) {
+        chatId = frame.conversationId ?? chatId;
+        responseId = frame.responseId ?? responseId;
+        if (frame.text) ack = cleanReplyText(frame.text);
+      }
+      signal?.throwIfAborted();
+    }
+    if (!responseId) throw new GeminiStallError("Gemini Web did not start the reply.", chatId.startsWith("c_") ? chatId : undefined);
+    this.finishedResponses.add(responseId);
+    return { chatId, responseId, ack };
+  }
+
+  /** Reads the chat every `everyMs` until `ready` gives a result or time runs out. */
+  private async followTurn<T>(
+    chatId: string,
+    limitMs: number,
+    everyMs: number,
+    ready: (payload: unknown) => T | undefined,
+    progress: (payload: unknown) => string | undefined,
+    callbacks: QwenStreamCallbacks,
+    signal?: AbortSignal,
+  ): Promise<T | undefined> {
+    const deadline = Date.now() + limitMs;
+    let lastNotice = Date.now();
+    while (Date.now() < deadline) {
+      await sleep(everyMs);
+      signal?.throwIfAborted();
+      touchBrowserActivity(Date.now(), this.account);
+      const payload = await this.rpc(RPC.readChat, chatReadRequest(chatId, 3), signal).catch(() => undefined);
+      if (payload === undefined) continue;
+      const result = ready(payload);
+      if (result !== undefined) return result;
+      if (Date.now() - lastNotice > 3 * 60_000) {
+        lastNotice = Date.now();
+        const note = progress(payload);
+        if (note) callbacks.onNotice?.(note);
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -662,51 +756,58 @@ export class GeminiBackend implements QwenBackend {
     const turn: TurnState = { startedAt: Date.now(), lastDataAt: Date.now(), started: false, frames: [], onFrames: () => wake() };
     this.turn = turn;
     await this.click(cdp, page, start, "Start research");
-    // The research replies with a short acknowledgement and keeps running.
-    let chatId = plan.chatId;
-    let responseId: string | undefined;
-    let ack = "";
-    const ackDeadline = Date.now() + 90_000;
-    while (Date.now() < ackDeadline && !(responseId && ack)) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 500);
-        wake = () => { clearTimeout(timer); resolve(); };
-      });
-      for (const frame of turn.frames.splice(0)) {
-        chatId = frame.conversationId ?? chatId;
-        responseId = frame.responseId ?? responseId;
-        if (frame.text) ack = cleanReplyText(frame.text);
-      }
-      signal?.throwIfAborted();
+    let started;
+    try {
+      started = await this.waitForAck(turn, (fn) => { wake = fn; }, plan.chatId, signal);
+    } finally {
+      this.turn = undefined;
     }
-    this.turn = undefined;
-    if (!responseId) throw new GeminiStallError("Gemini Web did not start the Deep Research.", chatId);
-    this.finishedResponses.add(responseId);
+    const { chatId, responseId, ack } = started;
     callbacks.onResponseCreated?.({ chatId, responseId });
     callbacks.onNotice?.("Deep Research started; it runs for several minutes (up to an hour). The report follows when it is ready.");
-    const deadline = Date.now() + RESEARCH_MS;
-    let lastNotice = Date.now();
-    let sources = 0;
-    while (Date.now() < deadline) {
-      await sleep(30_000);
-      signal?.throwIfAborted();
-      touchBrowserActivity(Date.now(), this.account);
-      const state = researchState(await this.rpc(RPC.readChat, chatReadRequest(chatId, 3), signal).catch(() => undefined), responseId, ack);
-      sources = Math.max(sources, state.sources);
-      if (state.report) {
-        const report = cleanReplyText(state.report);
-        callbacks.onTextDelta?.(report);
-        return { chatId, responseId, thought: plan.thought, answer: report };
-      }
-      if (Date.now() - lastNotice > 3 * 60_000) {
-        lastNotice = Date.now();
-        callbacks.onNotice?.(`Deep Research is still running (${sources} sources so far).`);
-      }
+    const report = await this.followTurn(
+      chatId, RESEARCH_MS, 30_000,
+      (payload) => researchState(payload, responseId, ack).report,
+      (payload) => `Deep Research is still running (${researchState(payload, responseId, ack).sources} sources so far).`,
+      callbacks, signal,
+    );
+    if (!report) {
+      return {
+        chatId, responseId, thought: plan.thought,
+        answer: `${ack}\n\nThe report was not ready within ${RESEARCH_MS / 60_000} minutes; it will appear in the chat: ${geminiChatUrl(chatId)}`,
+      };
     }
-    return {
-      chatId, responseId, thought: plan.thought,
-      answer: `${ack}\n\nThe report was not ready within ${RESEARCH_MS / 60_000} minutes; it will appear in the chat: ${geminiChatUrl(chatId)}`,
-    };
+    const text = cleanReplyText(report);
+    callbacks.onTextDelta?.(text);
+    return { chatId, responseId, thought: plan.thought, answer: text };
+  }
+
+  /** Video generation acknowledges at once and finishes in the background; this waits for the video. */
+  private async followVideo(
+    turn: TurnState,
+    setWake: (fn: () => void) => void,
+    params: QwenStreamTurnParams,
+    callbacks: QwenStreamCallbacks,
+    signal?: AbortSignal,
+  ): Promise<QwenTurnResult> {
+    const { chatId, responseId, ack } = await this.waitForAck(turn, setWake, params.chatId, signal);
+    callbacks.onResponseCreated?.({ chatId, responseId });
+    callbacks.onNotice?.("Gemini is generating the video; this takes a few minutes.");
+    const done = await this.followTurn(
+      chatId, VIDEO_MS, 15_000,
+      (payload) => {
+        const state = turnMedia(payload, responseId);
+        return state.media.length ? state : undefined;
+      },
+      () => "Gemini is still generating the video.",
+      callbacks, signal,
+    );
+    if (!done) {
+      return { chatId, responseId, thought: "", answer: `${ack}\n\nThe video was not ready within ${VIDEO_MS / 60_000} minutes; it will appear in the chat: ${geminiChatUrl(chatId)}` };
+    }
+    const text = stripVideoPlaceholders(cleanReplyText(done.text));
+    callbacks.onTextDelta?.(text);
+    return { chatId, responseId, thought: "", answer: text, media: done.media };
   }
 
   private async collectReply(
@@ -724,6 +825,7 @@ export class GeminiBackend implements QwenBackend {
     let thought = "";
     let model: string | undefined;
     let images: string[] = [];
+    let media: string[] = [];
     let done = false;
     let announced = false;
     let lastTitle: string | undefined;
@@ -750,6 +852,7 @@ export class GeminiBackend implements QwenBackend {
           text = next;
         }
         if (frame.images?.length) images = frame.images;
+        if (frame.media?.length) media = frame.media;
         if (frame.done) done = true;
       }
     };
@@ -803,7 +906,11 @@ export class GeminiBackend implements QwenBackend {
     }
     this.lastModel = model ?? this.lastModel;
     const answer = images.length ? stripImagePlaceholders(text) : text;
-    return { chatId: conversationId ?? params.chatId, responseId, thought, answer, ...(images.length ? { images } : {}) };
+    return {
+      chatId: conversationId ?? params.chatId, responseId, thought, answer,
+      ...(images.length ? { images } : {}),
+      ...(media.length ? { media } : {}),
+    };
   }
 
   // ---------- limits ----------
@@ -980,11 +1087,22 @@ export class GeminiBackend implements QwenBackend {
     while (Date.now() < deadline && await page.evaluate(busy).catch(() => false)) await sleep(400);
   }
 
+  /** Turns off composer tools that are on, except `keep`. */
+  private async disableTools(cdp: CDPSession, page: Page, keep?: ComposerTool): Promise<void> {
+    const keepPattern = keep ? JSON.stringify(keep.chip.source) : "null";
+    const other = `${TOOL_CHIPS}.find(b => { const k = ${keepPattern}; return !k || !new RegExp(k, 'i').test(b.getAttribute('aria-label') || ''); })`;
+    for (let i = 0; i < 4 && await page.evaluate(`!!(${other})`).catch(() => false); i++) {
+      await this.click(cdp, page, other, "a tool chip");
+      await sleep(400);
+    }
+  }
+
   /** Turns on one of the composer's tools (Create image, Deep Research, ...). */
-  private async enableTool(cdp: CDPSession, page: Page, name: RegExp): Promise<void> {
-    const pattern = JSON.stringify(name.source);
-    const item = `[...document.querySelectorAll('[role="menuitemcheckbox"]')].find(el => new RegExp(${pattern}, 'i').test(el.innerText || el.getAttribute('aria-label') || ''))`;
-    const chip = `[...document.querySelectorAll('button')].find(b => new RegExp(${pattern}, 'i').test(b.innerText || '') && /deselect|remove|отключ/i.test(b.getAttribute('aria-label') || ''))`;
+  private async enableTool(cdp: CDPSession, page: Page, tool: ComposerTool): Promise<void> {
+    const menu = JSON.stringify(tool.menu.source);
+    const chipPattern = JSON.stringify(tool.chip.source);
+    const item = `[...document.querySelectorAll('[role="menuitemcheckbox"]')].find(el => new RegExp(${menu}, 'i').test(el.innerText || el.getAttribute('aria-label') || ''))`;
+    const chip = `${TOOL_CHIPS}.find(b => new RegExp(${chipPattern}, 'i').test(b.getAttribute('aria-label') || ''))`;
     if (await page.evaluate(`!!(${chip})`).catch(() => false)) return;
     await this.click(cdp, page, FIND.tools, "the tools menu");
     let found = await this.waitFor(page, item, 3_000);
@@ -999,13 +1117,23 @@ export class GeminiBackend implements QwenBackend {
     }
     if (!found) {
       await page.keyboard.press("Escape").catch(() => {});
-      throw new QwenApiError(`Gemini Web: the tool ${name.source} is not available on this account.`);
+      throw new QwenApiError(`Gemini Web: the tool ${tool.menu.source} is not available on this account.`);
     }
-    const checked = await page.evaluate(`(${item}).getAttribute('aria-checked') === 'true'`).catch(() => false);
-    if (!checked) await this.click(cdp, page, item, name.source);
+    await this.click(cdp, page, item, tool.menu.source, { sideways: true });
     await sleep(400);
+    // Some tools (video) only run in a new chat and ask first.
+    const newChat = `[...document.querySelectorAll('mat-dialog-container, [role="dialog"]')].filter(d => d.offsetWidth > 0 && /start a new chat|новый чат/i.test(d.innerText || '')).map(d => [...d.querySelectorAll('button')].find(b => /^(new chat|новый чат)$/i.test((b.innerText || '').trim()))).find(Boolean)`;
+    if (await this.waitFor(page, newChat, 1_200)) {
+      await this.click(cdp, page, newChat, "New chat");
+      await sleep(1_500);
+      await this.waitFor(page, `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`, 10_000);
+    }
     if (await page.evaluate(`!!document.querySelector('[role="menu"]')`).catch(() => false)) {
       await page.keyboard.press("Escape").catch(() => {});
+    }
+    // The chosen tool shows as a chip next to the prompt box.
+    if (!(await this.waitFor(page, chip, 2_500))) {
+      throw new QwenApiError(`Gemini Web: could not switch on the tool ${tool.menu.source}.`);
     }
   }
 
@@ -1014,8 +1142,19 @@ export class GeminiBackend implements QwenBackend {
     const acquired = await this.ensureBrowser();
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
     for (const candidate of [url, `${url}${url.includes("?") ? "&" : "?"}alr=yes`]) {
-      const res = await context.request.get(candidate, { timeout: 60_000, maxRedirects: 10 });
-      if (res.ok()) return Buffer.from(await res.body());
+      let target = candidate;
+      // Audio and video links answer with the address of the file as text first.
+      for (let hop = 0; hop < 3; hop++) {
+        const res = await context.request.get(target, { timeout: 120_000, maxRedirects: 10 });
+        if (!res.ok()) break;
+        const body = Buffer.from(await res.body());
+        const next = body.length < 4096 ? body.toString("utf8").trim() : "";
+        if (/^https:\/\/[^\s]+$/.test(next)) {
+          target = next;
+          continue;
+        }
+        return body;
+      }
     }
     throw new QwenApiError(`Could not download the image ${url.slice(0, 80)}...`);
   }
@@ -1069,6 +1208,11 @@ function debugFrames(frames: GeminiReplyFrame[], inTurn: boolean): void {
   if (!file || frames.length === 0) return;
   const lines = frames.map((f) => JSON.stringify({ t: Date.now(), inTurn, ...f, text: f.text?.slice(0, 120) }));
   fs.appendFileSync(file, `${lines.join("\n")}\n`);
+}
+
+/** Whether the picker's label ("Neon", "Neon High") names this model. */
+function showsModel(label: string | undefined, model: string): boolean {
+  return Boolean(label) && new RegExp(`\\b${model}\\b`, "i").test(label!);
 }
 
 function signInMessage(): string {

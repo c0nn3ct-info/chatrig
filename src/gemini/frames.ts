@@ -110,11 +110,14 @@ export interface GeminiReplyFrame {
   done?: boolean;
   /** Download links of images the reply generated, in order. */
   images?: string[];
+  /** Download links of the originals of generated media (music, video, images). */
+  media?: string[];
 }
 
 /** Where the reply text shows a generated image (the web app swaps in the picture). */
 const IMAGE_PLACEHOLDER = /\n?https?:\/\/googleusercontent\.com\/image_generation_content\/\d+[^\s]*\n?/g;
 const IMAGE_LINK = /^https:\/\/lh3\.googleusercontent\.com\/gg(-dl)?\/[A-Za-z0-9_\-=]+$/;
+const MEDIA_LINK = /^https:\/\/contribution\.usercontent\.google\.com\/download\?\S+$/;
 
 /** Every string field anywhere in a message that matches `pattern` exactly, in order. */
 function findStrings(buf: Uint8Array, pattern: RegExp, out: string[] = [], depth = 0): string[] {
@@ -171,6 +174,8 @@ export function decodeReplyPayload(seq: number, base64: string): GeminiReplyFram
     const links = findStrings(candidate, IMAGE_LINK);
     const downloads = links.filter((l) => l.includes("/gg-dl/"));
     if (links.length) frame.images = downloads.length ? downloads : links;
+    const originals = findStrings(candidate, MEDIA_LINK);
+    if (originals.length) frame.media = originals;
   }
   frame.thoughtTitle = text(at(response, 7, 6, 1)) || undefined;
   frame.model = text(fields.get(43)?.[0]) || undefined;

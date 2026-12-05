@@ -191,6 +191,8 @@ export interface QwenTurnResult {
   answer: string;
   functionCalls?: QwenNativeFunctionCall[];
   images?: string[];
+  /** Download links of other generated media (audio, video), originals first. */
+  media?: string[];
   usage?: QwenUsage;
   aborted?: boolean;
 }
