@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { DEFAULT_QUOTA_PORT, startQuotaServer } from "./qwen/quota-server.js";
+import { startQuotaServer } from "./qwen/quota-server.js";
+import { quotaPort } from "./browser/daemon.js";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -795,12 +796,12 @@ async function main(): Promise<void> {
 
   program
     .command("quota-server")
-    .description("Helper daemon: serves Qwen Web limits to T3 Code and closes the harness Chrome when idle (started automatically)")
-    .option("--port <port>", "TCP port", String(DEFAULT_QUOTA_PORT))
+    .description(`Helper daemon: serves ${serviceName()} limits to T3 Code and closes the harness Chrome when idle (started automatically)`)
+    .option("--port <port>", "TCP port", String(quotaPort()))
     .action(async (cmdOpts: { port: string }) => {
       const port = Number(cmdOpts.port);
-      const { url } = await startQuotaServer({ port: Number.isInteger(port) ? port : DEFAULT_QUOTA_PORT, reapIdleBrowser: true });
-      console.log(`Qwen Web quota source for T3 Code: ${url}?instance=qwen_web`);
+      const { url } = await startQuotaServer({ port: Number.isInteger(port) ? port : quotaPort(), reapIdleBrowser: true });
+      console.log(`${serviceName()} quota source for T3 Code: ${url}?instance=${cliName().replace("-", "_")}`);
     });
 
   program
