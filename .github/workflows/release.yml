@@ -42,7 +42,7 @@ jobs:
           git for-each-ref "refs/tags/$GITHUB_REF_NAME" --format='%(contents:body)' > RELEASE_NOTES.md
           [ -s RELEASE_NOTES.md ] || printf 'Release %s\n' "$GITHUB_REF_NAME" > RELEASE_NOTES.md
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
