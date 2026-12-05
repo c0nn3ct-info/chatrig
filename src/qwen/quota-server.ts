@@ -1,4 +1,9 @@
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { deletedT3Sessions, drainPendingDeletions, queueChatDeletions, readPendingDeletions } from "../agent/chat-cleanup.js";
+import { checkpointDirName } from "../agent/file-changes.js";
+import { SessionStore } from "../acp/session-store.js";
 import http from "node:http";
 import net from "node:net";
 import { browserIdleMinutes, lastBrowserActivity } from "../browser/activity.js";
@@ -12,7 +17,9 @@ import { buildUsageLimits, readLimitsCache, saveLimitsCache, toT3Quota, type Qwe
 // The helper daemon behind `qwen-web quota-server`:
 // - serves Qwen Web limits to T3 Code as an "HTTP quota source"
 //   (settings.usageLimitSources.<id> = { kind: "http", url: ".../t3/quota" });
-// - closes the harness Chrome after it has been idle (QWEN_WEB_BROWSER_IDLE_MINUTES).
+// - closes the harness Chrome after it has been idle (QWEN_WEB_BROWSER_IDLE_MINUTES);
+// - deletes the web chats of sessions whose T3 Code thread was deleted, and
+//   retries chat deletions that failed earlier, while Chrome is running.
 // Limits are read without the browser from the saved session; Chrome is used
 // only when it is already running, and never started from here.
 
@@ -149,6 +156,42 @@ export async function reapIdleBrowser(now = Date.now()): Promise<boolean> {
   }
 }
 
+/**
+ * Moves the chats of sessions whose T3 Code thread was deleted to the deletion
+ * queue, removes those sessions, and deletes queued chats through a running
+ * harness Chrome. Chrome is never started for this.
+ */
+export async function cleanupDeletedChats(opts: {
+  store?: SessionStore;
+  backend?: () => Promise<QwenBackendLike | undefined>;
+} = {}): Promise<{ removedSessions: number; pending: number }> {
+  const home = getHarnessPaths().home;
+  const store = opts.store ?? new SessionStore(path.join(home, "sessions"));
+  const saved = store.list();
+  const gone = await deletedT3Sessions(saved.map(({ id }) => id));
+  for (const { id, entry } of saved) {
+    if (!gone.has(id)) continue;
+    queueChatDeletions(entry.state.ownedChatIds ?? []);
+    store.remove(id);
+    fs.rmSync(path.join(home, "checkpoints", checkpointDirName(id)), { recursive: true, force: true });
+  }
+  if (readPendingDeletions().length === 0) return { removedSessions: gone.size, pending: 0 };
+  const backend = await (opts.backend ?? runningBrowserBackend)();
+  if (!backend) return { removedSessions: gone.size, pending: readPendingDeletions().length };
+  try {
+    return { removedSessions: gone.size, pending: await drainPendingDeletions(backend, AbortSignal.timeout(60_000)) };
+  } finally {
+    await backend.close?.().catch(() => {});
+  }
+}
+
+type QwenBackendLike = Parameters<typeof drainPendingDeletions>[0];
+
+async function runningBrowserBackend(): Promise<QwenBackendLike | undefined> {
+  const cdpUrl = await runningBrowserCdp();
+  return cdpUrl ? new BrowserQwenBackend({ cdpUrl }) : undefined;
+}
+
 export function startQuotaServer(opts: QuotaServerOptions & { reapIdleBrowser?: boolean } = {}): Promise<{ server: http.Server; url: string }> {
   const host = opts.host ?? "127.0.0.1";
   const server = createQuotaServer(opts);
@@ -157,7 +200,14 @@ export function startQuotaServer(opts: QuotaServerOptions & { reapIdleBrowser?: 
     server.listen(opts.port ?? quotaPort(), host, () => {
       const addr = server.address() as net.AddressInfo;
       if (opts.reapIdleBrowser) {
-        const timer = setInterval(() => void reapIdleBrowser().catch(() => {}), 60_000);
+        let cleaning = false;
+        const tick = () => {
+          void reapIdleBrowser().catch(() => {});
+          if (cleaning) return;
+          cleaning = true;
+          void cleanupDeletedChats().catch(() => {}).finally(() => { cleaning = false; });
+        };
+        const timer = setInterval(tick, 60_000);
         server.on("close", () => clearInterval(timer));
       }
       resolve({ server, url: `http://${host}:${addr.port}/t3/quota` });

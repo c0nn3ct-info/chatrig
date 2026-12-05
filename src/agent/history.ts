@@ -33,6 +33,8 @@ export const conversationState = position.extend({
   contextSummary: z.string().optional(),
   plan: z.array(z.object({ content: z.string(), status: z.enum(["pending", "in_progress", "completed"]) })).optional(),
   turnCounter: z.number().int().nonnegative(),
+  /** Web chats this session created (its own, sub-agents', ask_qwen, images); deleted with the session. */
+  ownedChatIds: z.array(z.string()).optional(),
   transcript: z.array(transcriptEntry),
   checkpoints: z.array(position.extend({
     offset: z.number().int().nonnegative(),

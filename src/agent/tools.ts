@@ -58,6 +58,8 @@ export interface ToolExecutionContext {
   jobsDir?: string;
   /** Identifies the session's test browser tab. */
   browserKey?: string;
+  /** Called for every web chat a tool creates, so the session can delete it later. */
+  onChatCreated?: (chatId: string) => void;
   onWebTurn?: (responseId: string) => void;
   onPlan?: (entries: PlanEntry[]) => void;
 }
@@ -1270,7 +1272,11 @@ async function generateImageTool(
     );
     const chatType = files.length > 0 ? "image_edit" : "t2i";
     const reuseSessionChat = Boolean(context?.chatId);
-    const chatId = context?.chatId ?? (await backend.createChat(chatModel, "t2i", context?.projectId));
+    let chatId = context?.chatId;
+    if (!chatId) {
+      chatId = await backend.createChat(chatModel, "t2i", context?.projectId);
+      context?.onChatCreated?.(chatId);
+    }
     let advancedResponseId: string | undefined;
     const res = await backend.streamTurn(
       {
@@ -1382,6 +1388,7 @@ async function askQwenTool(
   const askOne = async (prompt: string): Promise<ToolExecutionResult> => {
     try {
       const chatId = await backend.createChat(model, "t2t", projectId);
+      context?.onChatCreated?.(chatId);
       const res = await backend.streamTurn(
         { chatId, parentId: null, model, content: prompt, thinking, autoSearch: false },
         {},

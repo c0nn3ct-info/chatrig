@@ -13,6 +13,7 @@ import {
 } from "../qwen/protocol.js";
 import { DEFAULT_VIDEO_MODEL, WEB_MODES, type VideoModel, type WebMode } from "../qwen/web-modes.js";
 import { buildAgentSystemPreamble, buildToolFollowUpMessage } from "./prompt.js";
+import { deleteChats } from "./chat-cleanup.js";
 import { isToolFollowUp, visibleUserText, type ConversationCheckpoint, type ConversationState, type TranscriptEntry } from "./history.js";
 import { FileCheckpointStore, previewFileChange, type FileChange } from "./file-changes.js";
 import { PermissionRules, ruleForCall } from "./permissions.js";
@@ -141,6 +142,8 @@ export class AgentSession {
   sandbox: SandboxMode;
   private readonly jobsDir?: string;
   private readonly isSubagent: boolean;
+  /** Web chats created by this session; deleted with it (session/delete, /clear, a deleted T3 thread). */
+  ownedChatIds: string[] = [];
   private readonly hooks: HookRunner;
   /** Context window of the current model, used for automatic compaction. */
   contextWindow?: number;
@@ -217,6 +220,7 @@ export class AgentSession {
       pendingPrompt: this.pendingPrompt, contextSummary: this.contextSummary,
       plan: this.plan.length ? [...this.plan] : undefined,
       transcript: [...this.transcript], checkpoints: [...this.checkpoints], turnCounter: this.turnCounter,
+      ownedChatIds: this.ownedChatIds.length ? [...this.ownedChatIds] : undefined,
     };
   }
 
@@ -243,6 +247,7 @@ export class AgentSession {
     this.plan = [...(state.plan ?? [])];
     this.transcript = [...state.transcript];
     this.checkpoints = [...state.checkpoints];
+    this.ownedChatIds = [...(state.ownedChatIds ?? [])];
     // Model-facing tools may be different after a reconnect.
     this.initializedPreamble = false;
   }
@@ -451,6 +456,21 @@ export class AgentSession {
     return { messages: page.messages, hasMore: Boolean(page.olderCursor) };
   }
 
+  private noteChatCreated(chatId: string): void {
+    if (chatId && !this.ownedChatIds.includes(chatId)) this.ownedChatIds.push(chatId);
+  }
+
+  /**
+   * Deletes the web chats this session created. Chats it only attached to
+   * (resumed or picked from the chat list) are never touched. Chats that are
+   * already gone count as deleted.
+   */
+  async deleteOwnedChats(signal?: AbortSignal): Promise<{ deleted: string[]; failed: Array<{ id: string; error: string }> }> {
+    const result = await deleteChats(this.backend, this.ownedChatIds, signal);
+    this.ownedChatIds = this.ownedChatIds.filter((id) => !result.deleted.includes(id));
+    return result;
+  }
+
   /**
    * Runs independent sub-tasks in child sessions, each in its own web chat,
    * and returns their final reports. Tool events and approval requests are
@@ -496,6 +516,9 @@ export class AgentSession {
           reports[index] = `## Sub-agent ${index + 1}${status}: ${tasks[index].split("\n")[0].slice(0, 100)}\n${res.text.trim() || "(no report)"}${link}`;
         } catch (err) {
           reports[index] = `## Sub-agent ${index + 1} failed: ${tasks[index].split("\n")[0].slice(0, 100)}\n${(err as Error).message}`;
+        } finally {
+          for (const id of child.ownedChatIds) this.noteChatCreated(id);
+          callbacks.onCheckpoint?.();
         }
       }
     };
@@ -575,6 +598,7 @@ export class AgentSession {
     const newChatType = this.webMode === "chat" ? this.chatType : WEB_MODES[this.webMode].chatType;
     if (!this.chatId) {
       this.chatId = await this.backend.createChat(this.model, newChatType, this.projectId);
+      this.noteChatCreated(this.chatId);
       this.chatModel = this.model;
       this.lastResponseId = null;
       this.initializedPreamble = false;
@@ -964,6 +988,7 @@ export class AgentSession {
             sandbox: this.sandbox,
             jobsDir: this.jobsDir,
             browserKey: this.id,
+            onChatCreated: (chatId) => this.noteChatCreated(chatId),
             onWebTurn: (responseId) => {
               this.lastResponseId = responseId;
               callbacks.onCheckpoint?.();

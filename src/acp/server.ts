@@ -14,6 +14,7 @@ import { isToolFollowUp, visibleUserText } from "../agent/history.js";
 import { ToolStreamFilter } from "../agent/tool-parser.js";
 import { McpTools } from "./mcp.js";
 import { SessionStore } from "./session-store.js";
+import { deleteChats, deletedT3Sessions, queueChatDeletions } from "../agent/chat-cleanup.js";
 import { executeClientTerminal } from "./terminal.js";
 import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import {
@@ -92,6 +93,7 @@ const ACP_COMMANDS: acp.AvailableCommand[] = [
   { name: "project-new", description: "Create and select a Qwen Web project.", input: { hint: "project name" } },
   { name: "resume", description: "Resume a Qwen Web chat.", input: { hint: "chat ID or number from /chats" } },
   { name: "new", description: "Start a fresh Qwen Web chat." },
+  { name: "clear", description: "Delete the web chats this session created and start a fresh conversation." },
   { name: "limits", description: "Show Qwen Web plan, usage pools and per-model daily limits." },
   { name: "usage", description: "Show request and token statistics and the plan cost per request.", input: { hint: "days, default 7" } },
   { name: "history", description: "List conversation rewind points." },
@@ -798,6 +800,21 @@ async function runSlashCommand(
       return (err as Error).message;
     }
   }
+  if (command.name === "clear") {
+    const session = record.session;
+    const attached = session.chatId && !session.ownedChatIds.includes(session.chatId) ? session.chatId : undefined;
+    const { deleted, failed } = await session.deleteOwnedChats(signal);
+    queueChatDeletions(failed.map(({ id }) => id));
+    session.resetConversation();
+    record.chats = record.chats.filter((chat) => !deleted.includes(chat.id));
+    publishConfig(record, client);
+    return [
+      deleted.length ? `Deleted ${deleted.length} web chat${deleted.length > 1 ? "s" : ""} created in this session.` : "This session has no web chats of its own to delete.",
+      attached ? `The attached chat ${attached} was not created here and is kept.` : "",
+      failed.length ? `Could not delete ${failed.length} now (${failed[0].error}); they will be deleted later while Chrome runs.` : "",
+      "The next message starts a fresh conversation.",
+    ].filter(Boolean).join("\n");
+  }
   if (command.input && !value) return `Usage: /${command.name} <${command.input.hint}>`;
   if (command.name === "project-new") {
     if (record.session.mode === "plan") return "Project creation is unavailable in read-only plan mode.";
@@ -844,6 +861,8 @@ export function createAcpAgentApp(opts: {
   jobsDir?: string;
   /** Records incoming client requests for diagnosing client behaviour. */
   trace?: (event: Record<string, unknown>) => void;
+  /** On session/close, delete the web chats of sessions whose T3 Code thread was deleted. */
+  cleanupDeletedT3Threads?: boolean;
 }): acp.AgentApp {
   const { backend } = opts;
   const defaultModel = opts.defaultModel ?? getDefaultModelId();
@@ -886,6 +905,14 @@ export function createAcpAgentApp(opts: {
 
   const workspace = (cwd: string) => path.resolve(cwd || process.cwd());
   const save = (record: AcpSessionRecord) => store.save(record.session.id, record.session.cwd, record.session.snapshot());
+  /** Deletes a session's own web chats (queued for later when that fails) and its local state. */
+  const removeSession = async (id: string, ownedChats: readonly string[]) => {
+    const { failed } = await deleteChats(backend, ownedChats, AbortSignal.timeout(30_000))
+      .catch((err: Error) => ({ failed: ownedChats.map((chat) => ({ id: chat, error: err.message })) }));
+    queueChatDeletions(failed.map((chat) => chat.id));
+    store.remove(id);
+    if (opts.checkpointRoot) fs.rmSync(path.join(opts.checkpointRoot, checkpointDirName(id)), { recursive: true, force: true });
+  };
   const ready = (record: AcpSessionRecord, client: acp.AgentContext, replay = false) => {
     setImmediate(() => {
       queueSessionUpdate(record, client, { sessionUpdate: "available_commands_update", availableCommands: availableCommands(record.session.cwd) });
@@ -976,7 +1003,7 @@ export function createAcpAgentApp(opts: {
         protocolVersion: acp.PROTOCOL_VERSION,
         agentCapabilities: {
           loadSession: true,
-          sessionCapabilities: { list: {}, resume: {}, close: {} },
+          sessionCapabilities: { list: {}, resume: {}, close: {}, delete: {} },
           mcpCapabilities: { http: true, sse: true },
           promptCapabilities: {
             embeddedContext: true,
@@ -1061,6 +1088,35 @@ export function createAcpAgentApp(opts: {
       record.closed = true;
       sessions.delete(params.sessionId);
       await mcp.close(params.sessionId);
+      // T3 Code deletes a thread with a plain session/close; its state database
+      // tells the two apart. The helper daemon retries anything left over.
+      if (opts.cleanupDeletedT3Threads && (await deletedT3Sessions([params.sessionId])).has(params.sessionId)) {
+        await removeSession(params.sessionId, record.session.ownedChatIds);
+      }
+      return {};
+    })
+    .onRequest(acp.methods.agent.session.delete, async ({ params }) => {
+      trace("session.delete", params);
+      const record = sessions.get(params.sessionId);
+      if (record) {
+        if (record.configuring) throw acp.RequestError.invalidParams(undefined, "Wait for the active session operation to finish.");
+        record.configuring = true;
+        record.activeAbort?.abort();
+        await record.activeDone;
+        record.closed = true;
+        sessions.delete(params.sessionId);
+        await mcp.close(params.sessionId);
+      }
+      const saved = record ? undefined : store.read(params.sessionId);
+      if (record || saved) {
+        await removeSession(params.sessionId, record?.session.ownedChatIds ?? saved?.state.ownedChatIds ?? []);
+      } else {
+        // An entry of session/list that is a web chat without a local session.
+        const known = store.list().some(({ entry }) => entry.state.chatId === params.sessionId);
+        if (known) throw acp.RequestError.invalidParams(undefined, "Delete the local session that uses this chat instead.");
+        const { failed } = await deleteChats(backend, [params.sessionId], AbortSignal.timeout(20_000));
+        if (failed.length) throw acp.RequestError.internalError(undefined, `Could not delete the web chat: ${failed[0].error}`);
+      }
       return {};
     })
     .onRequest(acp.methods.agent.session.setConfigOption, async ({ params, client, signal }) => {
@@ -1421,7 +1477,7 @@ export async function runAcpServer(
   const trace = persistent ? makeFileTracer(path.join(getHarnessPaths().logsDir, "acp-trace.ndjson")) : undefined;
   const checkpointRoot = persistent ? path.join(getHarnessPaths().home, "checkpoints") : undefined;
   const jobsDir = persistent ? path.join(getHarnessPaths().home, "jobs") : undefined;
-  const app = createAcpAgentApp({ ...opts, backend, mcp, store, trace, checkpointRoot, jobsDir });
+  const app = createAcpAgentApp({ ...opts, backend, mcp, store, trace, checkpointRoot, jobsDir, cleanupDeletedT3Threads: backend.kind === "browser" });
 
   const stdoutWeb = Writable.toWeb(process.stdout) as unknown as WritableStream<Uint8Array>;
   const stdinWeb = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>;

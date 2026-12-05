@@ -36,6 +36,15 @@ export class SessionStore {
     }
   }
 
+  remove(id: string): void {
+    if (!SESSION_ID.test(id)) return;
+    if (!this.directory) {
+      this.records.delete(id);
+      return;
+    }
+    fs.rmSync(path.join(this.directory, `${id}.json`), { force: true });
+  }
+
   read(id: string): SavedSession | undefined {
     if (!SESSION_ID.test(id)) return undefined;
     if (!this.directory) return this.records.get(id);
