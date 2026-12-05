@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Qwen Browser Harness">
+  <rect x="10" y="18" width="108" height="92" rx="16" fill="#1a1b26" stroke="#c0caf5" stroke-width="6"/>
+  <line x1="10" y1="42" x2="118" y2="42" stroke="#c0caf5" stroke-width="6"/>
+  <circle cx="26" cy="30" r="4" fill="#c0caf5"/>
+  <circle cx="40" cy="30" r="4" fill="#c0caf5"/>
+  <circle cx="54" cy="30" r="4" fill="#c0caf5"/>
+  <path d="M30 62 L46 76 L30 90" fill="none" stroke="#7dcfff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="56" y1="90" x2="78" y2="90" stroke="#7dcfff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M84 56 h22 a6 6 0 0 1 6 6 v12 a6 6 0 0 1 -6 6 h-10 l-8 7 v-7 h-4 a6 6 0 0 1 -6 -6 v-12 a6 6 0 0 1 6 -6 z" fill="#bb9af7"/>
+</svg>
