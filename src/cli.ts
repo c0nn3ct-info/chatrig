@@ -137,7 +137,7 @@ async function resolveResumeTarget(
     }
     const chats = await backend.listChats();
     if (chats.length === 0) {
-      throw new Error("No existing chats found on chat.qwen.ai.");
+      throw new Error(`No existing chats found on ${serviceName()}.`);
     }
     return chats[0].id;
   }
@@ -332,7 +332,7 @@ async function runSingleTurnJson(session: AgentSession, prompt: string, format: 
       steps: result.steps,
       chat_id: result.chatId,
       response_id: result.responseId,
-      chat_url: result.chatId ? `https://chat.qwen.ai/c/${result.chatId}` : undefined,
+      chat_url: result.chatId ? session.chatLink(result.chatId) : undefined,
       usage,
     };
     process.stdout.write(`${JSON.stringify(final, null, format === "json" ? 2 : undefined)}\n`);
@@ -450,22 +450,22 @@ async function main(): Promise<void> {
     .option("-w, --cwd <dir>", "Working directory", process.cwd())
     .option("--cdp <url>", "Connect to an existing Chrome CDP URL (e.g. http://127.0.0.1:9222)")
     .option("--headless", "Launch Chrome in headless mode", false)
-    .option("--account <name>", "Qwen account to work in, each with its own Chrome profile (default: \"default\"); see `qwen-web accounts`")
-    .option("--no-account-failover", "Do not continue on another account when this one runs out of Qwen Web limits")
+    .option("--account <name>", `${serviceName()} account to work in, each with its own Chrome profile (default: "default"); see \`${cliName()} accounts\``)
+    .option("--no-account-failover", `Do not continue on another account when this one runs out of ${serviceName()} limits`)
     .option("--max-steps <n>", "Max tool-loop steps per turn", "40")
     .option("--mcp-config <file>", "MCP server list in ACP JSON format", process.env.QWEN_MCP_CONFIG)
     .option("--web-mode <mode>", `Direct Qwen Web mode: ${Object.keys(WEB_MODES).join(" | ")}`)
     .option("--video-model <model>", `Video model: ${Object.keys(VIDEO_MODELS).join(" | ")}`)
     .option("--image-model <model>", `Image model: ${IMAGE_MODELS.map((model) => model.id).join(" | ")}`)
-    .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
-    .option("--continue", "Continue the most recent chat.qwen.ai chat", false)
-    .option("--project <projectId>", "Create new chats inside a chat.qwen.ai project (see `qwen-web projects`)")
+    .option("--resume <chatId>", `Continue an existing ${serviceName()} chat by id`)
+    .option("--continue", `Continue the most recent ${serviceName()} chat`, false)
+    .option("--project <projectId>", `Create new chats inside a project (Gemini: a notebook); see \`${cliName()} projects\``)
     .option("--output-format <format>", "One-shot output: text | json | stream-json", "text")
     .option("--sandbox <mode>", "Shell sandbox: off | workspace | workspace-offline");
 
   program
     .command("login")
-    .description("Open the dedicated Chrome profile on chat.qwen.ai and wait for manual sign-in")
+    .description(`Open the dedicated Chrome profile on ${serviceName()} and wait for manual sign-in`)
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .option("--timeout <sec>", "Wait timeout in seconds", "300")
     .option("--email-file <file>", "Gemini: sign in with the Google email in this file (with --password-file)")
@@ -507,13 +507,13 @@ async function main(): Promise<void> {
   program
     .command("status")
     .alias("doctor")
-    .description("Check Chrome binary, CDP broker, chat.qwen.ai auth status, and cached models")
+    .description(`Check Chrome binary, CDP broker, ${serviceName()} sign-in, and cached models`)
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (cmdOpts: { cdp?: string }) => {
       const paths = getHarnessPaths();
       const diag = await getBrokerDiagnostics();
       let cached = readCachedModelsSync();
-      let authLine = "run `qwen-web login` to verify/sign in";
+      let authLine = `run \`${cliName()} login\` to verify/sign in`;
 
       if (isMockBackendEnabled()) {
         authLine = pc.green("mock backend active");
@@ -573,8 +573,8 @@ async function main(): Promise<void> {
 
   program
     .command("models")
-    .description("List available Qwen Web models")
-    .option("--refresh", "Force refresh models from chat.qwen.ai via Chrome", false)
+    .description(`List available ${serviceName()} models`)
+    .option("--refresh", `Force refresh models from ${serviceName()} via Chrome`, false)
     .option("--offline", "Only show cached/default models without launching Chrome", false)
     .option("--json", "Output JSON", false)
     .option("--cdp <url>", "Existing Chrome CDP URL")
@@ -600,7 +600,7 @@ async function main(): Promise<void> {
 
   program
     .command("chats")
-    .description("List existing chat.qwen.ai chats for --resume")
+    .description(`List existing ${serviceName()} chats for --resume`)
     .option("--page <n>", "Page number", "1")
     .option("--limit <n>", "Max chats to show", "20")
     .option("--json", "Output JSON", false)
@@ -669,13 +669,13 @@ async function main(): Promise<void> {
 
   program
     .command("limits")
-    .description("Show Qwen Web plan, usage pools, per-model daily limits and agent credits")
+    .description(`Show ${serviceName()} plan and usage limits`)
     .option("--json", "Output JSON", false)
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (cmdOpts: { json: boolean; cdp?: string }) => {
       const backend = createBackend({ cdp: cmdOpts.cdp });
       try {
-        if (!backend.getUsageLimits) throw new Error("This backend cannot read Qwen Web limits.");
+        if (!backend.getUsageLimits) throw new Error(`This backend cannot read ${serviceName()} limits.`);
         const limits = await backend.getUsageLimits();
         console.log(cmdOpts.json ? JSON.stringify(limits, null, 2) : formatLimits(limits));
       } finally {
@@ -685,7 +685,7 @@ async function main(): Promise<void> {
 
   program
     .command("usage")
-    .description("Show Qwen Web request and token statistics, plan cost per request and credit history")
+    .description(`Show ${serviceName()} request and token statistics, plan cost per request and credit history`)
     .option("--days <n>", "Days to summarize", "7")
     .option("--json", "Output JSON", false)
     .option("--cdp <url>", "Existing Chrome CDP URL")
@@ -705,7 +705,7 @@ async function main(): Promise<void> {
 
   program
     .command("projects")
-    .description("List chat.qwen.ai projects for --project")
+    .description(currentProvider() === "gemini" ? "List Gemini notebooks for --project" : "List chat.qwen.ai projects for --project")
     .option("--json", "Output JSON", false)
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (cmdOpts: { json: boolean; cdp?: string }) => {
@@ -715,7 +715,7 @@ async function main(): Promise<void> {
         if (cmdOpts.json) {
           console.log(JSON.stringify(projects, null, 2));
         } else if (projects.length === 0) {
-          console.log("No projects on chat.qwen.ai.");
+          console.log(`No projects on ${serviceName()}.`);
         } else {
           for (const project of projects) {
             const instruction = project.instruction.replace(/\s+/g, " ").slice(0, 60);
@@ -730,7 +730,7 @@ async function main(): Promise<void> {
   program
     .command("run <prompt...>")
     .description("Run a one-shot coding agent prompt")
-    .option("-m, --model <model>", "Qwen Web model id")
+    .option("-m, --model <model>", `${serviceName()} model id`)
     .option("--thinking <mode>", "Thinking mode: enabled | auto | disabled")
     .option("--search", "Enable Qwen Web auto_search")
     .option("--mode <mode>", "Permission mode")
@@ -738,9 +738,9 @@ async function main(): Promise<void> {
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .option("--headless", "Headless Chrome")
     .option("--max-steps <n>", "Max tool-loop steps")
-    .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
-    .option("--continue", "Continue the most recent chat.qwen.ai chat", false)
-    .option("--project <projectId>", "Create new chats inside a chat.qwen.ai project")
+    .option("--resume <chatId>", `Continue an existing ${serviceName()} chat by id`)
+    .option("--continue", `Continue the most recent ${serviceName()} chat`, false)
+    .option("--project <projectId>", "Create new chats inside a project (Gemini: a notebook)")
     .option("--output-format <format>", "Output: text | json | stream-json")
     .action(async (promptParts: string[], cmdOpts) => {
       const rootOpts = program.opts();
@@ -784,9 +784,9 @@ async function main(): Promise<void> {
 
   program
     .command("chat")
-    .description("Open the Qwen Web ACP agent in the Toad terminal UI")
-    .option("--resume <chatId>", "Continue an existing chat.qwen.ai chat by id")
-    .option("--continue", "Continue the most recent chat.qwen.ai chat")
+    .description(`Open the ${serviceName()} ACP agent in the Toad terminal UI`)
+    .option("--resume <chatId>", `Continue an existing ${serviceName()} chat by id`)
+    .option("--continue", `Continue the most recent ${serviceName()} chat`)
     .action(async (cmdOpts: { resume?: string; continue?: boolean }) => {
       const root = program.opts();
       await openToad({
@@ -802,7 +802,7 @@ async function main(): Promise<void> {
     .description("Run Agent Client Protocol (ACP) stdio server for T3 Code")
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .option("--headless", "Launch Chrome in headless mode", false)
-    .option("-m, --model <model>", "Default Qwen Web model")
+    .option("-m, --model <model>", `Default ${serviceName()} model`)
     .action(async (cmdOpts: { cdp?: string; headless: boolean; model?: string }) => {
       const rootOpts = program.opts();
       await runAcpServer({

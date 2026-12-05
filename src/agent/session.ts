@@ -555,7 +555,7 @@ export class AgentSession {
   }
 
   /** The web address of a chat on this session's service. */
-  private chatLink(chatId: string): string {
+  chatLink(chatId: string): string {
     return this.backend.chatUrl?.(chatId) ?? `https://chat.qwen.ai/c/${chatId}`;
   }
 
