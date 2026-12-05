@@ -143,8 +143,8 @@ Most behaviour is set with options and environment variables; the full list is i
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Default chat model |
-| `CHATRIG_HEADLESS` | `0` | Run Chrome without a window |
-| `CHATRIG_BROWSER_IDLE_MINUTES` | `10` | Close Chrome after this many idle minutes; `0` keeps it open |
+| `CHATRIG_HEADLESS` | `0` (Gemini Web: `1`) | Run Chrome without a window |
+| `CHATRIG_BROWSER_IDLE_MINUTES` | `10` (Gemini Web: `60`) | Close Chrome after this many idle minutes; `0` keeps it open |
 | `CHATRIG_QUOTA_PORT` | `8788` | Port of the helper daemon; `0` disables it |
 | `CHATRIG_HOME` | `~/.chatrig` | Where the Chrome profile, sessions and logs live (Gemini Web: in `providers/gemini`) |
 
@@ -182,7 +182,7 @@ No analytics and no telemetry. Usage statistics stay in `~/.chatrig/`. Network t
 Everything listens on `127.0.0.1`. The Chrome DevTools port has no authentication, so any local process can drive the harness Chrome profile, and `~/.chatrig/session.json` holds sign-in cookies (mode `0600`). Treat both like a password. Hooks and custom commands from a project run code from that project; enable them only in repositories you trust.
 
 **Will Chrome stay open forever?**
-No. After 10 idle minutes the helper daemon closes it (`CHATRIG_BROWSER_IDLE_MINUTES`), and the next request starts it again with the same profile.
+No. After 10 idle minutes (60 for Gemini Web) the helper daemon closes it (`CHATRIG_BROWSER_IDLE_MINUTES`), and the next request starts it again with the same profile.
 
 **Does it work on Windows?**
 Not yet. macOS and Linux are supported.

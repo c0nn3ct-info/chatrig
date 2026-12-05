@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { AgentSession } from "../src/agent/session.js";
 import { GeminiReplyStream, decodeReplyPayload, isCannedReply } from "../src/gemini/frames.js";
 import { geminiChatUrl, GEMINI_MODELS } from "../src/gemini/backend.js";
-import { currentProvider, getDefaultModelId, harnessRoot } from "../src/config.js";
+import { currentProvider, getDefaultModelId, harnessRoot, isHeadlessMode } from "../src/config.js";
 import { instructionFileNames } from "../src/agent/instructions.js";
 import {
   MockQwenBackend,
@@ -138,8 +138,17 @@ it("selects the provider from CHATRIG_PROVIDER, with its own home and default mo
   expect(harnessRoot()).toBe(path.join(os.homedir(), ".chatrig", "providers", "gemini"));
   process.env.CHATRIG_HOME = home;
   expect(harnessRoot()).toBe(path.join(home, "providers", "gemini"));
-  delete process.env.CHATRIG_HOME;
+  // Auto without a plan reading or on a free plan; Hydrogen with Google AI Pro or Ultra.
   expect(getDefaultModelId()).toBe("gemini-auto");
+  fs.mkdirSync(harnessRoot(), { recursive: true });
+  const cache = (type: string) => fs.writeFileSync(path.join(harnessRoot(), "limits-cache.json"), JSON.stringify({ fetchedAt: 1, limits: { plan: { name: "x", type }, pools: [], errors: [] } }));
+  cache("TIER0");
+  expect(getDefaultModelId()).toBe("gemini-auto");
+  cache("TIER1");
+  expect(getDefaultModelId()).toBe("gemini-4-hydrogen");
+  process.env.CHATRIG_DEFAULT_MODEL = "gemini-4-neon";
+  expect(getDefaultModelId()).toBe("gemini-4-neon");
+  delete process.env.CHATRIG_DEFAULT_MODEL;
   expect(instructionFileNames()).toEqual(["AGENTS.md", "GEMINI.md"]);
   process.env.CHATRIG_PROVIDER = "other";
   expect(() => currentProvider()).toThrow(/Unknown provider/);
@@ -183,7 +192,7 @@ it("owns the chat under its real id and leaves out the tools the backend cannot 
 
 // ---------- batchexecute RPCs, limits and tools ----------
 
-import { chatListRequest, chatUpdateRequest, notebookWebSourceRequest, parseBatchResponse, parseChatHistory, parseChatList, parseNotebookSources, parseSchedules, parseSkills, scheduleStatusRequest } from "../src/gemini/rpc.js";
+import { chatListRequest, chatUpdateRequest, notebookWebSourceRequest, parseBatchResponse, parseChatHistory, parseChatList, parseConnectors, parseNotebookSources, parseSchedules, parseSkills, notebookTextSourceRequest, scheduleStatusRequest, scheduleUpdateRequest } from "../src/gemini/rpc.js";
 import { geminiLimitReached, parseGeminiUsage } from "../src/gemini/limits.js";
 import { toT3Quota } from "../src/qwen/limits.js";
 import { builtinToolSpecs } from "../src/agent/tools.js";
@@ -293,4 +302,43 @@ it("parses scheduled tasks and builds the pause request", () => {
   expect(paused[9]).toBe(2);
   expect(paused[23]).toBe("Daily around 9:00 AM");
   expect(parseSchedules([null, false, 1])).toEqual([]);
+});
+
+it("runs Gemini Web headless unless asked for a window, and lists the models a plan offers", async () => {
+  const { geminiModelInfos } = await import("../src/gemini/models.js");
+  const savedHeadless = process.env.CHATRIG_HEADLESS;
+  try {
+    delete process.env.CHATRIG_HEADLESS;
+    process.env.CHATRIG_PROVIDER = "gemini";
+    expect(isHeadlessMode()).toBe(true);
+    process.env.CHATRIG_HEADLESS = "0";
+    expect(isHeadlessMode()).toBe(false);
+    delete process.env.CHATRIG_HEADLESS;
+    process.env.CHATRIG_PROVIDER = "qwen";
+    expect(isHeadlessMode()).toBe(false);
+  } finally {
+    if (savedHeadless === undefined) delete process.env.CHATRIG_HEADLESS;
+    else process.env.CHATRIG_HEADLESS = savedHeadless;
+    delete process.env.CHATRIG_PROVIDER;
+  }
+  expect(geminiModelInfos("TIER0").map((m) => m.id)).toEqual(["gemini-auto"]);
+  expect(geminiModelInfos("TIER1").map((m) => m.id)).toEqual(["gemini-auto", "gemini-4-hydrogen", "gemini-4-neon"]);
+  expect(geminiModelInfos().map((m) => m.id)).toHaveLength(4);
+});
+
+it("builds schedule updates, text sources and reads connectors", () => {
+  const daily = parseSchedules([[["s1", "hello", true, [[9]], null, null, "America/Chicago", "Say hi.", "", 1, null, "c_1"]]])[0];
+  const [weekly] = scheduleUpdateRequest(daily, { days: ["mon", "fri", "sun"], hour: 10, name: "hi" }) as unknown[][];
+  expect(weekly[1]).toBe("hi");
+  expect(weekly[3]).toBeNull();
+  expect(weekly[4]).toEqual([[1, 5, 7], [10]]);
+  const [back] = scheduleUpdateRequest(parseSchedules([[weekly]])[0], { days: [] }) as unknown[][];
+  expect(back[3]).toEqual([[10]]);
+  expect(back[4]).toBeNull();
+  expect(notebookTextSourceRequest("nb1", "Note", "text")).toEqual(["notebooks/nb1", [null, "Note", null, null, null, ["text", 1], null, null, "text/plain"], [1, 3]]);
+  const row = (id: string, name: string, on: boolean) => { const r: unknown[] = [[id], name, "", "", `${name} app`]; r[20] = on; return r; };
+  expect(parseConnectors([[row("notebooklm_mcp", "Gemini Notebook", true)], [row("airtable_mcp", "Airtable", false), row("notebooklm_mcp", "Gemini Notebook", true)]])).toEqual([
+    { id: "notebooklm_mcp", name: "Gemini Notebook", description: "Gemini Notebook app", connected: true },
+    { id: "airtable_mcp", name: "Airtable", description: "Airtable app", connected: false },
+  ]);
 });

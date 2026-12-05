@@ -120,6 +120,22 @@ it("continues on another account in a new chat when the account runs out of limi
   expect(reloaded.account).toBe("work");
 });
 
+it("moves a Gemini session to another account with a model that account's plan offers", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-accounts-cwd-"));
+  const gemini = (backend: AccountBackend) => Object.assign(backend, { provider: "gemini" as const });
+  const main = gemini(new AccountBackend("default", true));
+  const free = gemini(new AccountBackend("free"));
+  saveLimitsCache({ plan: { name: "Free", type: "TIER0" }, pools: [], errors: [] } as unknown as QwenUsageLimits, Date.now(), "free");
+  const pool = new AccountPool(main, { create: () => free, accounts: () => ["default", "free"] });
+  const session = new AgentSession({ cwd, backend: main, model: "gemini-4-hydrogen", accounts: pool, mode: "full-access" });
+  const notices: string[] = [];
+  const res = await session.runTurn("Explain the build", { onNotice: (n) => notices.push(n) });
+  expect(res.stopReason).toBe("end_turn");
+  expect(session.account).toBe("free");
+  expect(free.sent[0].model).toBe("gemini-auto");
+  expect(notices.join("\n")).toMatch(/used up its Gemini Web limit.*continuing with gemini-auto/s);
+});
+
 it("reports the limit when no other account can take over", async () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-accounts-cwd-"));
   const main = new AccountBackend("default", true);

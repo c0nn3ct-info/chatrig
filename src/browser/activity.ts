@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { accountHome, envValue } from "../config.js";
+import { accountHome, currentProvider, envValue } from "../config.js";
 
 // Last time any chatrig process used the harness Chrome. The helper daemon
 // (`chatrig quota-server`) closes Chrome after it has been idle for a while.
@@ -35,10 +35,15 @@ export function lastBrowserActivity(account?: string): number {
   }
 }
 
-/** Idle minutes before the harness Chrome is closed; 0 keeps it open. */
+/**
+ * Idle minutes before the harness Chrome is closed; 0 keeps it open. Gemini's
+ * Chrome stays longer: each launch shows its window for a moment before it
+ * minimizes itself.
+ */
 export function browserIdleMinutes(): number {
+  const fallback = currentProvider() === "gemini" ? 60 : 10;
   const raw = envValue("CHATRIG_BROWSER_IDLE_MINUTES");
-  if (raw === undefined) return 10;
+  if (raw === undefined) return fallback;
   const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : 10;
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }

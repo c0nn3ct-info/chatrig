@@ -24,7 +24,7 @@ gemini-web status               # Chrome, sign-in and a check of the web app's p
 | Reading the reply | The API's event stream | Read passively from the network: the WebChannel downstream of `processSession`, decoded from protobuf |
 | Chat list, history, delete, notebooks, limits | REST API | The web app's own `batchexecute` and GraphQL calls from a Gemini tab |
 | Concurrency | Requests in one tab | A tab per concurrent turn (up to `GEMINI_MAX_TABS`, default 3, per process), claimed by one process at a time, so Toad, T3 Code and the proxy can share an account and subagents run in parallel |
-| Chrome window | Visible or headless | A minimized window (the page gets focus emulation; new tabs open in the background so the window stays minimized), or headless with `--headless` / `CHATRIG_HEADLESS=1` |
+| Chrome window | Visible or headless | Headless by default, presented as the same Chrome with a window (its user agent, window and screen size), so nothing appears on screen; `CHATRIG_HEADLESS=0` uses a minimized window instead (it shows for a moment when Chrome starts). `gemini-web login` always opens a window |
 | Home directory | `~/.chatrig` | `~/.chatrig/providers/gemini` (own Chrome profiles, sessions, logs, statistics) |
 | Helper daemon | port 8788 | port 8789 |
 | Token counts | Reported by the service | Estimated from each chat's size (about four characters per token) for context usage, compaction and statistics |
@@ -40,12 +40,12 @@ gemini-web status               # Chrome, sign-in and a check of the web app's p
 
 | ID | In the model picker | Note |
 | --- | --- | --- |
-| `gemini-auto` (default) | Auto | Gemini picks the model per request (Flash-Lite, Hydrogen, ...); the only model a free account can choose |
-| `gemini-4-hydrogen` | 4 Hydrogen | Google AI Pro and up (the Pro default) |
+| `gemini-auto` | Auto | Gemini picks the model per request (Flash-Lite, Hydrogen, ...); the only model a free account can choose, and its default |
+| `gemini-4-hydrogen` | 4 Hydrogen | Google AI Pro and up; the default there |
 | `gemini-4-neon` | 4 Neon | Google AI Pro and up |
 | `gemini-4-carbon` | 4 Carbon | Google AI Ultra |
 
-A model the account cannot choose fails with a clear error (Gemini offers an upgrade instead) rather than silently falling back to Auto. On a free account the light models Auto often picks follow the tool protocol less reliably; they sometimes answer from their own tools (for example draw an image themselves) instead of calling the harness's.
+The model lists (`gemini-web models`, the Model option in T3 Code) show what the account's plan offers, from its last limits reading. The default is Auto on a free plan and 4 Hydrogen with Google AI Pro or Ultra: the light models Auto often picks follow the tool protocol less reliably and sometimes answer from their own tools (for example draw an image themselves) instead of calling the harness's. A model the account cannot choose fails with a clear error (Gemini offers an upgrade instead) rather than silently falling back to Auto; when a session moves to another account whose plan lacks its model, it continues with one that plan offers.
 
 `--thinking` (and the Thinking option in T3 Code) sets the picker's thinking level on plans that have one (Pro and up): `enabled` is High, `disabled` is Low, and `auto` (the Gemini default) keeps the level chosen in the web app. High uses the usage limits faster. Gemini reports the model with its level, for example "4 Neon High".
 
@@ -64,10 +64,10 @@ The local tools are the same as with Qwen Web. Instead of the Qwen Web tools a G
 | `gemini_web` | Runs a web app tool: `search`, `deep_research` (starts the research after the plan, waits for the report and lists its sources; usually several minutes), `canvas`, `video` (Veo, in a chat of its own; a few minutes), `music`, `learning`, `task` (Gemini's own agent; see below). Generated media (MP4 video, MP3 music, cover images) are saved to `gemini-media/` |
 | `ask_gemini` | Asks another Gemini instance in a temporary chat (kept out of the history) |
 | `gemini_chats` | Lists, reads, renames, pins, unpins and deletes chats; `media` downloads the video, music or images of a chat's latest replies (for example a video that finished after the agent stopped); `share` creates a public link and `unshare` deletes it |
-| `gemini_notebooks` | Lists, reads, creates and deletes notebooks and sets their instructions; lists, adds (websites, or local files uploaded through the notebook page) and removes their sources |
-| `gemini_skills` | Lists, reads, creates (from a name, description and instructions, or a local `SKILL.md`) and deletes the account's skills: Gemini's Agent Skills, which replaced Gems and apply in every chat when a request matches |
-| `gemini_account` | Reads the plan and usage windows, the models, whether Personal Intelligence is on, and the scheduled tasks |
-| `gemini_scheduled` | Lists, pauses, resumes, runs now and deletes the account's scheduled tasks (routines Gemini runs on its own). A schedule is created with `gemini_web` `task` and a prompt such as "Set up a schedule that every weekday at 8:00 AM ..." |
+| `gemini_notebooks` | Lists, reads, creates and deletes notebooks and sets their instructions; lists, adds (websites, pasted text, or local files uploaded through the notebook page) and removes their sources. A Google Drive file is added as a downloaded copy, or by its link when it is shared publicly |
+| `gemini_skills` | The account's skills (Gemini's Agent Skills, which replaced Gems and apply in every chat when a request matches): lists and reads them, creates one from a name, description and instructions or a local skill folder (its other text files become sections of the instructions), adds one of Google's ready-made skills, turns skills on and off, deletes them |
+| `gemini_account` | Reads the plan and usage windows, the models, whether Personal Intelligence is on, the scheduled tasks, the connected apps (connecting one asks for the owner's consent in the web app) and the Daily brief |
+| `gemini_scheduled` | Lists, pauses, resumes, runs now, renames, changes the plan, hour or weekdays of, and deletes the account's scheduled tasks (routines Gemini runs on its own). A schedule is created with `gemini_web` `task` and a prompt such as "Set up a schedule that every weekday at 8:00 AM ..." |
 | `gemini_settings` | Switches Personal Intelligence on or off (asks for approval in approval modes) |
 
 Files and images attached to a prompt (in T3 Code or with `read_file` on an image) are uploaded into the composer.
@@ -97,5 +97,6 @@ Gemini Apps limits are compute based: a 5-hour window and a weekly cap (`/usage`
 - **`gemini-web status` reports missing parts of the web app**: Gemini changed its page; the harness needs an update.
 - **A stock reply such as "I'm having a hard time fulfilling your request"**: Gemini sometimes answers automated-looking requests this way. The harness sends the message once more, then reports it as a notice and checks whether a usage window ran out.
 - **The reply stalls**: the harness stops it and sends the message again once.
-- **Look at the page**: `GEMINI_SHOW_WINDOW=1` keeps the harness Chrome window on screen; `gemini-web login` opens it.
+- **Look at the page**: `GEMINI_SHOW_WINDOW=1` runs Chrome with a window and keeps it on screen; `gemini-web login` opens one.
+- **Google asks to sign in again** (for example a passkey check): the turn stops with a sign-in message instead of showing Google's prompt; run `gemini-web login` (or `--account <name> login`) and sign in in the window.
 - `GEMINI_DEBUG_FRAMES=<file>` appends a summary of every reply frame to a file, for debugging the protocol. It contains reply text; do not share it.

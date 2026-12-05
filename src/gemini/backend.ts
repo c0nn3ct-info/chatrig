@@ -15,7 +15,7 @@ import {
 import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, isHeadlessMode } from "../config.js";
 import { AuthRequiredError } from "../errors.js";
 import { LIMIT_REACHED_PREFIX, WebChatError } from "../backend/types.js";
-import { saveLimitsCache } from "../qwen/limits.js";
+import { readLimitsCache, saveLimitsCache } from "../qwen/limits.js";
 import { UsageLedger, type UsageRecord } from "../qwen/usage-ledger.js";
 import { geminiLimitReached, parseGeminiUsage, usageQueryPath } from "./limits.js";
 import type {
@@ -52,13 +52,18 @@ import {
   turnMedia,
   parseChatHistory,
   parseChatList,
+  parseConnectors,
   parseNotebookSources,
+  notebookTextSourceRequest,
   notebookWebSourceRequest,
   parseSchedules,
   parseSkills,
   RPC,
   scheduleStatusRequest,
+  scheduleUpdateRequest,
+  type ScheduleChange,
   type GeminiNotebook,
+  type GeminiConnector,
   type GeminiNotebookSource,
   type GeminiSchedule,
   type GeminiSkill,
@@ -285,7 +290,8 @@ export class GeminiBackend implements ChatBackend {
 
   constructor(opts?: { cdpUrl?: string; account?: string; headless?: boolean }) {
     this.cdpUrl = opts?.cdpUrl;
-    this.headless = opts?.headless ?? isHeadlessMode();
+    // GEMINI_SHOW_WINDOW keeps a window on screen for watching the page.
+    this.headless = opts?.headless ?? (showWindow() ? false : isHeadlessMode());
     this.account = opts?.account ?? currentAccount();
   }
 
@@ -413,6 +419,13 @@ export class GeminiBackend implements ChatBackend {
     // A minimized window is hidden and unfocused; the composer only takes
     // input while the page believes it has focus.
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    // Passkey requests (Google asking to sign in again) go to an empty virtual
+    // authenticator instead of the system's passkey sheet, which would bring
+    // Chrome on screen; they fail and the turn reports that sign-in is needed.
+    await cdp.send("WebAuthn.enable", { enableUI: false }).catch(() => {});
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: false, automaticPresenceSimulation: false },
+    }).catch(() => {});
     await cdp.send("Network.enable", { maxTotalBufferSize: 64_000_000, maxResourceBufferSize: 32_000_000 });
     const lane: Lane = {
       page, cdp, busy: false, downstreams: new Map(),
@@ -587,13 +600,16 @@ export class GeminiBackend implements ChatBackend {
    */
   private async send(cdp: CDPSession, page: Page): Promise<void> {
     const sent = `(() => { const c = document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}'); return !c || !(c.innerText || '').trim() || !!(${FIND.stop}); })()`;
+    // A long message (the agent's instructions) takes the page a while to send.
+    const patience = 4_000 + Math.min(20_000, (await this.composerText(page)).length / 2);
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0 && (await this.waitFor(page, sent, 1_000))) return;
       if (attempt < 2) await this.click(cdp, page, FIND.send, "the send button");
       else {
         await this.click(cdp, page, `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`, "the prompt box");
         await page.keyboard.press("Enter");
       }
-      if (await this.waitFor(page, sent, 4_000)) return;
+      if (await this.waitFor(page, sent, patience)) return;
       await this.dismissDialogs(page);
     }
     throw new WebChatError("Gemini Web did not take the message (it stayed in the prompt box).");
@@ -663,7 +679,11 @@ export class GeminiBackend implements ChatBackend {
     }
     const composer = `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`;
     if (!(await this.waitFor(page, composer, 20_000))) {
-      if (/accounts\.google\.com/.test(page.url())) throw new AuthRequiredError(signInMessage());
+      if (/accounts\.google\.com/.test(page.url())) {
+        // Leave Google's sign-in page at once: its passkey prompt would bring the window on screen.
+        await page.goto("about:blank").catch(() => {});
+        throw new AuthRequiredError(signInMessage());
+      }
       throw new WebChatError(`Gemini Web: the chat page did not load (${page.url()}).`);
     }
     // The model picker renders after the composer; wait for the app to settle.
@@ -776,6 +796,9 @@ export class GeminiBackend implements ChatBackend {
     const acquired = await this.ensureBrowser({ visible: true, initialUrl: url });
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
     const page = context.pages().find((p) => !p.isClosed()) ?? await context.newPage();
+    // A tab used for turns has a virtual authenticator; signing in by hand uses the real one.
+    const lane = this.laneByPage.get(page);
+    if (lane) await lane.cdp.send("WebAuthn.disable").catch(() => {});
     if (!/accounts\.google\.com/.test(page.url())) await page.goto(url).catch(() => {});
     // A Chrome the harness started earlier is minimized: bring its window back.
     await this.setWindowState(acquired, "normal").catch(() => {});
@@ -878,8 +901,9 @@ export class GeminiBackend implements ChatBackend {
     return false;
   }
 
+  /** The models the account's plan offers (all of them until its plan is known). */
   async listModels(): Promise<ModelInfo[]> {
-    return geminiModelInfos();
+    return geminiModelInfos(readLimitsCache(this.account)?.limits.plan?.type);
   }
 
   async createChat(_modelId: string, chatType: ChatType = "t2t", projectId?: string): Promise<string> {
@@ -1654,6 +1678,29 @@ export class GeminiBackend implements ChatBackend {
   }
 
   /** The text of the Scheduled page (routines Gemini runs for the account). */
+  // ---------- connectors and daily brief ----------
+
+  async listConnectors(signal?: AbortSignal): Promise<GeminiConnector[]> {
+    return parseConnectors(await this.rpc(RPC.listConnectors, ["en", null, null, 2], signal));
+  }
+
+  /** The Daily brief page's text: today's brief, or what it needs before Gemini makes one. */
+  async dailyBrief(): Promise<string> {
+    const lane = await this.acquireLane();
+    try {
+      await lane.page.goto(`${GEMINI_ORIGIN}/daily-brief`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      await sleep(5_000);
+      const text = await lane.page.evaluate(() => (document.querySelector("main")?.innerText ?? "").replace(/\n{3,}/g, "\n\n").trim());
+      if (/generate now/i.test(text) && /personalized overview|your day, summarized/i.test(text)) {
+        return "No daily brief yet. Gemini makes one from Gmail, Calendar and chats once the Google Workspace connector is on (it needs 'Smart features in other Google products' in the Google account); start it in the web app under Daily brief.";
+      }
+      return text.slice(0, 8_000);
+    } finally {
+      await lane.page.goto(`${GEMINI_ORIGIN}/app`, { waitUntil: "domcontentloaded" }).catch(() => {});
+      this.releaseLane(lane);
+    }
+  }
+
   // ---------- scheduled tasks ----------
 
   async listSchedules(signal?: AbortSignal): Promise<GeminiSchedule[]> {
@@ -1672,6 +1719,13 @@ export class GeminiBackend implements ChatBackend {
     const schedule = await this.findSchedule(key, signal);
     await this.rpc(RPC.updateSchedule, scheduleStatusRequest(schedule, active), signal);
     return { ...schedule, active };
+  }
+
+  /** Renames a scheduled task or changes its plan, hour or weekdays; returns it as Gemini now lists it. */
+  async updateSchedule(key: string, change: ScheduleChange, signal?: AbortSignal): Promise<GeminiSchedule> {
+    const schedule = await this.findSchedule(key, signal);
+    await this.rpc(RPC.updateSchedule, scheduleUpdateRequest(schedule, change), signal);
+    return (await this.listSchedules(signal)).find((s) => s.id === schedule.id) ?? schedule;
   }
 
   /** Runs a scheduled task now; its result is posted to the task's chat. */
@@ -1697,6 +1751,11 @@ export class GeminiBackend implements ChatBackend {
   /** Adds websites as sources of a notebook. */
   async addNotebookWebSources(notebookId: string, urls: string[], signal?: AbortSignal): Promise<void> {
     for (const url of urls) await this.rpc(RPC.addNotebookSource, notebookWebSourceRequest(notebookId, url), signal);
+  }
+
+  /** Adds text as a source of a notebook (the web app's "Copied text"). */
+  async addNotebookTextSource(notebookId: string, title: string, text: string, signal?: AbortSignal): Promise<void> {
+    await this.rpc(RPC.addNotebookSource, notebookTextSourceRequest(notebookId, title, text), signal);
   }
 
   async removeNotebookSource(ref: string, signal?: AbortSignal): Promise<void> {
@@ -1745,8 +1804,34 @@ export class GeminiBackend implements ChatBackend {
     return parseSkills(await this.rpc(RPC.listSkills, [], signal));
   }
 
+  /** Installs one of Google's ready-made skills (by slug or name, e.g. "Generate fresh ideas"). */
+  /** Skills this process added, until the account's list catches up (a few seconds later). */
+  private readonly addedSkills = new Map<string, GeminiSkill>();
+
+  async addSkill(slugOrName: string, signal?: AbortSignal): Promise<GeminiSkill | undefined> {
+    const slug = slugOrName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const recent = this.addedSkills.get(slug);
+    if (recent) return recent;
+    // Installed before (and maybe turned off): turn it on rather than add a second copy.
+    const existing = (await this.listSkills(signal)).find((s) => s.name === slug);
+    if (existing) {
+      if (!existing.enabled) await this.setSkillEnabled(existing.id, true, signal);
+      return { ...existing, enabled: true };
+    }
+    // The reply carries the installed skill; the list catches up a moment later.
+    const added = parseSkills([await this.rpc(RPC.addSkill, [slug], signal)])[0];
+    if (added) this.addedSkills.set(slug, added);
+    return added ?? (await this.listSkills(signal)).find((s) => s.name === slug);
+  }
+
+  /** Turns a skill on or off ("Uninstall" in the web app keeps it listed, off). */
+  async setSkillEnabled(id: string, enabled: boolean, signal?: AbortSignal): Promise<void> {
+    await this.rpc(RPC.setSkill, ["", id, 2, enabled ? 1 : 0], signal);
+  }
+
   async deleteSkill(id: string, signal?: AbortSignal): Promise<void> {
     await this.rpc(RPC.deleteSkill, [id], signal);
+    for (const [slug, skill] of this.addedSkills) if (skill.id === id) this.addedSkills.delete(slug);
     // The list catches up a moment later.
     for (let i = 0; i < 8; i++) {
       if (!(await this.listSkills(signal).catch(() => [])).some((s) => s.id === id)) return;

@@ -49,7 +49,8 @@ function createBackend(opts?: { cdp?: string; headless?: boolean }): QwenBackend
   }
   return createBrowserBackend({
     cdpUrl: opts?.cdp,
-    headless: opts?.headless,
+    // Without --headless, CHATRIG_HEADLESS decides.
+    headless: opts?.headless || undefined,
   });
 }
 

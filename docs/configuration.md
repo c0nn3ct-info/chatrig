@@ -9,11 +9,11 @@
 | `CHATRIG_ACCOUNT_FAILOVER` | `1` | `0` stops sessions from continuing on another account when this one runs out of limits (same as `--no-account-failover`) |
 | `CHATRIG_CHROME_PATH` | auto-detected | Chrome, Chromium or Brave executable |
 | `CHATRIG_CDP_URL` | | Use an already running Chrome (same as `--cdp`); it is never closed by the harness |
-| `CHATRIG_HEADLESS` | `0` | Run Chrome without a window (same as `--headless`) |
+| `CHATRIG_HEADLESS` | `0` (Gemini Web: `1`) | Run Chrome without a window (same as `--headless`); headless Chrome presents itself as the same Chrome with a window |
 | `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Default chat model |
 | `CHATRIG_MCP_CONFIG` | | MCP server list (same as `--mcp-config`) |
 | `CHATRIG_QUOTA_PORT` | `8788` | Port of the helper daemon; `0` disables it |
-| `CHATRIG_BROWSER_IDLE_MINUTES` | `10` | Close Chrome after this many idle minutes; `0` keeps it open |
+| `CHATRIG_BROWSER_IDLE_MINUTES` | `10` (Gemini Web: `60`) | Close Chrome after this many idle minutes; `0` keeps it open |
 | `CHATRIG_T3_STATE_DB` | `~/.t3/userdata/statev2.sqlite` | T3 Code state database, read to find deleted threads ([T3 Code](./t3-code.md#sessions)) |
 | `CHATRIG_TRACE_PROMPTS` | `0` | Include prompt text in the ACP trace log |
 | `CHATRIG_MOCK_BACKEND` | `0` | Use a scripted mock instead of Qwen Web (tests and development) |

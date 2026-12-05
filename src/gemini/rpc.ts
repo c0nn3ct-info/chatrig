@@ -21,9 +21,15 @@ export const RPC = {
   /** The account's own skills (formerly Gems). */
   listSkills: "cCSu7",
   deleteSkill: "SL49ud",
+  /** Installs one of Google's skills by its slug ("generate-fresh-ideas"). */
+  addSkill: "fqaGEc",
+  /** Creates a skill from an upload, or turns a skill on or off. */
+  setSkill: "SMuXte",
   /** Adds a source (a website, or a file uploaded by the page) to a notebook. */
   addNotebookSource: "ko3zcd",
   removeNotebookSource: "AptDmf",
+  /** Connected apps and plugins (Customize > Connectors). */
+  listConnectors: "cYRIkd",
   /** Scheduled tasks: list, update (pause, resume), run now, delete. */
   listSchedules: "Ey90Ac",
   updateSchedule: "xrJXie",
@@ -64,6 +70,47 @@ export function parseSchedules(payload: unknown): GeminiSchedule[] {
   }).filter((s) => s.id);
 }
 
+export const SCHEDULE_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+
+export interface ScheduleChange {
+  name?: string;
+  plan?: string;
+  /** Hour of the day, 0-23 (the web app schedules on the hour). */
+  hour?: number;
+  /** Days of the week for a weekly schedule; an empty list makes it daily. */
+  days?: Array<(typeof SCHEDULE_DAYS)[number]>;
+}
+
+/** The hour and weekdays (1 = Monday) a schedule record runs at. */
+function scheduleTiming(record: unknown[]): { hour?: number; days?: number[] } {
+  const daily = arr(arr(record[3])[0]);
+  if (typeof daily[0] === "number") return { hour: daily[0] };
+  const weekly = arr(record[4]);
+  const hour = arr(weekly[1])[0];
+  return { hour: typeof hour === "number" ? hour : undefined, days: arr(weekly[0]).filter((d): d is number => typeof d === "number") };
+}
+
+/** The `xrJXie` payload that renames a scheduled task or changes its plan or timing. */
+export function scheduleUpdateRequest(schedule: GeminiSchedule, change: ScheduleChange): unknown {
+  const record = [...schedule.raw];
+  record[2] = null;
+  if (change.name !== undefined) record[1] = change.name;
+  if (change.plan !== undefined) record[7] = change.plan;
+  if (change.hour !== undefined || change.days !== undefined) {
+    const current = scheduleTiming(schedule.raw);
+    const hour = change.hour ?? current.hour ?? 9;
+    const days = change.days ? change.days.map((d) => SCHEDULE_DAYS.indexOf(d) + 1) : current.days;
+    if (days?.length) {
+      record[3] = null;
+      record[4] = [[...new Set(days)].sort((a, b) => a - b), [hour]];
+    } else {
+      record[3] = [[hour]];
+      record[4] = null;
+    }
+  }
+  return [record];
+}
+
 /** The `xrJXie` payload that pauses or resumes a scheduled task. */
 export function scheduleStatusRequest(schedule: GeminiSchedule, active: boolean): unknown {
   const record = [...schedule.raw];
@@ -91,6 +138,11 @@ export function parseNotebookSources(payload: unknown): GeminiNotebookSource[] {
     const ref = str(r[5]) ?? "";
     return { ref, id: ref.split("/").pop() ?? "", title: str(r[2]) ?? "", ready: r[1] === 3, addedAt: seconds(r[9]) };
   }).filter((s) => s.ref.includes("/sources/"));
+}
+
+/** The `ko3zcd` payload that adds pasted text as a notebook source. */
+export function notebookTextSourceRequest(notebookId: string, title: string, text: string): unknown {
+  return [`notebooks/${notebookId}`, [null, title, null, null, null, [text, 1], null, null, "text/plain"], [1, 3]];
 }
 
 /** The `ko3zcd` payload that adds a website as a notebook source. */
@@ -354,4 +406,26 @@ export function notebookUpdateRequest(id: string, name: string, instruction: str
 /** The `MaZiqc` payload for a page of the chats in a notebook. */
 export function notebookChatsRequest(id: string, pageSize: number, cursor?: string): unknown {
   return [pageSize, cursor ?? null, [null, null, 1, `notebooks/${id}`, 1]];
+}
+
+/** An app or plugin Gemini can connect to (Customize > Connectors). */
+export interface GeminiConnector {
+  id: string;
+  name: string;
+  description: string;
+  connected: boolean;
+}
+
+/** The connectors in a `cYRIkd` read: the connected ones first, then the catalog. */
+export function parseConnectors(payload: unknown): GeminiConnector[] {
+  const out: GeminiConnector[] = [];
+  for (const group of arr(payload)) {
+    for (const row of arr(group)) {
+      const r = arr(row);
+      const id = str(arr(r[0])[0]);
+      if (!id || out.some((c) => c.id === id)) continue;
+      out.push({ id, name: str(r[1]) ?? id, description: str(r[4]) ?? "", connected: r[20] === true });
+    }
+  }
+  return out;
 }

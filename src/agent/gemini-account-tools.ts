@@ -15,7 +15,7 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     description:
       "Manage Gemini notebooks: spaces that group chats and give them shared custom instructions. Read actions: list, get (instructions and chats), list_chats. " +
       "Changes: create, update (name/instructions), delete (removes the notebook with its chats, also from Gemini Notebook). " +
-      "Sources (files and websites Gemini refers to in the notebook's chats): sources (list), add_source (urls, or local file paths), remove_source (source id or title). Use notebook_id \"current\" for the session's notebook.",
+      "Sources (files, websites and text Gemini refers to in the notebook's chats): sources (list), add_source (urls, local file paths, or text with a title), remove_source (source id or title). A Google Drive file is added by uploading a downloaded copy, or its link as a website when it is shared publicly. Use notebook_id \"current\" for the session's notebook.",
     parameters: {
       type: "object",
       properties: {
@@ -25,6 +25,8 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
         instructions: { type: "string", description: "Custom instructions for every chat in the notebook." },
         urls: { type: "array", items: { type: "string" }, description: "add_source: websites (or YouTube videos) to add." },
         paths: { type: "array", items: { type: "string" }, description: "add_source: local files to upload (documents, data, code)." },
+        text: { type: "string", description: "add_source: text to add as a source." },
+        title: { type: "string", description: "add_source: the title of the text source." },
         source: { type: "string", description: "remove_source: the source's id or title." },
       },
       required: ["action"],
@@ -55,10 +57,11 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     kind: "read",
     description:
       "Read the Gemini Web account: limits (plan and the 5-hour and weekly usage windows; check before long or expensive work such as Deep Research or video), models (the models this harness can pick), " +
-      "personal_intelligence (whether answers may draw on the user's Gmail, Photos and other Google data), scheduled (routines Gemini runs for the account).",
+      "personal_intelligence (whether answers may draw on the user's Gmail, Photos and other Google data), scheduled (routines Gemini runs for the account), " +
+      "connectors (connected apps and plugins, and the ones that can be connected in the web app), daily_brief (today's Daily brief).",
     parameters: {
       type: "object",
-      properties: { action: { enum: ["limits", "models", "personal_intelligence", "scheduled"] } },
+      properties: { action: { enum: ["limits", "models", "personal_intelligence", "scheduled", "connectors", "daily_brief"] } },
       required: ["action"],
     },
   },
@@ -67,11 +70,11 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     kind: "execute",
     description:
       "Manage the Gemini Web account's skills (Gemini's Agent Skills, which replaced Gems): instructions Gemini applies on its own when a request matches a skill's description, in every chat. " +
-      "Read actions: list, get (a skill's SKILL.md). Changes: create (name, description, instructions; or path to a local skill folder or SKILL.md), delete. Create or delete skills only when the user asks.",
+      "Read actions: list, get (a skill's SKILL.md). Changes: create (name, description, instructions; or path to a local skill folder or SKILL.md; the folder's other text files are added to the instructions), add (one of Google's ready-made skills by name, e.g. \"Generate fresh ideas\"), enable, disable, delete. Change skills only when the user asks.",
     parameters: {
       type: "object",
       properties: {
-        action: { enum: ["list", "get", "create", "delete"] },
+        action: { enum: ["list", "get", "create", "add", "enable", "disable", "delete"] },
         skill: { type: "string", description: "Skill id or name (get, delete)." },
         name: { type: "string", description: "Lowercase words joined by hyphens, e.g. meeting-notes-summarizer." },
         description: { type: "string", description: "What the skill does and when Gemini should use it." },
@@ -85,13 +88,17 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     name: "gemini_scheduled",
     kind: "execute",
     description:
-      "Manage the Gemini Web account's scheduled tasks (routines Gemini runs on its own, posting each run to the task's chat). Read: list. Changes: pause, resume, run (now), delete, by id or name. " +
+      "Manage the Gemini Web account's scheduled tasks (routines Gemini runs on its own, posting each run to the task's chat). Read: list. Changes: pause, resume, run (now), delete, and update (name, plan, hour, days), by id or name. " +
       "To create one, use gemini_web with tool \"task\" and a prompt such as \"Set up a schedule that every weekday at 8:00 AM ...\"; answer the task's questions until it reports the schedule as created. Change or create schedules only when the user asks.",
     parameters: {
       type: "object",
       properties: {
-        action: { enum: ["list", "pause", "resume", "run", "delete"] },
+        action: { enum: ["list", "pause", "resume", "run", "delete", "update"] },
         schedule: { type: "string", description: "The scheduled task's id or name." },
+        name: { type: "string", description: "update: a new name." },
+        plan: { type: "string", description: "update: the new instructions Gemini follows on each run." },
+        hour: { type: "integer", minimum: 0, maximum: 23, description: "update: the hour of the day it runs (in the schedule's time zone; on the hour)." },
+        days: { type: "array", items: { enum: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }, description: "update: weekdays for a weekly schedule; an empty list makes it daily." },
       },
       required: ["action"],
     },
@@ -136,6 +143,16 @@ export async function executeGeminiAccountTool(
     }
     if (name === "gemini_account") {
       if (args.action === "scheduled") return { ok: true, output: formatSchedules(await backend.listSchedules(signal)) };
+      if (args.action === "daily_brief") return { ok: true, output: await backend.dailyBrief() };
+      if (args.action === "connectors") {
+        const all = await backend.listConnectors(signal);
+        const on = all.filter((c) => c.connected);
+        return {
+          ok: true,
+          output: `Connected: ${on.map((c) => c.name).join(", ") || "none"}.\n` +
+            `Can be connected in the web app (Customize > Connectors; each asks for the account owner's sign-in and consent): ${all.filter((c) => !c.connected).map((c) => c.name).join(", ")}.`,
+        };
+      }
       if (args.action === "personal_intelligence") {
         return { ok: true, output: `Personal Intelligence is ${(await backend.personalIntelligence()) ? "on" : "off"}.` };
       }
@@ -244,11 +261,13 @@ async function notebooksTool(
     const target = id();
     const urls = Array.isArray(args.urls) ? args.urls.filter((u): u is string => typeof u === "string" && /^https?:\/\//.test(u.trim())).map((u) => u.trim()) : [];
     const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => path.resolve(cwd, p.trim())) : [];
-    if (!urls.length && !paths.length) return { ok: false, output: "add_source needs urls or paths." };
+    const pasted = text(args.text);
+    if (!urls.length && !paths.length && !pasted) return { ok: false, output: "add_source needs urls, paths or text." };
     const missing = paths.filter((p) => !fs.existsSync(p) || !fs.statSync(p).isFile());
     if (missing.length) return { ok: false, output: `Not files: ${missing.join(", ")}` };
     if (urls.length) await backend.addNotebookWebSources(target, urls, signal);
     if (paths.length) await backend.addNotebookFileSources(target, paths, signal);
+    if (pasted) await backend.addNotebookTextSource(target, text(args.title) || "Text", pasted, signal);
     return { ok: true, output: `Sources of the notebook now:\n${sourceLines(await backend.notebookSources(target, signal))}` };
   }
   if (action === "remove_source") {
@@ -317,23 +336,56 @@ async function skillsTool(args: Record<string, unknown>, backend: GeminiBackend,
     await backend.deleteSkill(skill.id, signal);
     return { ok: true, output: `Deleted the skill ${skill.name}.` };
   }
+  if (action === "enable" || action === "disable") {
+    const skill = await find();
+    await backend.setSkillEnabled(skill.id, action === "enable", signal);
+    return { ok: true, output: `${action === "enable" ? "Turned on" : "Turned off"} the skill ${skill.name}.` };
+  }
+  if (action === "add") {
+    const key = typeof args.skill === "string" ? args.skill.trim() : typeof args.name === "string" ? args.name.trim() : "";
+    if (!key) return { ok: false, output: "add needs skill: the name of one of Google's skills." };
+    const skill = await backend.addSkill(key, signal);
+    return skill ? { ok: true, output: `Added the skill ${skill.name} [${skill.id}].` } : { ok: false, output: `Gemini did not add a skill named "${key}".` };
+  }
   if (action === "create") {
     let name = typeof args.name === "string" ? args.name.trim() : "";
     let description = typeof args.description === "string" ? args.description.trim() : "";
     let instructions = typeof args.instructions === "string" ? args.instructions.trim() : "";
+    let files: string[] = [];
     if (typeof args.path === "string" && args.path.trim()) {
       let file = path.resolve(cwd, args.path.trim());
-      if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "SKILL.md");
+      if (fs.existsSync(file) && fs.statSync(file).isDirectory()) {
+        files = fs.readdirSync(file).filter((f) => !f.startsWith(".") && f !== "SKILL.md")
+          .map((f) => path.join(file, f)).filter((f) => fs.statSync(f).isFile());
+        file = path.join(file, "SKILL.md");
+      }
       const { meta, body } = parseFrontmatter(fs.readFileSync(file, "utf8"));
       name ||= meta.name ?? path.basename(path.dirname(file));
       description ||= meta.description ?? "";
       instructions ||= body.trim();
     }
     if (!name || !description || !instructions) return { ok: false, output: "create needs name, description and instructions (or a path to a SKILL.md)." };
+    // The web app's skill editor takes text; the folder's other text files (references,
+    // checklists, templates) become sections of the instructions.
+    const inlined: string[] = [];
+    const skipped: string[] = [];
+    let budget = 60_000;
+    for (const f of files) {
+      const buf = fs.readFileSync(f);
+      if (buf.includes(0) || buf.length > budget) { skipped.push(path.basename(f)); continue; }
+      instructions += `\n\n## File: ${path.basename(f)}\n\n${buf.toString("utf8").trim()}`;
+      budget -= buf.length;
+      inlined.push(path.basename(f));
+    }
     const skill = await backend.createSkill({ name, description, instructions }, signal);
-    return { ok: true, output: `Created the skill ${skill.name} [${skill.id}].` };
+    return {
+      ok: true,
+      output: `Created the skill ${skill.name} [${skill.id}].` +
+        (inlined.length ? ` Added to its instructions: ${inlined.join(", ")}.` : "") +
+        (skipped.length ? ` Not added (binary or too large): ${skipped.join(", ")}.` : ""),
+    };
   }
-  return { ok: false, output: "action must be list, get, create or delete." };
+  return { ok: false, output: "action must be list, get, create, add, enable, disable or delete." };
 }
 
 function formatSchedules(schedules: Awaited<ReturnType<GeminiBackend["listSchedules"]>>): string {
@@ -358,9 +410,20 @@ async function scheduledTool(args: Record<string, unknown>, backend: GeminiBacke
     const s = await backend.runSchedule(key, signal);
     return { ok: true, output: `Started ${s.name}; its result is posted to https://gemini.google.com/app/${(s.chatId ?? "").replace(/^c_/, "")}.` };
   }
+  if (action === "update") {
+    const change = {
+      ...(typeof args.name === "string" && args.name.trim() ? { name: args.name.trim() } : {}),
+      ...(typeof args.plan === "string" && args.plan.trim() ? { plan: args.plan.trim() } : {}),
+      ...(typeof args.hour === "number" && args.hour >= 0 && args.hour <= 23 ? { hour: Math.floor(args.hour) } : {}),
+      ...(Array.isArray(args.days) ? { days: args.days.filter((d): d is "mon" => typeof d === "string" && ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].includes(d)) } : {}),
+    };
+    if (!Object.keys(change).length) return { ok: false, output: "update needs name, plan, hour or days." };
+    const s = await backend.updateSchedule(key, change, signal);
+    return { ok: true, output: `Updated:\n${formatSchedules([s])}` };
+  }
   if (action === "delete") {
     const s = await backend.deleteSchedule(key, signal);
     return { ok: true, output: `Deleted the scheduled task ${s.name}.` };
   }
-  return { ok: false, output: "action must be list, pause, resume, run or delete." };
+  return { ok: false, output: "action must be list, pause, resume, run, delete or update." };
 }

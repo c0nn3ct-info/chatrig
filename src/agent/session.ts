@@ -16,6 +16,8 @@ import { buildAgentSystemPreamble, buildToolFollowUpMessage, toolsForMode } from
 import { cloneChat } from "../qwen/workspace-api.js";
 import { deleteChats } from "./chat-cleanup.js";
 import { AccountPool, backendAccount, chatRef } from "../qwen/accounts.js";
+import { readLimitsCache } from "../qwen/limits.js";
+import { geminiModelForPlan } from "../gemini/models.js";
 import {
   composeSubagentMessage,
   formatContextFiles,
@@ -764,9 +766,18 @@ export class AgentSession {
         if (!next || !backend) throw err;
         const from = this.account;
         this.continueOnAccount(backend);
+        let modelNote = "";
+        if (backend.provider === "gemini") {
+          // The next account's plan may not offer the model (a free plan has only Auto).
+          const fitted = geminiModelForPlan(this.model, readLimitsCache(next)?.limits.plan?.type);
+          if (fitted !== this.model) {
+            modelNote = ` Its plan does not offer ${this.model}; continuing with ${fitted}.`;
+            this.model = fitted;
+          }
+        }
         callbacks.onNotice?.(
-          `Account "${from}" has used up its Qwen Web limit (${(err as Error).message.replace(/^.*?:\s*/, "")}). ` +
-            `Continuing in a new chat on account "${next}" with a summary of this conversation.`,
+          `Account "${from}" has used up its ${backend.provider === "gemini" ? "Gemini Web" : "Qwen Web"} limit (${(err as Error).message.replace(/^.*?:\s*/, "")}). ` +
+            `Continuing in a new chat on account "${next}" with a summary of this conversation.${modelNote}`,
         );
         // Files were uploaded to the first account's storage; the summary carries the context.
         files = undefined;

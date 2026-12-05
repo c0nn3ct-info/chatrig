@@ -47,7 +47,7 @@ import {
 } from "./protocol.js";
 import { QwenMediaJobStore } from "./media-jobs.js";
 import { BrowserTabRegistry, findSessionTab, openSessionTab, runBrowserAction, type BrowserActionResult } from "./browser-tool.js";
-import { buildUsageLimits, modelLimitReached, saveLimitsCache, type QwenUsageLimits } from "./limits.js";
+import { buildUsageLimits, modelLimitReached, readLimitsCache, saveLimitsCache, type QwenUsageLimits } from "./limits.js";
 import { touchBrowserActivity } from "../browser/activity.js";
 import { ensureHelperDaemon } from "../browser/daemon.js";
 import {
@@ -81,7 +81,7 @@ type StreamBridgeEvent =
 
 export function readCachedModelsSync(account?: string): { models: QwenModelInfo[]; fresh: boolean } {
   // Gemini Web's model list is fixed by the harness, not cached from the service.
-  if (currentProvider() === "gemini") return { models: geminiModelInfos(), fresh: true };
+  if (currentProvider() === "gemini") return { models: geminiModelInfos(readLimitsCache(account)?.limits.plan?.type), fresh: true };
   const { modelsCachePath } = getHarnessPaths(account);
   if (!fs.existsSync(modelsCachePath)) {
     return { models: [...DEFAULT_FALLBACK_MODELS], fresh: false };

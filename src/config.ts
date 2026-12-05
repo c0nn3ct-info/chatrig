@@ -254,11 +254,34 @@ export function getChromePathOverride(): string | undefined {
 }
 
 export function getDefaultModelId(): string {
-  return envValue("CHATRIG_DEFAULT_MODEL") || (currentProvider() === "gemini" ? "gemini-auto" : "qwen3.7-plus");
+  return envValue("CHATRIG_DEFAULT_MODEL") || (currentProvider() === "gemini" ? geminiDefaultModel() : "qwen3.7-plus");
 }
 
+/**
+ * Gemini's default model: Auto on a free account, where it is the only one;
+ * 4 Hydrogen with Google AI Pro or Ultra, since Auto may answer a tool turn
+ * with a light model that ignores the tools. The plan comes from the account's
+ * last limits reading.
+ */
+function geminiDefaultModel(account?: string): string {
+  try {
+    const cache = JSON.parse(fs.readFileSync(path.join(accountHome(account), "limits-cache.json"), "utf8")) as { limits?: { plan?: { type?: string } } };
+    if (/^TIER[12]$/.test(cache.limits?.plan?.type ?? "")) return "gemini-4-hydrogen";
+  } catch {
+    // no reading yet: Auto works on every plan
+  }
+  return "gemini-auto";
+}
+
+/**
+ * Whether Chrome runs without a window: CHATRIG_HEADLESS when set, otherwise
+ * on for Gemini Web (a window would show on screen at every Chrome start and
+ * with every passkey prompt) and off for Qwen Web.
+ */
 export function isHeadlessMode(): boolean {
-  return envFlag("CHATRIG_HEADLESS");
+  const v = envValue("CHATRIG_HEADLESS");
+  if (v !== undefined) return /^(1|true|yes)$/i.test(v);
+  return currentProvider() === "gemini";
 }
 
 export function isMockBackendEnabled(): boolean {

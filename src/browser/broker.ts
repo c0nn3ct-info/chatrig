@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -344,7 +344,7 @@ export async function acquireBrowser(opts?: {
       "--no-default-browser-check",
       "--disable-background-timer-throttling",
       "--disable-renderer-backgrounding",
-      ...(headless ? ["--headless=new"] : []),
+      ...(headless ? ["--headless=new", ...headlessDisguise(executablePath)] : []),
       opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`,
     ];
 
@@ -400,4 +400,45 @@ export async function acquireBrowser(opts?: {
       },
     };
   });
+}
+
+/**
+ * Flags that make headless Chrome look like the same Chrome with a window:
+ * its own user agent names it "HeadlessChrome", and its screen defaults to
+ * 800x600 at scale 1. The client hints, GPU and plugins already match.
+ */
+export function headlessDisguise(executablePath: string): string[] {
+  let major = "";
+  try {
+    major = execFileSync(executablePath, ["--version"], { encoding: "utf8", timeout: 5_000 }).match(/(\d+)\.\d+\.\d+\.\d+/)?.[1] ?? "";
+  } catch {
+    // keep Chrome's own user agent
+  }
+  const platform = process.platform === "darwin"
+    ? "Macintosh; Intel Mac OS X 10_15_7"
+    : process.platform === "win32" ? "Windows NT 10.0; Win64; x64" : "X11; Linux x86_64";
+  const screen = mainScreen();
+  return [
+    ...(major ? [`--user-agent=Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`] : []),
+    `--window-size=${Math.min(1280, screen.width)},${Math.min(800, screen.height - 100)}`,
+    // In device pixels.
+    `--screen-info={${screen.width * screen.scale}x${screen.height * screen.scale} devicePixelRatio=${screen.scale}}`,
+  ];
+}
+
+/** The main display (in CSS pixels and its scale), or a common laptop screen. */
+function mainScreen(): { width: number; height: number; scale: number } {
+  if (process.platform === "darwin") {
+    try {
+      const out = execFileSync("osascript", ["-l", "JavaScript", "-e",
+        'ObjC.import("AppKit"); const s = $.NSScreen.mainScreen; JSON.stringify([s.frame.size.width, s.frame.size.height, s.backingScaleFactor])'],
+      { encoding: "utf8", timeout: 5_000 });
+      const [width, height, scale] = JSON.parse(out) as number[];
+      if (width > 0 && height > 0 && scale > 0) return { width: Math.round(width), height: Math.round(height), scale: Math.round(scale) };
+    } catch {
+      // fall back below
+    }
+    return { width: 1512, height: 982, scale: 2 };
+  }
+  return { width: 1920, height: 1080, scale: 1 };
 }
