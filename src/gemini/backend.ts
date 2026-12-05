@@ -515,6 +515,30 @@ export class GeminiBackend implements QwenBackend {
     return page.evaluate((sel) => (document.querySelector(sel) as HTMLElement | null)?.innerText ?? "", SELECTORS.composer).catch(() => "");
   }
 
+  /**
+   * Switches the composer to Task (Gemini's agent for multi-step tasks). Its
+   * first use asks the person to accept how tasks work on their behalf; the
+   * harness never accepts that for them.
+   */
+  private async useTaskMode(cdp: CDPSession, page: Page): Promise<void> {
+    const task = `[...document.querySelectorAll('button')].find(b => /^(task|задача)$/i.test((b.innerText || '').trim()) && b.offsetWidth > 0)`;
+    if (!(await this.waitFor(page, task, 3_000))) throw new QwenApiError("Gemini Web: Task mode is not available on this account.");
+    if (!(await page.evaluate(`(${task}).getAttribute('aria-pressed') === 'true'`).catch(() => false))) {
+      await this.click(cdp, page, task, "Task");
+      await sleep(1_000);
+    }
+    const consent = `[...document.querySelectorAll('mat-dialog-container, [role="dialog"]')].find(d => d.offsetWidth > 0 && /hand off tasks|tasks tailored|on your behalf/i.test(d.innerText || ''))`;
+    const needsSetup = async () => (await this.waitFor(page, consent, 1_500)) || /\/login/.test(new URL(page.url()).pathname);
+    if (await needsSetup()) {
+      await page.evaluate(`(() => { const d = ${consent}; const b = d && [...d.querySelectorAll('button')].find(x => /no thanks|cancel|нет/i.test(x.innerText || '')); b && b.click(); })()`).catch(() => {});
+      if (/\/login/.test(new URL(page.url()).pathname)) await page.goto(`${GEMINI_ORIGIN}/app`).catch(() => {});
+      throw new QwenApiError(
+        "Gemini Tasks needs a one-time consent: tasks use the account's connected apps, Personal Intelligence and signed-in sites, and may share details with third parties. " +
+          "Open the harness Chrome (gemini-web login), switch the composer to Task and accept there if you want this; the harness does not accept it for you.",
+      );
+    }
+  }
+
   /** Makes the new chat a temporary one: Gemini keeps it out of the history (and Gemini Apps Activity). */
   private async useTemporaryChat(cdp: CDPSession, page: Page): Promise<void> {
     const on = `[...document.querySelectorAll('button')].find(b => /turn off temporary chat|выключить временный/i.test(b.getAttribute('aria-label') || ''))`;
@@ -794,7 +818,8 @@ export class GeminiBackend implements QwenBackend {
     callbacks: QwenStreamCallbacks,
     signal?: AbortSignal,
   ): Promise<QwenTurnResult> {
-    await this.openChat(page, params.chatId);
+    // Task mode is offered only on a new chat: a task runs in a chat of its own.
+    await this.openChat(page, params.webTool === "task" ? `${NEW_CHAT_PREFIX}task` : params.chatId);
     if (params.temporary && params.chatId.startsWith(NEW_CHAT_PREFIX)) await this.useTemporaryChat(cdp, page);
     await this.selectModel(cdp, page, params.model);
     await this.selectThinking(cdp, page, params.thinking);
@@ -812,8 +837,10 @@ export class GeminiBackend implements QwenBackend {
     const attachments = this.takeFiles(params);
     if (attachments.length) await this.attachFiles(cdp, page, attachments);
     const imageTurn = params.chatType === "t2i" || params.chatType === "image_edit";
-    const tool = params.webTool ? WEB_TOOLS[params.webTool] : imageTurn ? IMAGE_TOOL : undefined;
-    if (params.webTool && !tool) throw new QwenApiError(`Unknown Gemini web tool "${params.webTool}".`);
+    const taskMode = params.webTool === "task";
+    const tool = params.webTool && !taskMode ? WEB_TOOLS[params.webTool] : imageTurn ? IMAGE_TOOL : undefined;
+    if (params.webTool && !taskMode && !tool) throw new QwenApiError(`Unknown Gemini web tool "${params.webTool}".`);
+    if (taskMode) await this.useTaskMode(cdp, page);
     // A tool left on from an earlier turn would change this one.
     await this.disableTools(cdp, page, tool);
     if (tool) await this.enableTool(cdp, page, tool);
@@ -830,11 +857,25 @@ export class GeminiBackend implements QwenBackend {
     }
     if (!(await this.waitFor(page, FIND.send, 5_000))) throw new QwenApiError("Gemini Web: the send button did not appear.");
     await sleep(250 + Math.random() * 350);
-    const stallMs = params.webTool && ["deep_research", "video", "music"].includes(params.webTool) ? LONG_STALL_MS : STALL_MS;
+    const stallMs = params.webTool && ["deep_research", "video", "music", "task"].includes(params.webTool) ? LONG_STALL_MS : STALL_MS;
     const lane = this.laneOf(page);
     lane.turn = turn;
     try {
-      await this.send(cdp, page);
+      if (taskMode && /\/login/.test(new URL(page.url()).pathname)) {
+        await page.goto(`${GEMINI_ORIGIN}/app`).catch(() => {});
+        throw new QwenApiError("Gemini Tasks asks for a separate sign-in or setup on this account. Open the harness Chrome (gemini-web login), switch the composer to Task and finish it there; the harness does not do that for you.");
+      }
+      try {
+        await this.send(cdp, page);
+      } catch (err) {
+        if (taskMode) {
+          // Without its one-time setup, Tasks sends the page to a sign-in step instead.
+          await sleep(2_000);
+          await page.goto(`${GEMINI_ORIGIN}/app`).catch(() => {});
+          throw new QwenApiError("Gemini did not start the task: Tasks needs a one-time sign-in or consent on this account. Open the harness Chrome (gemini-web login), switch the composer to Task and finish it there; the harness does not do that for you.");
+        }
+        throw err;
+      }
       if (params.webTool === "video") return await this.followVideo(turn, (fn) => { wake = fn; }, params, callbacks, signal);
       const first = await this.collectReply(page, turn, params, callbacks, signal, (fn) => { wake = fn; }, stallMs);
       if (params.webTool !== "deep_research" || first.aborted) return first;

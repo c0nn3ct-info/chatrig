@@ -421,14 +421,14 @@ const MAX_BASH_BYTES = 40 * 1024;
 const QWEN_ONLY_TOOLS = new Set(["qwen_web", "ask_qwen", "qwen_projects", "qwen_chats", "qwen_account"]);
 
 /** Tools of the Gemini web app that gemini_web can switch on. */
-export const GEMINI_WEB_TOOLS = ["search", "deep_research", "canvas", "video", "music", "learning"] as const;
+export const GEMINI_WEB_TOOLS = ["search", "deep_research", "canvas", "video", "music", "learning", "task"] as const;
 
 const GEMINI_TOOL_SPECS: ToolSpec[] = [
   {
     name: "gemini_web",
     kind: "execute",
     description:
-      "Run a Gemini web app tool inside this chat: search (Google Search grounding), deep_research (multi-step web research report, takes minutes), canvas (a document or code canvas), video (Veo video generation), music (music generation), learning (Guided Learning). Generated media are downloaded to local files. For local workspace actions use the local tools.",
+      "Run a Gemini web app tool inside this chat: search (Google Search grounding), deep_research (multi-step web research report, takes minutes), canvas (a document or code canvas), video (Veo video generation), music (music generation), learning (Guided Learning), task (Gemini's own agent for multi-step tasks on the web and the account's apps; needs a one-time consent in the web app). Generated media are downloaded to local files. For local workspace actions use the local tools.",
     parameters: {
       type: "object",
       properties: {
@@ -1591,7 +1591,7 @@ async function geminiWebTool(
   if (!backend || backend.provider !== "gemini" || !context.chatId) {
     return { ok: false, output: "gemini_web needs an active Gemini Web chat." };
   }
-  const long = tool === "video" || tool === "music";
+  const long = tool === "video" || tool === "music" || tool === "task";
   const combined = combineWithTimeout(signal, tool === "deep_research" ? 70 * 60_000 : long ? 30 * 60_000 : 300_000);
   try {
     const files = await collectInputImages(cwd, args.images, backend, combined);
