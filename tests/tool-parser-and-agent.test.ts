@@ -354,3 +354,17 @@ describe("overload recovery", () => {
     expect(parents[2]).toBe(first.responseId);
   });
 });
+
+describe("ToolStreamFilter orphan closing tags", () => {
+  it("drops a closing tool tag that has no opening tag, even when split across chunks", () => {
+    const filter = new ToolStreamFilter();
+    const out = ["Assess the page.\n</tool", "_call>\nLive at http://localhost:4173"].map((c) => filter.push(c)).join("") + filter.flush();
+    expect(out).toBe("Assess the page.\n\nLive at http://localhost:4173");
+  });
+
+  it("keeps ordinary text that only looks like the start of a tag", () => {
+    const filter = new ToolStreamFilter();
+    const out = filter.push("a </b> c </tool") + filter.flush();
+    expect(out).toBe("a </b> c </tool");
+  });
+});

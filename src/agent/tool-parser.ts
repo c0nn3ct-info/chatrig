@@ -56,6 +56,23 @@ export class ToolStreamFilter {
           }
         }
 
+        // A closing tag with no opening one (the model sometimes ends a native call
+        // this way) is dropped instead of shown.
+        let orphanIdx = -1;
+        let orphanLen = 0;
+        for (const pair of TAG_PAIRS) {
+          const idx = lower.indexOf(pair.close);
+          if (idx !== -1 && (orphanIdx === -1 || idx < orphanIdx)) {
+            orphanIdx = idx;
+            orphanLen = pair.close.length;
+          }
+        }
+        if (orphanIdx !== -1 && (earliestIdx === -1 || orphanIdx < earliestIdx)) {
+          output += this.buffer.slice(0, orphanIdx);
+          this.buffer = this.buffer.slice(orphanIdx + orphanLen);
+          continue;
+        }
+
         if (earliestIdx !== -1 && matchedPair) {
           output += this.buffer.slice(0, earliestIdx);
           this.buffer = this.buffer.slice(earliestIdx + matchedPair.open.length);
@@ -65,7 +82,7 @@ export class ToolStreamFilter {
 
         let holdLen = 0;
         for (const pair of TAG_PAIRS) {
-          holdLen = Math.max(holdLen, longestSuffixPrefixMatch(lower, pair.open));
+          holdLen = Math.max(holdLen, longestSuffixPrefixMatch(lower, pair.open), longestSuffixPrefixMatch(lower, pair.close));
         }
         output += this.buffer.slice(0, this.buffer.length - holdLen);
         this.buffer = this.buffer.slice(this.buffer.length - holdLen);
