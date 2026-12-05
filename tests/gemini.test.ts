@@ -234,7 +234,7 @@ it("maps Gemini's usage windows to limits and T3 Code usage bars", () => {
   expect(t3.accounts[0].label).toBe("Free plan");
   expect(t3.accounts[0].windows.map((w) => [w.kind, w.label, w.usedPercent])).toEqual([
     ["session", "5-hour window 450/600", 25],
-    ["weekly", "This week 6000/12k", 50],
+    ["weekly", "This week 6000/12.0k", 50],
   ]);
   const spent = parseGeminiUsage([{ data: { viewer: { if_can_see_usage_limits: { rpcs: { getUsageInfo: {
     pools: [{ poolType: "GXU_FIVE_HOURLY", percentageUsed: 1, remainingCredits: "0", gxu: { windowRefreshesAt: "2099-01-01T00:00:00Z" } }],

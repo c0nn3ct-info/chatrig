@@ -30,7 +30,7 @@ import type {
   QwenUploadedFile,
 } from "../qwen/protocol.js";
 import { cleanReplyText, GeminiReplyStream, isCannedReply, stripImagePlaceholders, type GeminiReplyFrame } from "./frames.js";
-import { GEMINI_DEFAULT_MODEL, GEMINI_MODELS, geminiModelInfos } from "./models.js";
+import { GEMINI_DEFAULT_MODEL, GEMINI_MODELS, geminiModelId, geminiModelInfos } from "./models.js";
 import {
   batchRequestBody,
   chatListRequest,
@@ -299,6 +299,15 @@ export class GeminiBackend implements QwenBackend {
 
   /** Moves the pointer along a curve and clicks, as a hand on a mouse would. */
   private async click(cdp: CDPSession, page: Page, finder: string, what: string): Promise<void> {
+    const { x: tx, y: ty } = await this.moveTo(cdp, page, finder, what);
+    await sleep(60 + Math.random() * 110);
+    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tx, y: ty, button: "left", clickCount: 1 });
+    await sleep(45 + Math.random() * 70);
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tx, y: ty, button: "left", clickCount: 1 });
+  }
+
+  /** Moves the pointer onto an element along a curve and returns where it rests. */
+  private async moveTo(cdp: CDPSession, page: Page, finder: string, what: string): Promise<{ x: number; y: number }> {
     const r = await this.rect(page, finder);
     if (!r || r.w === 0) throw new QwenApiError(`Gemini Web: ${what} is not on the page.`);
     const tx = r.x + r.w * (0.3 + Math.random() * 0.4);
@@ -316,10 +325,7 @@ export class GeminiBackend implements QwenBackend {
       await sleep(8 + Math.random() * 14);
     }
     this.mouse = { x: tx, y: ty };
-    await sleep(60 + Math.random() * 110);
-    await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tx, y: ty, button: "left", clickCount: 1 });
-    await sleep(45 + Math.random() * 70);
-    await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tx, y: ty, button: "left", clickCount: 1 });
+    return { x: tx, y: ty };
   }
 
   private async waitFor(page: Page, finder: string, timeoutMs: number): Promise<boolean> {
@@ -394,7 +400,8 @@ export class GeminiBackend implements QwenBackend {
 
   /** Picks the model in the composer's model picker when another one is selected. */
   private async selectModel(cdp: CDPSession, page: Page, modelId: string): Promise<void> {
-    const model = GEMINI_MODELS.find((m) => m.id === modelId);
+    // Ids of other services (a session moved from Qwen) or display names fall back sensibly.
+    const model = GEMINI_MODELS.find((m) => m.id === geminiModelId(modelId));
     if (!model) throw new QwenApiError(`Unknown Gemini model "${modelId}". Available: ${GEMINI_MODELS.map((m) => m.id).join(", ")}.`);
     if (!(await this.waitFor(page, `(() => { const b = ${FIND.picker}; return b && b.getBoundingClientRect().width > 0; })()`, 8_000))) {
       // Auto is what a new chat starts with; only another model needs the picker.
@@ -748,7 +755,6 @@ export class GeminiBackend implements QwenBackend {
           "It sometimes does this for automated-looking requests; sending again or starting a new chat usually helps.",
       );
     }
-    if (model && model !== this.lastModel) callbacks.onNotice?.(`Gemini model: ${model}`);
     this.lastModel = model ?? this.lastModel;
     const answer = images.length ? stripImagePlaceholders(text) : text;
     return { chatId: conversationId ?? params.chatId, responseId, thought, answer, ...(images.length ? { images } : {}) };
@@ -844,7 +850,9 @@ export class GeminiBackend implements QwenBackend {
     const turns = Math.max(1, Math.min(50, opts?.turns ?? 10));
     const payload = await this.rpc(RPC.readChat, chatReadRequest(chatId, turns, opts?.olderCursor));
     if (!this.chatTitles.has(chatId)) await this.listChats().catch(() => []);
-    const history = parseChatHistory(chatId, payload, this.chatTitles.get(chatId) ?? "");
+    const parsed = parseChatHistory(chatId, payload, this.chatTitles.get(chatId) ?? "");
+    // Sessions continue with a harness model id, not the name Gemini shows.
+    const history = { ...parsed, models: [...new Set(parsed.models.map(geminiModelId))] };
     if (history.messages.length === 0 && !opts?.olderCursor) throw new QwenApiError(`Gemini chat ${chatId} was not found.`);
     return history;
   }
@@ -928,9 +936,9 @@ export class GeminiBackend implements QwenBackend {
 
   /** Turns on one of the composer's tools (Create image, Deep Research, ...). */
   private async enableTool(cdp: CDPSession, page: Page, name: RegExp): Promise<void> {
-    const pattern = name.source.replace(/'/g, "\\'");
-    const item = `[...document.querySelectorAll('[role="menuitemcheckbox"]')].find(el => new RegExp('${pattern}', 'i').test(el.innerText || el.getAttribute('aria-label') || ''))`;
-    const chip = `[...document.querySelectorAll('button')].find(b => new RegExp('${pattern}', 'i').test(b.innerText || '') && /deselect|remove|отключ/i.test(b.getAttribute('aria-label') || ''))`;
+    const pattern = JSON.stringify(name.source);
+    const item = `[...document.querySelectorAll('[role="menuitemcheckbox"]')].find(el => new RegExp(${pattern}, 'i').test(el.innerText || el.getAttribute('aria-label') || ''))`;
+    const chip = `[...document.querySelectorAll('button')].find(b => new RegExp(${pattern}, 'i').test(b.innerText || '') && /deselect|remove|отключ/i.test(b.getAttribute('aria-label') || ''))`;
     if (await page.evaluate(`!!(${chip})`).catch(() => false)) return;
     await this.click(cdp, page, FIND.tools, "the tools menu");
     let found = await this.waitFor(page, item, 3_000);
@@ -938,7 +946,8 @@ export class GeminiBackend implements QwenBackend {
       // Less common tools sit under "More tools".
       const more = `[...document.querySelectorAll('[role="menuitem"]')].find(el => /more tools|другие инструменты/i.test(el.innerText || ''))`;
       if (await this.waitFor(page, more, 1_500)) {
-        await this.click(cdp, page, more, "More tools");
+        // The submenu opens when the pointer rests on it (a click closes it again).
+        await this.moveTo(cdp, page, more, "More tools");
         found = await this.waitFor(page, item, 3_000);
       }
     }

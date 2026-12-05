@@ -35,3 +35,15 @@ export const GEMINI_MODELS: GeminiModel[] = [
 export function geminiModelInfos(): QwenModelInfo[] {
   return GEMINI_MODELS.map(({ label: _label, ...info }) => info);
 }
+
+/**
+ * The harness model id for a model id or a name Gemini reports ("4 Hydrogen").
+ * Models that Auto picked on its own (e.g. "3.5 Flash-Lite") map to Auto.
+ */
+export function geminiModelId(nameOrId: string): string {
+  const v = nameOrId.trim().toLowerCase();
+  const byId = GEMINI_MODELS.find((m) => m.id === v);
+  if (byId) return byId.id;
+  const byLabel = GEMINI_MODELS.find((m) => m.id !== GEMINI_DEFAULT_MODEL && new RegExp(`\\b${m.label.toLowerCase()}\\b`).test(v));
+  return byLabel?.id ?? GEMINI_DEFAULT_MODEL;
+}

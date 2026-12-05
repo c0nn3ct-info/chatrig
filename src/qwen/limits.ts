@@ -189,7 +189,8 @@ const T3_POOL_LABELS: Record<string, string> = {
 /** T3 window kinds of pools that have a fixed rhythm. */
 const T3_POOL_KINDS: Record<string, T3QuotaWindow["kind"]> = { gemini_5h: "session", gemini_weekly: "weekly" };
 const T3_POOL_ORDER = ["gemini_5h", "gemini_weekly", "model_shared_usage", "daily_credits", "image_generation", "task_assistant", "video_generation"];
-const shortCount = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : String(n));
+const shortCount = (n: number) =>
+  n >= 100_000 ? `${Math.round(n / 1000)}k` : n >= 10_000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 
 /** Qwen Web limits in the shape of T3 Code's HTTP quota source response. */
 export function toT3Quota(limits: QwenUsageLimits, opts: {
