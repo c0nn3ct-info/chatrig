@@ -1,10 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Qwen Browser Harness">
-  <rect x="10" y="18" width="108" height="92" rx="16" fill="#1a1b26" stroke="#c0caf5" stroke-width="6"/>
-  <line x1="10" y1="42" x2="118" y2="42" stroke="#c0caf5" stroke-width="6"/>
-  <circle cx="26" cy="30" r="4" fill="#c0caf5"/>
-  <circle cx="40" cy="30" r="4" fill="#c0caf5"/>
-  <circle cx="54" cy="30" r="4" fill="#c0caf5"/>
-  <path d="M30 62 L46 76 L30 90" fill="none" stroke="#7dcfff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-  <line x1="56" y1="90" x2="78" y2="90" stroke="#7dcfff" stroke-width="7" stroke-linecap="round"/>
-  <path d="M84 56 h22 a6 6 0 0 1 6 6 v12 a6 6 0 0 1 -6 6 h-10 l-8 7 v-7 h-4 a6 6 0 0 1 -6 -6 v-12 a6 6 0 0 1 6 -6 z" fill="#bb9af7"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" shape-rendering="geometricPrecision" role="img" aria-label="Qwen Browser Harness">
+  <path fill="#fff" transform="translate(215 14) scale(0.78)" d="M820.032 429.76c20.224 0 38.912 10.752 49.024 28.224l94.08 163.072a56.576 56.576 0 0 1 0 56.576l-30.72 53.248a56.576 56.576 0 0 1-49.024 28.224h-61.44a56.96 56.96 0 0 1-28.16-7.552l-114.88 198.912a56.576 56.576 0 0 1-49.024 28.288h-61.44a56.64 56.64 0 0 1-49.024-28.224l-30.72-53.248a56.576 56.576 0 0 1 0-56.576l220.928-382.72a56.576 56.576 0 0 1 48.96-28.224h61.44zM201.984 292.48c20.16 0 38.848 10.752 48.96 28.16l220.928 382.784a56.512 56.512 0 0 1 0 56.576l-30.72 53.248a56.512 56.512 0 0 1-48.96 28.224H203.904a56.64 56.64 0 0 1-48.96-28.224l-30.72-53.248a56.576 56.576 0 0 1 0-56.576l30.72-53.248a56.576 56.576 0 0 1 20.672-20.736L60.8 430.592a56.576 56.576 0 0 1 0-56.576l30.72-53.312a56.576 56.576 0 0 1 48.96-28.288h61.504zM503.104 45.376c20.16 0 38.848 10.752 48.96 28.224l30.72 53.312c5.12 8.768 7.552 18.56 7.552 28.288h229.76c20.16 0 38.848 10.752 48.96 28.224l30.72 53.248a56.576 56.576 0 0 1 0 56.576l-30.72 53.312a56.64 56.64 0 0 1-49.024 28.224H378.24a56.64 56.64 0 0 1-49.024-28.224l-30.72-53.312a56.576 56.576 0 0 1 0-56.576L392.768 73.6A56.576 56.576 0 0 1 441.6 45.44h61.504z"/>
+  <path fill="none" stroke="#fff" stroke-width="92" stroke-linecap="round" stroke-linejoin="round" d="M66 700 L206 815 L66 930"/>
+  <rect fill="#fff" x="282" y="884.0" width="230" height="92" rx="46.0"/>
 </svg>
