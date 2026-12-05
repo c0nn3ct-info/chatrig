@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in qwen-web does not work as documented.
+description: Something in Qwen Browser Harness does not work as documented.
 labels: [bug]
 body:
   - type: markdown

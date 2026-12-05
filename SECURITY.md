@@ -8,7 +8,7 @@ Only the latest commit on `main` is supported. Please check that an issue still 
 
 Please do **not** open a public issue, discussion or pull request for security problems.
 
-Report them privately through GitHub's [private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability) ("Report a vulnerability" on the repository's Security tab). Include:
+Report them privately through [GitHub private vulnerability reporting](https://github.com/c0nn3ct-info/qwen-browser-harness/security/advisories/new) ("Report a vulnerability" on the Security tab) or by email to [hello@c0nn3ct.info](mailto:hello@c0nn3ct.info). Include:
 
 - what an attacker can do and under which conditions;
 - steps to reproduce or a proof of concept;

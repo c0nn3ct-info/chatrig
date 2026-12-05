@@ -1,4 +1,4 @@
-# Contributing to qwen-web
+# Contributing to Qwen Browser Harness
 
 Thanks for helping. Bug reports, fixes, documentation and support for more Qwen Web features are all welcome.
 
@@ -10,7 +10,7 @@ Thanks for helping. Bug reports, fixes, documentation and support for more Qwen 
 
 ## Development setup
 
-Requirements: Node.js 22+, [Bun](https://bun.sh) (or npm) and Google Chrome.
+Requirements: Node.js 22.13+, [Bun](https://bun.sh) (or npm) and Google Chrome.
 
 ```bash
 bun install            # or: npm install
@@ -54,6 +54,14 @@ User-facing changes need documentation in the same pull request:
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`.
 - Keep pull requests focused, fill in the template, and make sure `npm run typecheck`, `npm test` and `npm run build` pass.
+
+## Releases
+
+Releases are cut from annotated tags `vX.Y.Z` on `main`. The tag message becomes the release notes, and the release workflow attaches an `npm pack` tarball with `SHA256SUMS`. Move the "Unreleased" part of `CHANGELOG.md` under the new version in the same change.
+
+## Questions
+
+Ideas, questions and offers to help: [hello@c0nn3ct.info](mailto:hello@c0nn3ct.info). A person reads every message.
 
 ## AI-assisted contributions
 

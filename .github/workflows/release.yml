@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag matches package.json
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          [ "$v" = "$(node -p "require('./package.json').version")" ] || { echo "tag $GITHUB_REF_NAME does not match package.json"; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+      - name: Pack
+        run: |
+          mkdir -p release
+          npm pack --pack-destination release
+          cd release && sha256sum *.tgz > SHA256SUMS
+
+      - name: Release notes from the tag annotation
+        run: |
+          git fetch --force --tags origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME" 2>/dev/null || true
+          git for-each-ref "refs/tags/$GITHUB_REF_NAME" --format='%(contents:body)' > RELEASE_NOTES.md
+          [ -s RELEASE_NOTES.md ] || printf 'Release %s\n' "$GITHUB_REF_NAME" > RELEASE_NOTES.md
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          fail_on_unmatched_files: true
+          files: |
+            release/*.tgz
+            release/SHA256SUMS

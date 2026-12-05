@@ -17,6 +17,15 @@
     "cli",
     "playwright"
   ],
+  "homepage": "https://github.com/c0nn3ct-info/qwen-browser-harness#readme",
+  "bugs": {
+    "url": "https://github.com/c0nn3ct-info/qwen-browser-harness/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/c0nn3ct-info/qwen-browser-harness.git"
+  },
+  "author": "c0nn3ct.info <hello@c0nn3ct.info> (https://c0nn3ct.info)",
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
@@ -31,7 +40,7 @@
     "NOTICE"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "scripts": {
     "build": "tsup src/cli.ts --format esm --platform node --target node22 --sourcemap --clean",
