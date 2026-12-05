@@ -198,7 +198,8 @@ export class AgentSession {
     this.backend = opts.backend;
     this.accounts = opts.accounts;
     this.model = opts.model;
-    this.thinking = opts.thinking ?? "enabled";
+    // Gemini's "enabled" means the High level, which uses up limits fast: keep the account's setting.
+    this.thinking = opts.thinking ?? (opts.backend.provider === "gemini" ? "auto" : "enabled");
     this.autoSearch = opts.autoSearch ?? false;
     this.mode = opts.mode ?? DEFAULT_PERMISSION_MODE;
     this.maxSteps = opts.maxSteps ?? 40;
@@ -299,8 +300,10 @@ export class AgentSession {
     }
     this.transcript.length = checkpoint.offset;
     this.checkpoints.length = turn - 1;
-    this.chatId = checkpoint.responseId ? checkpoint.chatId : undefined;
-    this.chatModel = checkpoint.responseId ? checkpoint.chatModel : undefined;
+    // A service that cannot branch a chat continues in a new one with the conversation so far.
+    const keepChat = Boolean(checkpoint.responseId) && this.backend.canBranch !== false;
+    this.chatId = keepChat ? checkpoint.chatId : undefined;
+    this.chatModel = keepChat ? checkpoint.chatModel : undefined;
     this.lastResponseId = checkpoint.responseId;
     this.chatType = checkpoint.chatType;
     this.pendingPrompt = undefined;
@@ -597,6 +600,10 @@ export class AgentSession {
     const parsed = parseSubagentTasks(args, this.subagentToolNames("full"));
     if ("error" in parsed) return { ok: false, output: `Error: ${parsed.error}` };
     const { tasks } = parsed;
+    // Without chat cloning, a fork gets the whole conversation as text instead.
+    if (this.backend.canFork === false) {
+      for (const task of tasks) if (task.conversation === "fork") task.conversation = "full";
+    }
     const forkable = Boolean(this.chatId) && this.webMode === "chat" && this.chatType === "t2t";
     if (tasks.some((t) => t.conversation === "fork") && !forkable) {
       return { ok: false, output: "Error: conversation \"fork\" needs an active coding chat; use \"full\" to pass the conversation as text." };

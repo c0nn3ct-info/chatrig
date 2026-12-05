@@ -276,6 +276,7 @@ export function setChatArchived(backend: QwenBackend, chatId: string, archived: 
 
 export async function deleteChat(backend: QwenBackend, chatId: string, signal?: AbortSignal): Promise<void> {
   const id = requireId(chatId, "chat_id");
+  if (backend.deleteChat) return backend.deleteChat(id, signal);
   await call(backend, "DELETE", `/chats/${enc(id)}`, undefined, signal);
 }
 

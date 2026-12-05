@@ -240,6 +240,8 @@ export interface QwenStreamTurnParams {
   videoModel?: VideoModel;
   videoRatio?: string;
   videoDuration?: number;
+  /** A tool of the provider's web app to switch on for this turn (Gemini: deep_research, canvas, ...). */
+  webTool?: string;
 }
 
 export interface QwenChatSummary {
@@ -297,6 +299,15 @@ export interface QwenBackend {
   readonly excludedTools?: ReadonlySet<string>;
   /** The web address of a chat, for links in summaries and reports. */
   chatUrl?(chatId: string): string;
+  /**
+   * False when a chat cannot continue from an earlier reply (rewind then starts
+   * a new chat with the conversation so far). Default true.
+   */
+  readonly canBranch?: boolean;
+  /** False when chats cannot be cloned (a "fork" subagent then gets the conversation as text). Default true. */
+  readonly canFork?: boolean;
+  /** Deletes a web chat; without it, chats are deleted through the Qwen Web API. */
+  deleteChat?(chatId: string, signal?: AbortSignal): Promise<void>;
   checkAuthStatus(opts?: { createTabIfMissing?: boolean }): Promise<QwenAuthStatus>;
   listModels(forceRefresh?: boolean): Promise<QwenModelInfo[]>;
   createChat(modelId: string, chatType?: QwenChatType, projectId?: string): Promise<string>;

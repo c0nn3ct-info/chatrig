@@ -9,8 +9,9 @@ import net from "node:net";
 import { browserIdleMinutes, lastBrowserActivity } from "../browser/activity.js";
 import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import { quotaPort } from "../browser/daemon.js";
-import { currentAccount, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, listAccounts, validateAccountName } from "../config.js";
-import { BrowserQwenBackend, readCachedModelsSync } from "./browser-backend.js";
+import { currentAccount, currentProvider, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, listAccounts, validateAccountName } from "../config.js";
+import { readCachedModelsSync } from "./browser-backend.js";
+import { cliName, createBrowserBackend, serviceName } from "../backends.js";
 import { DirectQwenClient, USAGE_LIMIT_REQUESTS } from "./direct-client.js";
 import { buildUsageLimits, readLimitsCache, saveLimitsCache, toT3Quota, type QwenUsageLimits } from "./limits.js";
 import { parseChatRef } from "./accounts.js";
@@ -36,7 +37,8 @@ async function runningBrowserCdp(account: string): Promise<string | undefined> {
 }
 
 async function fetchLimits(account: string = DEFAULT_ACCOUNT): Promise<QwenUsageLimits | undefined> {
-  const direct = DirectQwenClient.load(undefined, account);
+  // Gemini Web has no browserless session: its limits come from a running Chrome only.
+  const direct = currentProvider() === "qwen" ? DirectQwenClient.load(undefined, account) : undefined;
   if (direct) {
     try {
       const limits = buildUsageLimits(await direct.accountServiceRequests(USAGE_LIMIT_REQUESTS));
@@ -50,12 +52,12 @@ async function fetchLimits(account: string = DEFAULT_ACCOUNT): Promise<QwenUsage
   }
   const cdpUrl = await runningBrowserCdp(account);
   if (!cdpUrl) return undefined;
-  const backend = new BrowserQwenBackend({ cdpUrl, account });
+  const backend = createBrowserBackend({ cdpUrl, account });
   try {
     // getUsageLimits writes the cache itself.
-    return await backend.getUsageLimits(AbortSignal.timeout(20_000));
+    return await backend.getUsageLimits?.(AbortSignal.timeout(20_000));
   } finally {
-    await backend.close().catch(() => {});
+    await backend.close?.().catch(() => {});
   }
 }
 
@@ -85,7 +87,7 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
       res.end(JSON.stringify(body));
     };
     if (req.method === "GET" && url.pathname === "/health") {
-      send(200, { ok: true, service: "qwen-web-quota" });
+      send(200, { ok: true, service: `${cliName()}-quota` });
       return;
     }
     if (req.method !== "GET" || url.pathname !== "/t3/quota") {
@@ -107,12 +109,17 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
         cache = readLimitsCache(account);
       }
       if (!cache) {
-        const login = account === DEFAULT_ACCOUNT ? "qwen-web login" : `qwen-web --account ${account} login`;
-        send(503, { error: `No Qwen Web limits yet for account "${account}". Run \`${login}\` and sign in.` });
+        const login = account === DEFAULT_ACCOUNT ? `${cliName()} login` : `${cliName()} --account ${account} login`;
+        send(503, { error: `No ${serviceName()} limits yet for account "${account}". Run \`${login}\` and sign in.` });
         return;
       }
       const modelNames = new Map(readCachedModelsSync(account).models.map((m) => [m.id, m.name] as [string, string]));
-      send(200, toT3Quota(cache.limits, { providerInstanceId: url.searchParams.get("instance") || undefined, account, modelNames }));
+      send(200, toT3Quota(cache.limits, {
+        providerInstanceId: url.searchParams.get("instance") || undefined,
+        account,
+        modelNames,
+        service: { id: cliName(), name: serviceName() },
+      }));
     })().catch((err: Error) => send(500, { error: err.message }));
   });
 }
@@ -216,7 +223,7 @@ export async function cleanupDeletedChats(opts: {
 
 async function runningBrowserBackend(account: string): Promise<QwenBackend | undefined> {
   const cdpUrl = await runningBrowserCdp(account);
-  return cdpUrl ? new BrowserQwenBackend({ cdpUrl, account }) : undefined;
+  return cdpUrl ? createBrowserBackend({ cdpUrl, account }) : undefined;
 }
 
 export function startQuotaServer(opts: QuotaServerOptions & { reapIdleBrowser?: boolean } = {}): Promise<{ server: http.Server; url: string }> {

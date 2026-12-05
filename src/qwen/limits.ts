@@ -183,8 +183,12 @@ const T3_POOL_LABELS: Record<string, string> = {
   image_generation: "Images",
   video_generation: "Video credits",
   task_assistant: "Agent & Deep Research",
+  gemini_5h: "5-hour window",
+  gemini_weekly: "This week",
 };
-const T3_POOL_ORDER = ["model_shared_usage", "daily_credits", "image_generation", "task_assistant", "video_generation"];
+/** T3 window kinds of pools that have a fixed rhythm. */
+const T3_POOL_KINDS: Record<string, T3QuotaWindow["kind"]> = { gemini_5h: "session", gemini_weekly: "weekly" };
+const T3_POOL_ORDER = ["gemini_5h", "gemini_weekly", "model_shared_usage", "daily_credits", "image_generation", "task_assistant", "video_generation"];
 const shortCount = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : String(n));
 
 /** Qwen Web limits in the shape of T3 Code's HTTP quota source response. */
@@ -194,6 +198,8 @@ export function toT3Quota(limits: QwenUsageLimits, opts: {
   account?: string;
   /** Model display names by id (e.g. qwen4-max: Qwen4-Max). */
   modelNames?: ReadonlyMap<string, string>;
+  /** The service, for the account's id and the fallback label (default Qwen Web). */
+  service?: { id: string; name: string };
   now?: number;
 } = {}): T3QuotaResponse {
   const now = opts.now ?? Date.now();
@@ -213,7 +219,7 @@ export function toT3Quota(limits: QwenUsageLimits, opts: {
       push({
         id: `pool:${pool.code}`,
         // T3 has no daily kind: pools that renew within two days count as "other".
-        kind: pool.resetAt && pool.resetAt - now > 2 * 86_400_000 ? "monthly" : "other",
+        kind: T3_POOL_KINDS[pool.code] ?? (pool.resetAt && pool.resetAt - now > 2 * 86_400_000 ? "monthly" : "other"),
         label: `${T3_POOL_LABELS[pool.code] ?? pool.label} ${shortCount(pool.balance)}/${shortCount(pool.total)}`,
         usedPercent: clampPercent(((pool.total - pool.balance) / pool.total) * 100),
         resetsAt: iso(pool.resetAt),
@@ -244,12 +250,13 @@ export function toT3Quota(limits: QwenUsageLimits, opts: {
       resetsAt: iso(limits.agent.resetAt),
     });
   }
-  const plan = limits.plan ? `${limits.plan.name} plan` : "Qwen Web";
+  const service = opts.service ?? { id: "qwen-web", name: "Qwen Web" };
+  const plan = limits.plan ? `${limits.plan.name}${/plan$/i.test(limits.plan.name) ? "" : " plan"}` : service.name;
   const named = opts.account && opts.account !== "default" ? opts.account : undefined;
   return {
     version: 1,
     accounts: [{
-      id: named ? `qwen-web-${named}` : "qwen-web",
+      id: named ? `${service.id}-${named}` : service.id,
       label: named ? `${named} · ${plan}` : plan,
       ...(opts.providerInstanceId ? { providerInstanceId: opts.providerInstanceId } : {}),
       windows,
