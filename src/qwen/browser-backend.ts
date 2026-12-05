@@ -146,6 +146,32 @@ function isChatInProgress(err: unknown): boolean {
   return err instanceof QwenApiError && err.message.includes("CHAT_IN_PROGRESS");
 }
 
+/**
+ * The harness marks its own chat.qwen.ai tab with this window.name (it survives
+ * navigation). Other chat.qwen.ai tabs in the same Chrome, opened by the person
+ * or by other tools, are never used while the marked tab exists: reloading such
+ * a tab would otherwise cut the harness's requests.
+ */
+const HARNESS_TAB_NAME = "qwen-web-harness";
+const markedTabs = new WeakSet<Page>();
+
+export async function findQwenTab(pages: Page[], accept: (url: string) => boolean = () => true): Promise<Page | undefined> {
+  const candidates = pages.filter((p) => !p.isClosed() && p.url().startsWith(DEFAULT_QWEN_ORIGIN) && accept(p.url()));
+  if (candidates.length <= 1) return candidates[0];
+  for (const page of candidates) {
+    if (markedTabs.has(page)) return page;
+    const name = await page.evaluate(() => window.name).catch(() => "");
+    if (name === HARNESS_TAB_NAME) return page;
+  }
+  return candidates[0];
+}
+
+async function markQwenTab(page: Page): Promise<void> {
+  if (markedTabs.has(page)) return;
+  await page.evaluate((name) => { window.name = name; }, HARNESS_TAB_NAME).catch(() => {});
+  markedTabs.add(page);
+}
+
 export class BrowserQwenBackend implements QwenBackend {
   readonly kind = "browser" as const;
 
@@ -195,12 +221,10 @@ export class BrowserQwenBackend implements QwenBackend {
     const pages = context.pages();
     const isAuthPath = (u: string) => /\/(login|auth|signin|register|verify)/i.test(u);
 
-    let candidate = pages.find(
-      (p) => !p.isClosed() && p.url().startsWith(DEFAULT_QWEN_ORIGIN) && !isAuthPath(p.url()),
-    );
+    let candidate = await findQwenTab(pages, (u) => !isAuthPath(u));
 
     if (!candidate && !opts?.createIfOnlyAuthPage) {
-      candidate = pages.find((p) => !p.isClosed() && p.url().startsWith(DEFAULT_QWEN_ORIGIN));
+      candidate = await findQwenTab(pages);
     }
 
     const isFreshNavigation = !candidate;
@@ -230,6 +254,7 @@ export class BrowserQwenBackend implements QwenBackend {
     } catch (err) {
       throw await this.showWindowForUser(err as Error, candidate.url());
     }
+    await markQwenTab(candidate);
     await this.saveSession(context, candidate).catch(() => {});
     return { context, page: candidate };
   }
@@ -616,7 +641,7 @@ export class BrowserQwenBackend implements QwenBackend {
     if (!context) {
       context = await acquired.browser.newContext();
     }
-    let page = context.pages().find((p) => !p.isClosed() && p.url().startsWith(DEFAULT_QWEN_ORIGIN));
+    let page = await findQwenTab(context.pages());
     if (!page) {
       page = await context.newPage();
       await page.goto(`${DEFAULT_QWEN_ORIGIN}/`, {
@@ -624,6 +649,7 @@ export class BrowserQwenBackend implements QwenBackend {
         timeout: 30_000,
       });
     }
+    await markQwenTab(page);
     await page.bringToFront().catch(() => {});
     return { cdpUrl: acquired.cdpUrl, url: page.url() };
   }
@@ -636,7 +662,7 @@ export class BrowserQwenBackend implements QwenBackend {
       if (!context) {
         return { authenticated: false, reason: "No browser context open." };
       }
-      let page = context.pages().find((p) => !p.isClosed() && p.url().startsWith(DEFAULT_QWEN_ORIGIN));
+      let page = await findQwenTab(context.pages());
       if (!page) {
         if (!createTabIfMissing) {
           return {
