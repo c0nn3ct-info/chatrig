@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { currentProvider } from "../config.js";
 import os from "node:os";
 import path from "node:path";
 
@@ -7,6 +8,11 @@ import path from "node:path";
 // comes last and wins on conflicts.
 
 export const INSTRUCTION_FILE_NAMES = ["AGENTS.md", "QWEN.md"];
+
+/** Instruction files of the running provider: AGENTS.md and the service's own file. */
+export function instructionFileNames(): string[] {
+  return currentProvider() === "gemini" ? ["AGENTS.md", "GEMINI.md"] : INSTRUCTION_FILE_NAMES;
+}
 const MAX_FILE_BYTES = 20 * 1024;
 const MAX_TOTAL_BYTES = 48 * 1024;
 
@@ -42,7 +48,7 @@ function searchDirectories(cwd: string): string[] {
 export function loadInstructionFiles(cwd: string): InstructionFile[] {
   const candidates = [
     ...globalInstructionFiles(),
-    ...searchDirectories(cwd).flatMap((dir) => INSTRUCTION_FILE_NAMES.map((name) => path.join(dir, name))),
+    ...searchDirectories(cwd).flatMap((dir) => instructionFileNames().map((name) => path.join(dir, name))),
   ];
   const files: InstructionFile[] = [];
   const seen = new Set<string>();

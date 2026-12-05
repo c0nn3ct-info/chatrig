@@ -30,14 +30,18 @@ gemini-web chats                # the account's chat list
 
 | ID | In the model picker | Note |
 | --- | --- | --- |
-| `gemini-auto` (default) | Auto | Gemini picks the model per request; signed out this is often a Flash-Lite model, which may ignore the tool protocol |
-| `gemini-4-hydrogen` | 4 Hydrogen | Needs a signed-in account |
-| `gemini-4-neon` | 4 Neon | Needs a Google AI plan |
-| `gemini-4-carbon` | 4 Carbon | Needs a Google AI plan |
+| `gemini-auto` (default) | Auto | Gemini picks the model per request (Flash-Lite, Hydrogen, ...); the only model a free account can choose |
+| `gemini-4-hydrogen` | 4 Hydrogen | Needs a paid Google AI plan to choose explicitly |
+| `gemini-4-neon` | 4 Neon | Needs a paid Google AI plan |
+| `gemini-4-carbon` | 4 Carbon | Needs a paid Google AI plan |
 
-A model the account cannot use fails with a clear error instead of silently falling back to Auto.
+A model the account cannot choose fails with a clear error (Gemini offers an upgrade instead) rather than silently falling back to Auto. On a free account the light models Auto often picks follow the tool protocol less reliably; they sometimes answer from their own tools (for example draw an image themselves) instead of calling the harness's.
 
 `--thinking` (and the Thinking option in T3 Code) sets the picker's thinking level: `enabled` is High, `disabled` is Low, and `auto` (the Gemini default) keeps the level chosen in the web app. High uses the usage limits faster.
+
+## Instructions
+
+Project instructions come from `AGENTS.md` and `GEMINI.md` (instead of `QWEN.md`), from the repository root down to the working directory.
 
 ## Tools
 

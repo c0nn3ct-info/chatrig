@@ -498,7 +498,7 @@ export function builtinToolSpecs(): ToolSpec[] {
         // The shared tools' wording, names and parameter notes, for Gemini.
         : JSON.parse(JSON.stringify(t)
           .replace(/Qwen Web/g, "Gemini Web").replace(/chat\.qwen\.ai/g, "gemini.google.com").replace(/\bQwen\b/g, "Gemini")
-          .replace(/qwen_web/g, "gemini_web").replace(/ask_qwen/g, "ask_gemini")) as ToolSpec)),
+          .replace(/qwen_web/g, "gemini_web").replace(/ask_qwen/g, "ask_gemini").replace(/QWEN\.md/g, "GEMINI.md")) as ToolSpec)),
     ...GEMINI_TOOL_SPECS,
     ...GEMINI_ACCOUNT_TOOL_SPECS,
   ];

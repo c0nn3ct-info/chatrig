@@ -6,6 +6,7 @@ import { AgentSession } from "../src/agent/session.js";
 import { GeminiReplyStream, decodeReplyPayload, isCannedReply } from "../src/gemini/frames.js";
 import { geminiChatUrl, GEMINI_MODELS } from "../src/gemini/backend.js";
 import { currentProvider, getDefaultModelId, harnessRoot } from "../src/config.js";
+import { instructionFileNames } from "../src/agent/instructions.js";
 import {
   MockQwenBackend,
   type QwenStreamCallbacks,
@@ -136,6 +137,7 @@ it("selects the provider from QWEN_WEB_PROVIDER, with its own home and default m
   process.env.QWEN_WEB_PROVIDER = "gemini";
   expect(harnessRoot()).toBe(path.join(os.homedir(), ".qwen-browser-harness", "providers", "gemini"));
   expect(getDefaultModelId()).toBe("gemini-auto");
+  expect(instructionFileNames()).toEqual(["AGENTS.md", "GEMINI.md"]);
   process.env.QWEN_WEB_PROVIDER = "other";
   expect(() => currentProvider()).toThrow(/Unknown provider/);
 });
