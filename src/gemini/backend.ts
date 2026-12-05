@@ -12,9 +12,10 @@ import {
   runBrowserAction,
   type BrowserActionResult,
 } from "../qwen/browser-tool.js";
-import { currentAccount, getHarnessPaths, type QwenModelInfo } from "../config.js";
+import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, type QwenModelInfo } from "../config.js";
 import { AuthRequiredError, QWEN_LIMIT_REACHED_PREFIX, QwenApiError } from "../errors.js";
 import { saveLimitsCache, type QwenUsageLimits } from "../qwen/limits.js";
+import { UsageLedger, type UsageRecord } from "../qwen/usage-ledger.js";
 import { geminiLimitReached, parseGeminiUsage, usageQueryPath } from "./limits.js";
 import type {
   QwenAuthStatus,
@@ -424,6 +425,12 @@ export class GeminiBackend implements QwenBackend {
   // ---------- QwenBackend ----------
 
   async checkAuthStatus(): Promise<QwenAuthStatus> {
+    // While Google's sign-in is open (gemini-web login), do not open Gemini next to it.
+    const acquired = await this.ensureBrowser();
+    const pages = acquired.browser.contexts()[0]?.pages().filter((p) => !p.isClosed()) ?? [];
+    if (!pages.some((p) => p.url().startsWith(GEMINI_ORIGIN)) && pages.some((p) => /accounts\.google\.com/.test(p.url()))) {
+      return { authenticated: false, reason: signInMessage() };
+    }
     const { page } = await this.ensurePage();
     if (/accounts\.google\.com/.test(page.url())) return { authenticated: false, reason: signInMessage() };
     const state = await page.evaluate(() => ({
@@ -485,9 +492,27 @@ export class GeminiBackend implements QwenBackend {
 
   async streamTurn(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {
     // One tab serves every turn, so turns of parallel sessions take turns.
-    const run = this.queue.then(() => this.streamTurnOnce(params, callbacks, signal));
+    const run = this.queue.then(async () => {
+      const result = await this.streamTurnOnce(params, callbacks, signal);
+      if (!result.aborted) {
+        // Gemini reports no token counts: the statistics count requests.
+        const kind = params.webTool ?? params.chatType ?? "t2t";
+        try {
+          new UsageLedger(path.join(getHarnessPaths().home, "usage.ndjson")).record(params.model, kind, undefined, Date.now(), this.account);
+        } catch {
+          // statistics are best effort
+        }
+      }
+      return result;
+    });
     this.queue = run.catch(() => {});
     return run;
+  }
+
+  /** Local record of this machine's Gemini Web requests, for usage statistics. */
+  readUsage(sinceMs = 0): UsageRecord[] {
+    return new UsageLedger(path.join(getHarnessPaths().home, "usage.ndjson")).read(sinceMs)
+      .filter((r) => (r.account ?? DEFAULT_ACCOUNT) === this.account);
   }
 
   private async streamTurnOnce(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {

@@ -19,6 +19,7 @@ import { AccountPool, backendAccount, chatRef, parseChatRef } from "../qwen/acco
 import { executeClientTerminal } from "./terminal.js";
 import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import {
+  currentProvider,
   DEFAULT_PERMISSION_MODE,
   getCdpUrlOverride,
   getDefaultModelId,
@@ -76,7 +77,7 @@ function availableCommands(cwd: string): acp.AvailableCommand[] {
   const custom = loadCustomCommands(cwd)
     .filter((c) => !BUILTIN_COMMAND_NAMES.has(c.name))
     .map((c) => ({ name: c.name, description: c.description, ...(c.argumentHint ? { input: { hint: c.argumentHint } } : {}) }));
-  return [...ACP_COMMANDS, ...custom];
+  return [...providerCommands(), ...custom];
 }
 
 const ACP_COMMANDS: acp.AvailableCommand[] = [
@@ -122,6 +123,23 @@ function makeFileTracer(file: string): (event: Record<string, unknown>) => void 
   };
 }
 
+/** Commands for Qwen Web features that other providers do not have. */
+const QWEN_ONLY_COMMANDS = new Set(["image-model", "video-model", "web-mode", "search", "projects", "project", "project-new"]);
+
+/** The slash commands of the provider this process runs, worded for its service. */
+function providerCommands(): acp.AvailableCommand[] {
+  if (currentProvider() === "qwen") return ACP_COMMANDS;
+  const service = serviceName();
+  return ACP_COMMANDS
+    .filter((c) => !QWEN_ONLY_COMMANDS.has(c.name))
+    .map((c) => {
+      const description = c.name === "limits"
+        ? "Show the plan and the 5-hour and weekly usage windows."
+        : c.name === "models" ? "List the chat models." : c.description.replace(/Qwen Web/g, service);
+      return { ...c, description };
+    });
+}
+
 const BUILTIN_COMMAND_NAMES = new Set(ACP_COMMANDS.filter((c) => c.name !== "review").map((c) => c.name));
 
 function redirectConsoleToStderr(): void {
@@ -151,6 +169,30 @@ function mergeCurrentModel(models: QwenModelInfo[], currentModel: string): QwenM
     },
     ...models,
   ];
+}
+
+/** Config options of Qwen Web features that other providers do not have. */
+const QWEN_ONLY_OPTIONS = new Set(["image_model", "web_mode", "video_model", "project", "search"]);
+
+/** The session options for a provider other than Qwen Web, worded for its service. */
+function providerConfigOptions(options: acp.SessionConfigOption[]): acp.SessionConfigOption[] {
+  const service = serviceName();
+  return options.filter((o) => !QWEN_ONLY_OPTIONS.has(o.id)).map((o) => {
+    if (o.id === "model") return { ...o, description: `${service} model` };
+    if (o.id === "chat") return { ...o, description: `Continue an existing ${service} chat or start a new one` };
+    if (o.id === "thinking" && o.type === "select") {
+      return {
+        ...o,
+        description: "Thinking level in the Gemini model picker",
+        options: [
+          { value: "enabled", name: "High", description: "Extra thorough; uses more of the usage limits" },
+          { value: "auto", name: "Account setting", description: "Keep the level chosen in the web app" },
+          { value: "disabled", name: "Low", description: "Fast and efficient" },
+        ],
+      } as acp.SessionConfigOption;
+    }
+    return o;
+  });
 }
 
 function buildConfigOptions(
@@ -200,7 +242,7 @@ function buildConfigOptions(
       description: [c.chatType, updated].filter(Boolean).join(" · "),
     });
   }
-  return [
+  const options: acp.SessionConfigOption[] = [
     {
       id: "model",
       name: "Model",
@@ -326,6 +368,7 @@ function buildConfigOptions(
       ],
     },
   ];
+  return currentProvider() === "qwen" ? options : providerConfigOptions(options);
 }
 
 function buildSessionModeState(currentMode: AgentPermissionMode): acp.SessionModeState {

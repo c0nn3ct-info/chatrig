@@ -62,6 +62,10 @@ Check it with:
 curl http://127.0.0.1:8788/t3/quota?instance=qwen_web
 ```
 
+## Gemini Web
+
+Add a second Local ACP provider for Gemini Web: executable `bin/gemini-web` (or `qwen-web` with the arguments `--provider gemini acp`), arguments `acp`, display name `Gemini Web`. Its usage bars come from the Gemini helper daemon: add an HTTP usage source with the URL `http://127.0.0.1:8789/t3/quota?instance=<provider id>`. The 5-hour window shows as a session bar and the weekly cap as a weekly bar. See [Gemini Web](./gemini.md).
+
 ## Tools from T3
 
 MCP servers that T3 passes to the session are connected when it is created. The agent can use the tools T3 gives the thread, for example `mcp__t3-code__orchestrator_capabilities` to see available agents and `mcp__t3-code__delegate_task` to delegate a task; T3 checks permissions on every call.

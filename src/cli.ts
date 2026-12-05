@@ -27,7 +27,7 @@ import {
 import { AuthRequiredError, VerificationRequiredError } from "./errors.js";
 import { OpenAiProxyServer } from "./openai/server.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "./qwen/browser-backend.js";
-import { cliName, createBrowserBackend } from "./backends.js";
+import { cliName, createBrowserBackend, serviceName } from "./backends.js";
 import { GeminiBackend } from "./gemini/backend.js";
 import { IMAGE_MODELS, MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
 import { VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type WebMode } from "./qwen/web-modes.js";
@@ -380,6 +380,7 @@ async function openToad(opts: {
   for (const [flag, value] of settings) {
     if (value) agentArgs.push(flag, value);
   }
+  if (currentProvider() !== "qwen") agentArgs.push("--provider", currentProvider());
   if (currentAccount() !== DEFAULT_ACCOUNT) agentArgs.push("--account", currentAccount());
   if (!accountFailoverEnabled()) agentArgs.push("--no-account-failover");
   if (opts.search) agentArgs.push("--search");
@@ -387,7 +388,7 @@ async function openToad(opts: {
   if (opts.continueLatest) agentArgs.push("--continue");
   agentArgs.push("acp");
   const command = agentArgs.map((value) => "'" + value.replaceAll("'", "'\"'\"'") + "'").join(" ");
-  const title = currentAccount() === DEFAULT_ACCOUNT ? "Qwen Web" : `Qwen Web (${currentAccount()})`;
+  const title = currentAccount() === DEFAULT_ACCOUNT ? serviceName() : `${serviceName()} (${currentAccount()})`;
   const args = ["acp", "--title", title, "--project-dir", cwd, command];
   const status = await new Promise<number>((resolve, reject) => {
     const child = spawn("toad", args, { cwd, stdio: "inherit" });
@@ -423,10 +424,10 @@ async function main(): Promise<void> {
   const program = new Command();
   program
     .name(cliName())
-    .description("Qwen Web browser-backed coding agent harness (CLI, T3 Code ACP provider, OpenAI proxy)")
+    .description(`${serviceName()} browser-backed coding agent harness (CLI, T3 Code ACP provider, OpenAI proxy)`)
     .version("0.1.0")
     .option("-p, --print <prompt>", "Run one-shot prompt non-interactively and exit")
-    .option("-m, --model <model>", "Qwen Web model id", getDefaultModelId())
+    .option("-m, --model <model>", `${serviceName()} model id`, getDefaultModelId())
     .option("--thinking <mode>", "Thinking mode: enabled | auto | disabled (Gemini: High | the account's setting | Low)", currentProvider() === "gemini" ? "auto" : "enabled")
     .option("--search", "Enable Qwen Web auto_search", false)
     .option(
@@ -517,7 +518,7 @@ async function main(): Promise<void> {
         }
       }
 
-      console.log(pc.bold("Qwen Browser Harness Status"));
+      console.log(pc.bold(`${serviceName()} Browser Harness Status`));
       console.log(`Account:        ${paths.account}${listAccounts().length > 1 ? `  (of ${listAccounts().join(", ")}; failover ${accountFailoverEnabled() ? "on" : "off"})` : ""}`);
       console.log(`Harness home:   ${paths.home}`);
       console.log(`Chrome profile: ${paths.chromeProfileDir}`);
@@ -536,10 +537,10 @@ async function main(): Promise<void> {
       console.log(pc.bold("T3 Code Local ACP Provider Setup:"));
       console.log("  Settings -> Providers -> Add provider -> Show more -> Local ACP command");
       // dist/cli.js -> bin/qwen-web, the launcher T3 should run.
-      const launcher = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "qwen-web");
+      const launcher = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", cliName());
       console.log(`  Executable:   ${launcher}`);
       console.log(`  Arguments:    acp`);
-      console.log(`  Display Name: Qwen Web`);
+      console.log(`  Display Name: ${serviceName()}`);
     });
 
   program
