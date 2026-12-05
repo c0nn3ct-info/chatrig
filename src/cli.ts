@@ -837,7 +837,7 @@ async function main(): Promise<void> {
         console.log(pc.green(`OpenAI-compatible proxy listening at ${info.baseUrl}`));
         console.log(
           pc.dim(
-            `Qwen Code example: export OPENAI_BASE_URL=${info.baseUrl} OPENAI_API_KEY=qwen-web OPENAI_MODEL=${cmdOpts.model ?? getDefaultModelId()}`,
+            `Client example: export OPENAI_BASE_URL=${info.baseUrl} OPENAI_API_KEY=${cliName()} OPENAI_MODEL=${cmdOpts.model ?? getDefaultModelId()}`,
           ),
         );
 

@@ -145,9 +145,18 @@ export function stripImagePlaceholders(text: string): string {
 /** Source markers Gemini puts into replies about attached files ("[cite: 1]", "[cite_start]"). */
 const CITATION_MARKER = /\s?\[cite(?:_start|_end)?(?::\s*[\d,\s]+)?\]/g;
 
-/** Reply text as the web app shows it, without citation markers. */
+/** Links the web app replaces with a card, image, video or other rich content. */
+const CONTENT_PLACEHOLDER = /\n?https?:\/\/googleusercontent\.com\/[a-z_]+_content\/\d+[^\s]*/g;
+
+/**
+ * Links Gemini makes of bare URLs ("[https://x](https://x)"). They break URLs
+ * inside tool calls and code, so they are turned back into the plain URL.
+ */
+const AUTOLINK = /\[((?:https?|mailto):[^\]\s]+)\]\(\1\)/g;
+
+/** Reply text as the model wrote it: no citation markers, rich-content placeholders or autolinks. */
 export function cleanReplyText(text: string): string {
-  return text.replace(CITATION_MARKER, "");
+  return text.replace(CITATION_MARKER, "").replace(CONTENT_PLACEHOLDER, "").replace(AUTOLINK, "$1");
 }
 
 /** Decodes one base64 reply payload, or returns undefined for other messages. */

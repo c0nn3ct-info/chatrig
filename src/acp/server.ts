@@ -758,7 +758,7 @@ async function runSlashCommand(
     record.chats = await listWorkspaceChats(record.session.backend, record.session.projectId, signal);
     publishConfig(record, client);
     return record.chats.slice(0, 20).map((chat, index) => `${index + 1}. ${chat.title} (${chat.id})`).join("\n")
-      || "No Qwen Web chats found.";
+      || `No ${serviceName()} chats found.`;
   }
   if (command.name === "projects") {
     const backend = record.session.backend;
@@ -784,17 +784,17 @@ async function runSlashCommand(
   }
   if (command.name === "limits") {
     const backend = record.session.backend;
-    if (!backend.getUsageLimits) return "This backend cannot read Qwen Web limits.";
+    if (!backend.getUsageLimits) return `This backend cannot read ${serviceName()} limits.`;
     try {
       return formatLimits(await backend.getUsageLimits(signal));
     } catch (err) {
-      return `Could not read Qwen Web limits: ${(err as Error).message}`;
+      return `Could not read ${serviceName()} limits: ${(err as Error).message}`;
     }
   }
   if (command.name === "compact") {
     try {
       const summary = await record.session.compactNow(signal);
-      return `Compacted. The next request starts a new Qwen Web chat with this summary:\n\n${summary}`;
+      return `Compacted. The next request starts a new ${serviceName()} chat with this summary:\n\n${summary}`;
     } catch (err) {
       return (err as Error).message;
     }
@@ -1077,7 +1077,7 @@ export function createAcpAgentApp(opts: {
       try {
         if (!resume && opts.continueLatest) resume = (await backend.listChats?.())?.[0]?.id;
         if (resume) await record.session.attachChat(resume, opts.webMode);
-        else if (opts.continueLatest) throw acp.RequestError.invalidParams(undefined, "No existing Qwen Web chats found.");
+        else if (opts.continueLatest) throw acp.RequestError.invalidParams(undefined, `No existing ${serviceName()} chats found.`);
         await loadWorkspaceChoices(record, signal);
         signal.throwIfAborted();
         save(record);
@@ -1102,7 +1102,7 @@ export function createAcpAgentApp(opts: {
       const known = new Set([...all.map(({ id }) => id), ...saved.map(({ entry }) => entry.state.chatId)]);
       const local = page === 1 ? saved.map(({ id, entry }) => ({
         sessionId: id, cwd: entry.cwd, updatedAt: entry.updatedAt,
-        title: entry.state.checkpoints[0]?.prompt ?? "New Qwen Web chat",
+        title: entry.state.checkpoints[0]?.prompt ?? `New ${serviceName()} chat`,
       })) : [];
       let web: QwenChatSummary[];
       try {
@@ -1468,7 +1468,7 @@ export function createAcpAgentApp(opts: {
             sessionUpdate: "agent_message_chunk",
             content: {
               type: "text",
-              text: `\n\n**Qwen Web Login / Verification Required**\n\n${err.message}\n\nRun \`qwen-web login\` in your terminal (or complete sign-in/verification directly in the Chrome window), then retry your message.\n`,
+              text: `\n\n**${serviceName()} Login / Verification Required**\n\n${err.message}\n\nRun \`${cliName()} login\` in your terminal (or complete sign-in/verification directly in the Chrome window), then retry your message.\n`,
             },
           });
           await record.notifyChain;
@@ -1482,8 +1482,8 @@ export function createAcpAgentApp(opts: {
           content: {
             type: "text",
             text: isQwenOverloaded(err)
-              ? "\n\n**Qwen Web is still overloaded after several retries.** Send the request again in a minute; the conversation continues from the last reply.\n"
-              : `\n\n**Qwen Web error:** ${(err as Error).message}\n`,
+              ? `\n\n**${serviceName()} is still overloaded after several retries.** Send the request again in a minute; the conversation continues from the last reply.\n`
+              : `\n\n**${serviceName()} error:** ${(err as Error).message}\n`,
           },
         });
         await record.notifyChain;
