@@ -145,6 +145,51 @@ export function geminiChatUrl(chatId: string): string {
 /** A turn's parameters inside the backend. */
 type GeminiTurnParams = TurnParams & { retriedCanned?: boolean };
 
+/** How long a task step may run before the harness stops waiting for it. */
+const TASK_MS = 30 * 60_000;
+
+interface TaskState {
+  chatId?: string;
+  /** Replies in the chat. */
+  responses: number;
+  /** The status line of the last reply's task ("Complete", "Waiting for your input", ...). */
+  status: string;
+  ended: boolean;
+  waiting: boolean;
+  options: string[];
+  question: string;
+  /** The last reply's text, without its step list. */
+  text: string;
+}
+
+/** Reads the task state of the open chat from the page (see TaskState). */
+const TASK_STATE_JS = String.raw`(() => {
+  const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const resp = [...document.querySelectorAll('model-response')];
+  const last = resp[resp.length - 1];
+  const footer = last && last.querySelector('remy-goal-status-footer');
+  const statusEl = footer && footer.querySelector('.processing-state-text');
+  const status = statusEl ? (statusEl.innerText || '').trim() : '';
+  const header = footer && footer.querySelector('[class*="status-"]');
+  const cls = header ? String(header.className) : '';
+  const waiting = /waiting for (your )?input|needs your input/i.test(status);
+  const ended = !waiting && (/status-(done|error|fail|cancel|stop)/.test(cls) || /^(complete|completed|done|stopped|failed|cancell?ed|couldn)/i.test(status));
+  const skip = /^(copy|share|more|redo|listen|show|hide|good|bad|edit|sources|take over|stop|regenerate|retry)/i;
+  const buttons = last ? [...last.querySelectorAll('button')].filter((b) => vis(b) && !b.closest('spark-thinking-steps') && !b.closest('remy-goal-status-footer')) : [];
+  const options = waiting ? buttons.map((b) => (b.innerText || '').trim()).filter((t) => t && t.length <= 40 && !/\n/.test(t) && !skip.test(t)) : [];
+  let question = '';
+  if (options.length) {
+    let el = buttons.find((b) => (b.innerText || '').trim() === options[0]);
+    while (el && el !== last && (el.innerText || '').length < options.join(' ').length + 30) el = el.parentElement;
+    if (el) question = options.reduce((t, o) => t.split(o).join(' '), el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+  }
+  let text = '';
+  const msg = last && last.querySelector('message-content');
+  if (msg) text = msg.innerText || '';
+  const id = (location.pathname.match(/\/app\/([a-f0-9]+)/) || [])[1];
+  return { chatId: id ? 'c_' + id : undefined, responses: resp.length, status, ended, waiting, options, question, text };
+})()`;
+
 interface TurnState {
   startedAt: number;
   /** When the last frame of this reply arrived (or the turn started). */
@@ -877,7 +922,8 @@ export class GeminiBackend implements ChatBackend {
       const result = await this.streamTurnOnce(lane, params, callbacks, signal);
       if (!result.aborted && result.chatId) {
         try {
-          result.usage = this.estimateUsage(result.chatId, params.content, result.answer, params.chatId);
+          // A new chat replaces its provisional id; a tool's chat of its own (task, video) keeps the session's chat apart.
+          result.usage = this.estimateUsage(result.chatId, params.content, result.answer, params.chatId.startsWith(NEW_CHAT_PREFIX) ? params.chatId : undefined);
           callbacks.onUsage?.(result.usage);
         } catch {
           // best effort
@@ -967,6 +1013,7 @@ export class GeminiBackend implements ChatBackend {
     callbacks: TurnCallbacks,
     signal?: AbortSignal,
   ): Promise<TurnResult> {
+    if (params.webTool === "task" && params.taskAnswer !== undefined) return this.answerTask(page, cdp, params, callbacks, signal);
     // Task mode is offered only on a new chat: a task runs in a chat of its own.
     await this.openChat(page, params.webTool === "task" ? `${NEW_CHAT_PREFIX}task` : params.chatId);
     if (params.temporary && params.chatId.startsWith(NEW_CHAT_PREFIX)) await this.useTemporaryChat(cdp, page);
@@ -1027,11 +1074,85 @@ export class GeminiBackend implements ChatBackend {
       }
       if (params.webTool === "video") return await this.followVideo(turn, (fn) => { wake = fn; }, params, callbacks, signal);
       const first = await this.collectReply(page, turn, params, callbacks, signal, (fn) => { wake = fn; }, stallMs);
+      if (taskMode && !first.aborted) return await this.followTask(page, first, undefined, signal);
       if (params.webTool !== "deep_research" || first.aborted) return first;
       return await this.startResearch(page, cdp, params, callbacks, signal, first);
     } finally {
       lane.turn = undefined;
     }
+  }
+
+  /**
+   * The state of the task in the chat open in `page`, from its last reply: the
+   * status line ("Working", "Waiting for your input", "Complete") and, when
+   * the task waits, its question and the options it offers.
+   */
+  private async taskState(page: Page): Promise<TaskState> {
+    return await page.evaluate(TASK_STATE_JS).catch(() => ({ responses: 0, status: "", ended: false, waiting: false, options: [], question: "", text: "" })) as TaskState;
+  }
+
+  /**
+   * Follows a task until it ends or waits for the person: Gemini's agent keeps
+   * working after its first reply and shows its progress in the page.
+   * `answered` is the waiting state the person just answered.
+   */
+  private async followTask(page: Page, first: TurnResult, answered?: TaskState, signal?: AbortSignal): Promise<TurnResult> {
+    const deadline = Date.now() + TASK_MS;
+    const quietUntil = Date.now() + 30_000;
+    let state = await this.taskState(page);
+    while (Date.now() < deadline) {
+      signal?.throwIfAborted();
+      // After an answer, only a later reply or another question counts.
+      const moved = !answered || state.responses > answered.responses || state.question !== answered.question || !state.waiting;
+      if (moved && (state.waiting || state.ended)) break;
+      // A reply without a task status line after a while: Gemini answered without starting a task.
+      if (!answered && !state.status && Date.now() > quietUntil) return first;
+      await sleep(2_500);
+      state = await this.taskState(page);
+    }
+    // The question card's buttons are listed below as options.
+    const text = cleanReplyText(state.text.split("\n").filter((l) => !state.options.includes(l.trim())).join("\n").trim()) || first.answer;
+    const lines = [text];
+    if (state.waiting) {
+      lines.push(
+        "",
+        `Gemini's task is waiting for an answer${state.question ? `: ${state.question}` : "."}`,
+        ...(state.options.length ? [`Options: ${state.options.join(" | ")}`] : []),
+        `To answer, call gemini_web with tool "task", chat "${first.chatId}" and answer (one of the options, or text).`,
+      );
+    } else if (!state.ended) {
+      lines.push("", `The task is still running (${state.status || "no status"}); see ${geminiChatUrl(first.chatId)}.`);
+    }
+    return { ...first, answer: lines.join("\n") };
+  }
+
+  /** Answers the question a waiting task asked: clicks the offered option, or sends the text. */
+  private async answerTask(page: Page, cdp: CDPSession, params: GeminiTurnParams, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
+    const chatId = params.taskChatId?.trim();
+    if (!chatId) throw new WebChatError("Answering a task needs the task's chat id.");
+    await this.openChat(page, chatId.startsWith("c_") ? chatId : `c_${chatId}`);
+    await this.waitFor(page, `document.querySelector('model-response remy-goal-status-footer')`, 20_000);
+    await sleep(1_500);
+    const before = await this.taskState(page);
+    if (!before.waiting) {
+      throw new WebChatError(`The task in ${chatId} is not waiting for an answer (${before.status || "no status"}).`);
+    }
+    const answer = (params.taskAnswer ?? "").trim();
+    const option = before.options.find((o) => o.toLowerCase() === answer.toLowerCase());
+    if (option) {
+      const button = `[...(document.querySelectorAll('model-response')[document.querySelectorAll('model-response').length - 1] || document).querySelectorAll('button')].find(b => (b.innerText || '').trim() === ${JSON.stringify(option)} && b.offsetWidth > 0)`;
+      await this.click(cdp, page, button, option);
+    } else {
+      if (!answer) throw new WebChatError(`Answer with one of: ${before.options.join(", ")}.`);
+      await this.click(cdp, page, `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`, "the prompt box");
+      await sleep(150);
+      await cdp.send("Input.insertText", { text: answer });
+      if (!(await this.waitFor(page, FIND.send, 5_000))) throw new WebChatError("Gemini Web: the send button did not appear.");
+      await this.send(cdp, page);
+    }
+    callbacks.onNotice?.(`Answered the task: ${option ?? answer.slice(0, 80)}`);
+    const base: TurnResult = { chatId: before.chatId || (chatId.startsWith("c_") ? chatId : `c_${chatId}`), thought: "", answer: "" };
+    return this.followTask(page, base, before, signal);
   }
 
   /**
@@ -1375,7 +1496,12 @@ export class GeminiBackend implements ChatBackend {
     if (!this.chatTitles.has(chatId)) await this.listChats().catch(() => []);
     const parsed = parseChatHistory(chatId, payload, this.chatTitles.get(chatId) ?? "");
     // Sessions continue with a harness model id, not the name Gemini shows.
-    const history = { ...parsed, models: [...new Set(parsed.models.map(geminiModelId))] };
+    const history = {
+      ...parsed,
+      models: [...new Set(parsed.models.map(geminiModelId))],
+      // Replies carry the web app's placeholders and citation marks; read them as the reply text.
+      messages: parsed.messages.map((m) => (m.role === "assistant" ? { ...m, content: cleanReplyText(m.content) } : m)),
+    };
     if (history.messages.length === 0 && !opts?.olderCursor) throw new WebChatError(`Gemini chat ${chatId} was not found.`);
     return history;
   }

@@ -428,7 +428,7 @@ const GEMINI_TOOL_SPECS: ToolSpec[] = [
     name: "gemini_web",
     kind: "execute",
     description:
-      "Run a Gemini web app tool inside this chat: search (Google Search grounding), deep_research (multi-step web research report, takes minutes), canvas (a document or code canvas), video (Veo video generation), music (music generation), learning (Guided Learning), task (Gemini's own agent for multi-step tasks on the web and the account's apps; needs a one-time consent in the web app). Generated media are downloaded to local files. For local workspace actions use the local tools.",
+      "Run a Gemini web app tool inside this chat: search (Google Search grounding), deep_research (multi-step web research report, takes minutes), canvas (a document or code canvas), video (Veo video generation), music (music generation), learning (Guided Learning), task (Gemini's own agent for multi-step tasks on the web and the account's apps; needs a one-time consent in the web app). A task can stop to ask for permission or input; the result then lists its question and options, and you answer with tool \"task\", the task's chat and answer (prefer one-time permissions such as \"Allow once\" unless the user asked for more). Generated media are downloaded to local files. For local workspace actions use the local tools.",
     parameters: {
       type: "object",
       properties: {
@@ -436,8 +436,10 @@ const GEMINI_TOOL_SPECS: ToolSpec[] = [
         prompt: { type: "string" },
         images: { type: "array", items: { type: "string" }, description: "Local input image paths to attach." },
         path: { type: "string", description: "Local directory for generated media (defaults to gemini-media/ inside cwd)." },
+        chat: { type: "string", description: "task only: the chat of a waiting task, to answer it." },
+        answer: { type: "string", description: "task only: the answer to a waiting task's question: one of its options or text." },
       },
-      required: ["tool", "prompt"],
+      required: ["tool"],
     },
   },
   {
@@ -1586,7 +1588,10 @@ async function geminiWebTool(
     return { ok: false, output: `Error: tool must be one of ${GEMINI_WEB_TOOLS.join(", ")}.` };
   }
   const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
-  if (!prompt) return { ok: false, output: "Error: 'prompt' is required." };
+  const answer = tool === "task" && typeof args.answer === "string" ? args.answer.trim() : "";
+  const taskChat = typeof args.chat === "string" ? args.chat.trim().replace(/^https?:\/\/gemini\.google\.com\/app\//, "") : "";
+  if (answer && !taskChat) return { ok: false, output: "Error: answering a task needs 'chat' (the task's chat id)." };
+  if (!prompt && !answer) return { ok: false, output: "Error: 'prompt' is required." };
   const backend = context?.backend;
   if (!backend || backend.provider !== "gemini" || !context.chatId) {
     return { ok: false, output: "gemini_web needs an active Gemini Web chat." };
@@ -1600,10 +1605,11 @@ async function geminiWebTool(
       chatId: context.chatId,
       parentId: context.parentId ?? null,
       model: context.model ?? getDefaultModelId(),
-      content: prompt,
+      content: answer || prompt,
       thinking: "auto",
       autoSearch: tool === "search",
       webTool: tool,
+      ...(answer ? { taskAnswer: answer, taskChatId: taskChat } : {}),
       files: files.length ? files : undefined,
     }, {
       onResponseCreated: ({ responseId }) => {

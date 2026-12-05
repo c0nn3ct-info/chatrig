@@ -246,6 +246,10 @@ export interface QwenStreamTurnParams {
   webTool?: string;
   /** Start the chat as one the service keeps out of its history (Gemini's temporary chats). */
   temporary?: boolean;
+  /** Answer a question a running task asked (Gemini Tasks): an offered option or text. */
+  taskAnswer?: string;
+  /** The chat of the task that taskAnswer answers. */
+  taskChatId?: string;
 }
 
 export interface QwenChatSummary {
