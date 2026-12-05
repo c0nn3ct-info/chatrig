@@ -291,6 +291,12 @@ export type QwenApiMethod = "GET" | "POST" | "PUT" | "DELETE";
 
 export interface QwenBackend {
   readonly kind: "browser" | "mock";
+  /** The web chat service behind this backend (default "qwen"). */
+  readonly provider?: "qwen" | "gemini";
+  /** Built-in tools this backend cannot serve; sessions do not offer them. */
+  readonly excludedTools?: ReadonlySet<string>;
+  /** The web address of a chat, for links in summaries and reports. */
+  chatUrl?(chatId: string): string;
   checkAuthStatus(opts?: { createTabIfMissing?: boolean }): Promise<QwenAuthStatus>;
   listModels(forceRefresh?: boolean): Promise<QwenModelInfo[]>;
   createChat(modelId: string, chatType?: QwenChatType, projectId?: string): Promise<string>;

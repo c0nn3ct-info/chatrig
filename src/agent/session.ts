@@ -356,7 +356,7 @@ export class AgentSession {
     const filter = new ToolStreamFilter();
     const summary = (filter.push(res.answer) + filter.flush()).trim();
     if (!summary) throw new Error("Qwen returned an empty summary; the chat was not compacted.");
-    this.contextSummary = `${summary}\n\n(Summary written before continuing in a new chat; earlier chat: https://chat.qwen.ai/c/${this.chatId})`;
+    this.contextSummary = `${summary}\n\n(Summary written before continuing in a new chat; earlier chat: ${this.chatLink(this.chatId!)})`;
     this.pendingPrompt = undefined;
     this.chatId = undefined;
     this.chatModel = undefined;
@@ -502,6 +502,12 @@ export class AgentSession {
     if (chatId && !this.ownedChatIds.includes(ref)) this.ownedChatIds.push(ref);
   }
 
+  /** A chat created under a provisional id got its real one. */
+  private renameOwnedChat(from: string, to: string): void {
+    const index = this.ownedChatIds.indexOf(chatRef(this.account, from));
+    if (index >= 0) this.ownedChatIds[index] = chatRef(this.account, to);
+  }
+
   /** Whether the current web chat is one this session created (not one it attached to). */
   ownsCurrentChat(): boolean {
     return Boolean(this.chatId) && this.ownedChatIds.includes(chatRef(this.account, this.chatId!));
@@ -540,10 +546,20 @@ export class AgentSession {
     this.initializedPreamble = false;
   }
 
+  /** Built-in tools left out of the tool list: those the backend cannot serve, plus `extra`. */
+  private excludedTools(extra: string[]): Set<string> {
+    return new Set([...(this.backend.excludedTools ?? []), ...extra]);
+  }
+
+  /** The web address of a chat on this session's service. */
+  private chatLink(chatId: string): string {
+    return this.backend.chatUrl?.(chatId) ?? `https://chat.qwen.ai/c/${chatId}`;
+  }
+
   /** Tool names a sub-agent may be given for an access level. */
   private subagentToolNames(access: "read_only" | "full"): string[] {
     const mode: AgentPermissionMode = access === "full" && this.mode !== "plan" ? this.mode : "plan";
-    return toolsForMode(mode, [...this.externalTools.values()], new Set(["agent"])).map((t) => t.name);
+    return toolsForMode(mode, [...this.externalTools.values()], this.excludedTools(["agent"])).map((t) => t.name);
   }
 
   /** The exact system section and first message a sub-agent receives. */
@@ -629,7 +645,7 @@ export class AgentSession {
             executeShell: callbacks.executeShell,
           }, signal);
           if (res.stopReason === "end_turn") okCount++;
-          const link = res.chatId ? `\n[chat: https://chat.qwen.ai/c/${res.chatId}]` : "";
+          const link = res.chatId ? `\n[chat: ${this.chatLink(res.chatId)}]` : "";
           const status = res.stopReason === "end_turn" ? "" : ` (stopped: ${res.stopReason})`;
           reports[index] = `## Sub-agent ${index + 1}${status}: ${title}\n${res.text.trim() || "(no report)"}${link}`;
         } catch (err) {
@@ -681,7 +697,7 @@ export class AgentSession {
 
   formatContextReplayPrompt(nextMessage: string): string {
     const preamble = buildAgentSystemPreamble(
-      this.cwd, this.mode, [...this.externalTools.values()], this.isSubagent ? new Set(["agent"]) : undefined,
+      this.cwd, this.mode, [...this.externalTools.values()], this.excludedTools(this.isSubagent ? ["agent"] : []),
       this.subagentContext && {
         instructions: this.subagentContext.instructions,
         skills: this.subagentContext.skills,
@@ -814,6 +830,8 @@ export class AgentSession {
         {
           onNotice: (text) => callbacks.onNotice?.(text),
           onResponseCreated: (info) => {
+            // Some services name the chat only once it has its first reply.
+            if (info.chatId !== chatId) this.renameOwnedChat(chatId, info.chatId);
             this.chatId = info.chatId;
             this.chatModel = this.model;
             this.lastResponseId = info.responseId;
@@ -1080,6 +1098,13 @@ export class AgentSession {
         }
 
         const externalTool = this.externalTools.get(call.name);
+        if (!externalTool && this.backend.excludedTools?.has(call.name)) {
+          currentTools.push(`${call.name} (unavailable)`);
+          responseBlocks.push(
+            `<local_tool_response>\n${JSON.stringify({ id: call.id, ok: false, error: `Tool ${call.name} is not available with this web chat service.` })}\n</local_tool_response>`,
+          );
+          continue;
+        }
         if (this.allowedTools && !this.allowedTools.has(call.name)) {
           currentTools.push(`${call.name} (not allowed)`);
           responseBlocks.push(
