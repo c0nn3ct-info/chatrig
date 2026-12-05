@@ -1529,6 +1529,8 @@ export class MockQwenBackend implements QwenBackend {
         const copy = chatOf(id);
         copy.title = `Clone of ${chat.title}`;
         copy.messages = [...chat.messages];
+        copy.currentId = chat.currentId;
+        copy.currentResponseIds = [...chat.currentResponseIds];
         return { id, title: copy.title };
       }
       return { id: chat.id, title: chat.title, pinned: chat.pinned === true, archived: chat.archived === true };

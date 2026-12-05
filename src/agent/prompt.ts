@@ -29,17 +29,39 @@ export function formatToolsBlock(tools: ToolSpec[]): string {
   return `<local_tools>\n${specs.map((s) => JSON.stringify(s)).join("\n")}\n</local_tools>`;
 }
 
+/** What a sub-agent's system section contains; the lead agent chooses each part. */
+export interface PreambleOptions {
+  /** AGENTS.md / CLAUDE.md and other instruction files (default true). */
+  instructions?: boolean;
+  /** Index of custom skills (default true). */
+  skills?: boolean;
+  /** Only these tools are listed (default: every tool of the mode). */
+  allowedTools?: ReadonlySet<string>;
+  /** Extra instructions placed in the system section. */
+  system?: string;
+}
+
+/** Tools the model may call in a permission mode, before any allowlist. */
+export function toolsForMode(
+  mode: AgentPermissionMode,
+  externalTools: ToolSpec[] = [],
+  excludedTools: ReadonlySet<string> = new Set(),
+): ToolSpec[] {
+  const builtin = BUILTIN_TOOL_SPECS.filter((t) => !excludedTools.has(t.name));
+  return mode === "plan"
+    ? builtin.filter((t) => t.kind === "read" || t.kind === "search" || t.kind === "think" || t.kind === "fetch")
+    : [...builtin, ...externalTools];
+}
+
 export function buildAgentSystemPreamble(
   cwd: string,
   mode: AgentPermissionMode,
   externalTools: ToolSpec[] = [],
   excludedTools: ReadonlySet<string> = new Set(),
+  options: PreambleOptions = {},
 ): string {
-  const builtin = BUILTIN_TOOL_SPECS.filter((t) => !excludedTools.has(t.name));
-  const activeTools =
-    mode === "plan"
-      ? builtin.filter((t) => t.kind === "read" || t.kind === "search" || t.kind === "think" || t.kind === "fetch")
-      : [...builtin, ...externalTools];
+  const allowed = options.allowedTools;
+  const activeTools = toolsForMode(mode, externalTools, excludedTools).filter((t) => !allowed || allowed.has(t.name));
 
   const gitSummary = detectGitSummary(cwd);
   const envLine = [
@@ -71,11 +93,14 @@ export function buildAgentSystemPreamble(
     "</local_tool_call>",
     "- Keep your final response concise and accurate.",
     "",
+    ...(options.system?.trim() ? ["# Instructions from the lead agent", options.system.trim(), ""] : []),
     ...(() => {
+      if (options.instructions === false) return [];
       const instructions = formatInstructionFiles(loadInstructionFiles(cwd));
       return instructions ? [instructions, ""] : [];
     })(),
     ...(() => {
+      if (options.skills === false) return [];
       const skills = formatSkillsIndex(loadSkills(cwd));
       return skills ? [skills, ""] : [];
     })(),

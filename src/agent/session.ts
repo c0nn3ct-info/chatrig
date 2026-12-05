@@ -12,8 +12,16 @@ import {
   type QwenUsage,
 } from "../qwen/protocol.js";
 import { DEFAULT_VIDEO_MODEL, WEB_MODES, type VideoModel, type WebMode } from "../qwen/web-modes.js";
-import { buildAgentSystemPreamble, buildToolFollowUpMessage } from "./prompt.js";
+import { buildAgentSystemPreamble, buildToolFollowUpMessage, toolsForMode } from "./prompt.js";
+import { cloneChat } from "../qwen/workspace-api.js";
 import { deleteChats } from "./chat-cleanup.js";
+import {
+  composeSubagentMessage,
+  formatContextFiles,
+  formatTranscript,
+  parseSubagentTasks,
+  type SubagentTask,
+} from "./subagents.js";
 import { isToolFollowUp, visibleUserText, type ConversationCheckpoint, type ConversationState, type TranscriptEntry } from "./history.js";
 import { FileCheckpointStore, previewFileChange, type FileChange } from "./file-changes.js";
 import { PermissionRules, ruleForCall } from "./permissions.js";
@@ -105,7 +113,18 @@ export interface AgentSessionOptions {
   jobsDir?: string;
   /** Marks a sub-agent session, which cannot start further sub-agents. */
   subagent?: boolean;
+  /** What a sub-agent's system section contains, as chosen by the lead agent. */
+  subagentContext?: SubagentContext;
 }
+
+export interface SubagentContext {
+  instructions: boolean;
+  skills: boolean;
+  /** Tool allowlist; undefined = every tool of the mode. */
+  tools?: string[];
+  system?: string;
+}
+
 
 const SUBAGENT_CONCURRENCY = 3;
 
@@ -142,6 +161,8 @@ export class AgentSession {
   sandbox: SandboxMode;
   private readonly jobsDir?: string;
   private readonly isSubagent: boolean;
+  private readonly subagentContext?: SubagentContext;
+  private readonly allowedTools?: ReadonlySet<string>;
   /** Web chats created by this session; deleted with it (session/delete, /clear, a deleted T3 thread). */
   ownedChatIds: string[] = [];
   private readonly hooks: HookRunner;
@@ -183,6 +204,8 @@ export class AgentSession {
     this.sandbox = opts.sandbox ?? "off";
     this.jobsDir = opts.jobsDir;
     this.isSubagent = opts.subagent === true;
+    this.subagentContext = opts.subagentContext;
+    this.allowedTools = opts.subagentContext?.tools ? new Set(opts.subagentContext.tools) : undefined;
     this.hooks = new HookRunner(opts.cwd, this.id);
     this.permissionRules = new PermissionRules(opts.cwd);
     this.externalTools = new Map((opts.tools ?? []).map((tool) => [tool.name, tool]));
@@ -471,9 +494,58 @@ export class AgentSession {
     return result;
   }
 
+
   /**
-   * Runs independent sub-tasks in child sessions, each in its own web chat,
-   * and returns their final reports. Tool events and approval requests are
+   * Continues in a copy of a web chat, from its latest reply, so a forked
+   * sub-agent sees the whole conversation as Qwen saw it. The next message
+   * carries this session's own system section and tools.
+   */
+  async forkFrom(chatId: string, signal?: AbortSignal): Promise<void> {
+    if (!this.backend.getChatHistory) throw new QwenApiError("This backend cannot load chat history.");
+    const clone = await cloneChat(this.backend, chatId, signal);
+    this.noteChatCreated(clone.id);
+    const history = await this.backend.getChatHistory(clone.id, { turns: 2 });
+    this.chatId = clone.id;
+    this.chatModel = history.models[0] ?? this.model;
+    this.chatType = "t2t";
+    this.webMode = "chat";
+    this.lastResponseId = history.currentResponseIds[0] ?? history.currentId;
+    this.transcript = [];
+    this.checkpoints = [];
+    this.contextSummary = undefined;
+    this.initializedPreamble = false;
+  }
+
+  /** Tool names a sub-agent may be given for an access level. */
+  private subagentToolNames(access: "read_only" | "full"): string[] {
+    const mode: AgentPermissionMode = access === "full" && this.mode !== "plan" ? this.mode : "plan";
+    return toolsForMode(mode, [...this.externalTools.values()], new Set(["agent"])).map((t) => t.name);
+  }
+
+  /** The exact system section and first message a sub-agent receives. */
+  private async prepareSubagent(task: SubagentTask): Promise<{ child: AgentSession; message: string }> {
+    const mode: AgentPermissionMode = task.access === "full" && this.mode !== "plan" ? this.mode : "plan";
+    const available = this.subagentToolNames(task.access);
+    const tools = task.tools?.filter((t) => available.includes(t));
+    const child = new AgentSession({
+      cwd: this.cwd, backend: this.backend, model: task.model ?? this.model, thinking: task.thinking ?? this.thinking, mode,
+      maxSteps: Math.min(this.maxSteps, 25), projectId: this.projectId, sandbox: this.sandbox,
+      jobsDir: this.jobsDir, subagent: true, tools: [...this.externalTools.values()],
+      subagentContext: { instructions: task.instructions, skills: task.skills, tools, system: task.system },
+    });
+    let conversation: string | undefined;
+    if (task.conversation === "summary") conversation = this.buildSummary();
+    else if (task.conversation === "recent") conversation = formatTranscript(this.transcript.slice(-task.recentEntries));
+    else if (task.conversation === "full") conversation = formatTranscript(this.transcript);
+    const files = task.files.length ? formatContextFiles(this.cwd, task.files) : undefined;
+    return { child, message: composeSubagentMessage(task, { conversation: conversation || undefined, files }) };
+  }
+
+  /**
+   * Runs sub-tasks in child sessions, each in its own web chat, and returns
+   * their final reports. The lead agent chooses each sub-agent's context: the
+   * message, files, how much of this conversation, instruction files, skills,
+   * tools and extra system instructions. Tool events and approval requests are
    * forwarded to this session's client with a sub-agent prefix.
    */
   private async runSubagents(
@@ -482,13 +554,37 @@ export class AgentSession {
     signal?: AbortSignal,
   ): Promise<ToolExecutionResult> {
     if (this.isSubagent) return { ok: false, output: "Sub-agents cannot start further sub-agents." };
-    const tasks = (Array.isArray(args.tasks) ? args.tasks : [])
-      .filter((t): t is string => typeof t === "string" && t.trim().length > 0)
-      .map((t) => t.trim())
-      .slice(0, 6);
-    if (tasks.length === 0) return { ok: false, output: "Error: pass at least one task in 'tasks'." };
-    const mode: AgentPermissionMode = args.access === "full" && this.mode !== "plan" ? this.mode : "plan";
-    const model = typeof args.model === "string" && args.model.trim() ? args.model.trim() : this.model;
+    const parsed = parseSubagentTasks(args, this.subagentToolNames("full"));
+    if ("error" in parsed) return { ok: false, output: `Error: ${parsed.error}` };
+    const { tasks } = parsed;
+    const forkable = Boolean(this.chatId) && this.webMode === "chat" && this.chatType === "t2t";
+    if (tasks.some((t) => t.conversation === "fork") && !forkable) {
+      return { ok: false, output: "Error: conversation \"fork\" needs an active coding chat; use \"full\" to pass the conversation as text." };
+    }
+    for (const [i, task] of tasks.entries()) {
+      const allowed = this.subagentToolNames(task.access);
+      const denied = task.tools?.filter((t) => !allowed.includes(t)) ?? [];
+      if (denied.length) {
+        return { ok: false, output: `Error: task ${i + 1}: ${denied.join(", ")} need access "full"${this.mode === "plan" ? ", which plan mode does not allow" : ""}.` };
+      }
+    }
+    const prepared: Array<{ child: AgentSession; message: string }> = [];
+    try {
+      for (const task of tasks) prepared.push(await this.prepareSubagent(task));
+    } catch (err) {
+      return { ok: false, output: `Error: ${(err as Error).message}` };
+    }
+
+    if (args.dry_run === true) {
+      const previews = prepared.map(({ child, message }, i) => {
+        const fork = tasks[i].conversation === "fork"
+          ? "\n\n[conversation: fork - the sub-agent continues in a copy of this web chat, so it also sees everything above]"
+          : "";
+        return `## Sub-agent ${i + 1}: exact first message\n${child.formatContextReplayPrompt(message)}${fork}`;
+      });
+      return { ok: true, output: previews.join("\n\n").slice(0, 120_000) };
+    }
+
     const reports: string[] = new Array(tasks.length);
     let okCount = 0;
     let next = 0;
@@ -496,13 +592,11 @@ export class AgentSession {
       while (next < tasks.length) {
         const index = next++;
         const label = `[sub-agent ${index + 1}]`;
-        const child = new AgentSession({
-          cwd: this.cwd, backend: this.backend, model, thinking: this.thinking, mode,
-          maxSteps: Math.min(this.maxSteps, 25), projectId: this.projectId, sandbox: this.sandbox,
-          jobsDir: this.jobsDir, subagent: true, tools: [...this.externalTools.values()],
-        });
+        const { child, message } = prepared[index];
+        const title = tasks[index].prompt.split("\n")[0].slice(0, 100);
         try {
-          const res = await child.runTurn(tasks[index], {
+          if (tasks[index].conversation === "fork") await child.forkFrom(this.chatId!, signal);
+          const res = await child.runTurn(message, {
             onToolStart: (ev) => callbacks.onToolStart?.({ ...ev, toolCallId: `${ev.toolCallId}_sa${index + 1}`, title: `${label} ${ev.title}` }),
             onToolUpdate: (ev) => callbacks.onToolUpdate?.({ ...ev, toolCallId: `${ev.toolCallId}_sa${index + 1}` }),
             requestPermission: callbacks.requestPermission
@@ -513,9 +607,9 @@ export class AgentSession {
           if (res.stopReason === "end_turn") okCount++;
           const link = res.chatId ? `\n[chat: https://chat.qwen.ai/c/${res.chatId}]` : "";
           const status = res.stopReason === "end_turn" ? "" : ` (stopped: ${res.stopReason})`;
-          reports[index] = `## Sub-agent ${index + 1}${status}: ${tasks[index].split("\n")[0].slice(0, 100)}\n${res.text.trim() || "(no report)"}${link}`;
+          reports[index] = `## Sub-agent ${index + 1}${status}: ${title}\n${res.text.trim() || "(no report)"}${link}`;
         } catch (err) {
-          reports[index] = `## Sub-agent ${index + 1} failed: ${tasks[index].split("\n")[0].slice(0, 100)}\n${(err as Error).message}`;
+          reports[index] = `## Sub-agent ${index + 1} failed: ${title}\n${(err as Error).message}`;
         } finally {
           for (const id of child.ownedChatIds) this.noteChatCreated(id);
           callbacks.onCheckpoint?.();
@@ -539,7 +633,8 @@ export class AgentSession {
     return { prompt, reply };
   }
 
-  compact(): string {
+  /** Text digest of the conversation: original request, recent instructions, replies and plan. */
+  private buildSummary(): string {
     const requests = this.transcript.filter((entry) => entry.role === "user" && !isToolFollowUp(entry.content));
     const replies = this.transcript.filter((entry) => entry.role === "assistant").flatMap((entry) => {
       const filter = new ToolStreamFilter();
@@ -552,13 +647,23 @@ export class AgentSession {
       replies.length > 0 && `Recent replies and decisions\n${replies.slice(-4).map((reply) => reply.slice(0, 800)).join("\n")}`,
       this.plan.length > 0 && `Current plan\n${this.plan.slice(-16).map(({ content, status }) => `[${status}] ${content.slice(0, 250)}`).join("\n")}`,
     ];
-    this.contextSummary = sections.filter(Boolean).join("\n\n") || undefined;
+    return sections.filter(Boolean).join("\n\n");
+  }
+
+  compact(): string {
+    this.contextSummary = this.buildSummary() || undefined;
     return this.contextSummary ?? "";
   }
 
-  private formatContextReplayPrompt(nextMessage: string): string {
+  formatContextReplayPrompt(nextMessage: string): string {
     const preamble = buildAgentSystemPreamble(
       this.cwd, this.mode, [...this.externalTools.values()], this.isSubagent ? new Set(["agent"]) : undefined,
+      this.subagentContext && {
+        instructions: this.subagentContext.instructions,
+        skills: this.subagentContext.skills,
+        allowedTools: this.allowedTools,
+        system: this.subagentContext.system,
+      },
     );
     if (this.transcript.length === 0) {
       return `${preamble}\n\n${nextMessage}`;
@@ -899,6 +1004,13 @@ export class AgentSession {
         }
 
         const externalTool = this.externalTools.get(call.name);
+        if (this.allowedTools && !this.allowedTools.has(call.name)) {
+          currentTools.push(`${call.name} (not allowed)`);
+          responseBlocks.push(
+            `<local_tool_response>\n${JSON.stringify({ id: call.id, ok: false, error: `Tool ${call.name} is not available to this sub-agent. Use only: ${[...this.allowedTools].join(", ") || "no tools"}.` })}\n</local_tool_response>`,
+          );
+          continue;
+        }
         if (!externalTool && !getToolSpec(call.name)) {
           responseBlocks.push(
             `<local_tool_response>\n${JSON.stringify({ id: call.id, ok: false, error: `Unknown tool: ${call.name}` })}\n</local_tool_response>`,

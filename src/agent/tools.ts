@@ -186,16 +186,50 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
     name: "agent",
     kind: "think",
     description:
-      "Delegate self-contained sub-tasks to sub-agents. Each runs in its own Qwen Web chat with its own context and the local tools, " +
-      "and returns only its final report, which keeps this conversation short. Several tasks run in parallel (up to 3 at a time). " +
-      "Use read_only for research and exploration; full lets the sub-agent edit files and run commands with the same approval rules. " +
-      "Give every task all the context it needs; sub-agents do not see this conversation.",
+      "Delegate self-contained sub-tasks to sub-agents. Each runs in its own Qwen Web chat and returns only its final report, " +
+      "which keeps this conversation short. Several tasks run in parallel (up to 3 at a time). " +
+      "You decide exactly what each sub-agent sees: it gets the tool-call protocol, the tools it may call and the context you pass, nothing else. " +
+      "By default that is only the task text: no AGENTS.md, no skills, none of this conversation. " +
+      "A task is a string (the whole message) or an object: prompt; files to inline verbatim ('path' or 'path:10-80'); " +
+      "conversation: none, summary (digest of this conversation), recent (last recent_entries messages), full (whole transcript as text) " +
+      "or fork (continues in a copy of this web chat and sees everything, including tool results); instructions and skills (true to include them); " +
+      "tools (allowlist of tool names); system (extra instructions for its system section); access, model, thinking. " +
+      "access read_only allows inspection only; full lets it edit files and run commands under the same approval rules. " +
+      "dry_run: true returns the exact first message of each sub-agent without running them.",
     parameters: {
       type: "object",
       properties: {
-        tasks: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 6 },
-        access: { enum: ["read_only", "full"], description: "Default read_only." },
-        model: { type: "string", description: "Qwen model for the sub-agents (defaults to the current model)." },
+        tasks: {
+          type: "array",
+          minItems: 1,
+          maxItems: 6,
+          items: {
+            anyOf: [
+              { type: "string" },
+              {
+                type: "object",
+                properties: {
+                  prompt: { type: "string" },
+                  files: { type: "array", items: { type: "string" }, description: "Workspace files inlined verbatim: 'path' or 'path:start-end'." },
+                  conversation: { enum: ["none", "summary", "recent", "full", "fork"], description: "Default none." },
+                  recent_entries: { type: "integer", minimum: 1, description: "Messages for conversation recent (default 6)." },
+                  instructions: { type: "boolean", description: "Include AGENTS.md/CLAUDE.md instructions (default false)." },
+                  skills: { type: "boolean", description: "Include the skills index (default false)." },
+                  tools: { type: "array", items: { type: "string" }, description: "Only these tools (default: all tools of the access level)." },
+                  system: { type: "string", description: "Extra instructions placed in the sub-agent's system section." },
+                  access: { enum: ["read_only", "full"] },
+                  model: { type: "string" },
+                  thinking: { enum: ["enabled", "auto", "disabled"] },
+                },
+                required: ["prompt"],
+              },
+            ],
+          },
+        },
+        access: { enum: ["read_only", "full"], description: "Default for tasks; read_only if omitted." },
+        model: { type: "string", description: "Default Qwen model for the sub-agents (the current model if omitted)." },
+        thinking: { enum: ["enabled", "auto", "disabled"], description: "Default thinking setting for the sub-agents." },
+        dry_run: { type: "boolean", description: "Return the exact first message of each sub-agent instead of running them." },
       },
       required: ["tasks"],
     },
@@ -472,8 +506,11 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
       };
     case "agent": {
       const tasks = Array.isArray(args.tasks) ? args.tasks.length : 0;
-      const first = Array.isArray(args.tasks) && typeof args.tasks[0] === "string" ? args.tasks[0].replace(/\s+/g, " ").slice(0, 60) : "";
-      return { title: tasks > 1 ? `Run ${tasks} sub-agents` : `Sub-agent: ${first}`, kind };
+      const head = Array.isArray(args.tasks) ? args.tasks[0] : undefined;
+      const text = typeof head === "string" ? head : typeof (head as { prompt?: unknown })?.prompt === "string" ? (head as { prompt: string }).prompt : "";
+      const first = text.replace(/\s+/g, " ").slice(0, 60);
+      const verb = args.dry_run === true ? "Preview" : "Run";
+      return { title: tasks > 1 ? `${verb} ${tasks} sub-agents` : `${args.dry_run === true ? "Preview sub-agent" : "Sub-agent"}: ${first}`, kind };
     }
     case "bash_output":
       return { title: typeof args.id === "string" ? `Read job ${args.id}` : "List background jobs", kind };
