@@ -37,6 +37,7 @@ import {
   chatReadRequest,
   chatUpdateRequest,
   parseBatchResponse,
+  researchState,
   parseChatHistory,
   parseChatList,
   RPC,
@@ -75,6 +76,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const STALL_MS = 90_000;
 /** Deep Research, video and music work quietly for minutes. */
 const LONG_STALL_MS = 15 * 60_000;
+/** How long to follow a Deep Research run for its report. */
+const RESEARCH_MS = 65 * 60_000;
 
 /** The composer tools gemini_web switches on, by their menu labels. */
 const WEB_TOOLS: Record<string, RegExp> = {
@@ -641,8 +644,9 @@ export class GeminiBackend implements QwenBackend {
   }
 
   /**
-   * Deep Research first replies with a plan and waits for "Start research";
-   * this starts it and collects the report.
+   * Deep Research first replies with a plan and waits for "Start research".
+   * This starts it, then follows the research through the chat (it runs in
+   * the background for up to an hour) and returns the report.
    */
   private async startResearch(
     page: Page,
@@ -654,13 +658,54 @@ export class GeminiBackend implements QwenBackend {
   ): Promise<QwenTurnResult> {
     const start = `[...document.querySelectorAll('button')].filter(b => /start research|начать исследование/i.test(b.innerText || b.getAttribute('aria-label') || '')).pop()`;
     if (!(await this.waitFor(page, start, 15_000))) return plan;
-    callbacks.onNotice?.("Deep Research plan ready; starting the research (this takes several minutes).");
     let wake: () => void = () => {};
     const turn: TurnState = { startedAt: Date.now(), lastDataAt: Date.now(), started: false, frames: [], onFrames: () => wake() };
     this.turn = turn;
     await this.click(cdp, page, start, "Start research");
-    const report = await this.collectReply(page, turn, { ...params, chatId: plan.chatId }, callbacks, signal, (fn) => { wake = fn; }, LONG_STALL_MS);
-    return { ...report, thought: `${plan.thought}${report.thought}`, answer: report.answer || plan.answer };
+    // The research replies with a short acknowledgement and keeps running.
+    let chatId = plan.chatId;
+    let responseId: string | undefined;
+    let ack = "";
+    const ackDeadline = Date.now() + 90_000;
+    while (Date.now() < ackDeadline && !(responseId && ack)) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 500);
+        wake = () => { clearTimeout(timer); resolve(); };
+      });
+      for (const frame of turn.frames.splice(0)) {
+        chatId = frame.conversationId ?? chatId;
+        responseId = frame.responseId ?? responseId;
+        if (frame.text) ack = cleanReplyText(frame.text);
+      }
+      signal?.throwIfAborted();
+    }
+    this.turn = undefined;
+    if (!responseId) throw new GeminiStallError("Gemini Web did not start the Deep Research.", chatId);
+    this.finishedResponses.add(responseId);
+    callbacks.onResponseCreated?.({ chatId, responseId });
+    callbacks.onNotice?.("Deep Research started; it runs for several minutes (up to an hour). The report follows when it is ready.");
+    const deadline = Date.now() + RESEARCH_MS;
+    let lastNotice = Date.now();
+    let sources = 0;
+    while (Date.now() < deadline) {
+      await sleep(30_000);
+      signal?.throwIfAborted();
+      touchBrowserActivity(Date.now(), this.account);
+      const state = researchState(await this.rpc(RPC.readChat, chatReadRequest(chatId, 3), signal).catch(() => undefined), responseId, ack);
+      sources = Math.max(sources, state.sources);
+      if (state.report) {
+        callbacks.onTextDelta?.(state.report);
+        return { chatId, responseId, thought: plan.thought, answer: state.report };
+      }
+      if (Date.now() - lastNotice > 3 * 60_000) {
+        lastNotice = Date.now();
+        callbacks.onNotice?.(`Deep Research is still running (${sources} sources so far).`);
+      }
+    }
+    return {
+      chatId, responseId, thought: plan.thought,
+      answer: `${ack}\n\nThe report was not ready within ${RESEARCH_MS / 60_000} minutes; it will appear in the chat: ${geminiChatUrl(chatId)}`,
+    };
   }
 
   private async collectReply(

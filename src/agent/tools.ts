@@ -1588,8 +1588,8 @@ async function geminiWebTool(
   if (!backend || backend.provider !== "gemini" || !context.chatId) {
     return { ok: false, output: "gemini_web needs an active Gemini Web chat." };
   }
-  const long = tool === "deep_research" || tool === "video" || tool === "music";
-  const combined = combineWithTimeout(signal, long ? 30 * 60_000 : 300_000);
+  const long = tool === "video" || tool === "music";
+  const combined = combineWithTimeout(signal, tool === "deep_research" ? 70 * 60_000 : long ? 30 * 60_000 : 300_000);
   try {
     const files = await collectInputImages(cwd, args.images, backend, combined);
     let advanced: string | undefined;

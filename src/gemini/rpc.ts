@@ -150,3 +150,26 @@ export function parseChatHistory(chatId: string, payload: unknown, title = ""): 
     olderCursor: cursor,
   };
 }
+
+/**
+ * The state of a Deep Research turn in a chat read (`hNvQHb`): the sources
+ * found so far and, once the research is finished, the report (the longest
+ * text of the turn that is not a link or the acknowledgement).
+ */
+export function researchState(payload: unknown, responseId: string, ack = ""): { found: boolean; sources: number; report?: string } {
+  const turns = arr(arr(payload)[0]);
+  const turn = turns.find((t) => arr(arr(t)[0])[1] === responseId);
+  if (!turn) return { found: false, sources: 0 };
+  const reply = arr(arr(turn)[3]);
+  const sources = arr(reply[4]).length;
+  let best = "";
+  const walk = (v: unknown, depth: number) => {
+    if (typeof v === "string") {
+      if (v.length > best.length && !/^https?:\/\//.test(v) && v.trim() !== ack.trim() && !v.startsWith(ack.slice(0, 40) || "\u0000")) best = v;
+    } else if (Array.isArray(v) && depth < 40) {
+      for (const x of v) walk(x, depth + 1);
+    }
+  };
+  walk(reply, 0);
+  return { found: true, sources, report: best.length >= 800 ? best : undefined };
+}
