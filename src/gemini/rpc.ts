@@ -185,22 +185,24 @@ export function researchState(payload: unknown, responseId: string, ack = ""): {
 }
 
 /** Download links of generated media (video, audio) in a turn of a chat read, and its text. */
-export function turnMedia(payload: unknown, responseId: string): { found: boolean; text: string; media: string[] } {
+export function turnMedia(payload: unknown, responseId: string): { found: boolean; text: string; media: string[]; previews: string[] } {
   const turns = arr(arr(payload)[0]);
   const turn = turns.find((t) => arr(arr(t)[0])[1] === responseId);
-  if (!turn) return { found: false, text: "", media: [] };
+  if (!turn) return { found: false, text: "", media: [], previews: [] };
   const reply = arr(arr(turn)[3]);
   const text = str(arr(arr(arr(reply[0])[0])[1])[0]) ?? "";
   const media: string[] = [];
+  const previews: string[] = [];
   const walk = (v: unknown, depth: number) => {
     if (typeof v === "string") {
       if (/^https:\/\/contribution\.usercontent\.google\.com\/download\?\S+$/.test(v) && !media.includes(v)) media.push(v);
+      if (/^https:\/\/lh3\.googleusercontent\.com\/gg(-dl)?\/[A-Za-z0-9_\-=]+$/.test(v) && !previews.includes(v)) previews.push(v);
     } else if (Array.isArray(v) && depth < 40) {
       for (const x of v) walk(x, depth + 1);
     }
   };
   walk(reply, 0);
-  return { found: true, text, media };
+  return { found: true, text, media, previews };
 }
 
 /** A Gemini notebook (the web app's project-like space). */

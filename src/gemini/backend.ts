@@ -1366,6 +1366,22 @@ export class GeminiBackend implements QwenBackend {
     }
   }
 
+  /** The media (video, music, image originals) of a chat's latest reply, with its text. */
+  async chatMedia(chatId: string, signal?: AbortSignal): Promise<{ text: string; media: string[]; previews: string[] }> {
+    if (!chatId.startsWith("c_")) throw new QwenApiError(`Not a Gemini chat id: ${chatId}.`);
+    const payload = await this.rpc(RPC.readChat, chatReadRequest(chatId, 6), signal);
+    // The newest reply with media (later turns may be plain text about it).
+    for (const turn of arrOf(arrOf(payload)[0])) {
+      const responseId = arrOf(arrOf(turn)[0])[1];
+      if (typeof responseId !== "string") continue;
+      const state = turnMedia(payload, responseId);
+      if (state.media.length || state.previews.length) {
+        return { text: stripVideoPlaceholders(cleanReplyText(state.text)), media: state.media, previews: state.previews };
+      }
+    }
+    return { text: "", media: [], previews: [] };
+  }
+
   /** The text of the Scheduled page (routines Gemini runs for the account). */
   async scheduledActions(): Promise<string> {
     const { page } = await this.ensurePage();
@@ -1476,8 +1492,14 @@ export class GeminiBackend implements QwenBackend {
       await page.keyboard.press("Escape").catch(() => {});
       throw new QwenApiError(`Gemini Web: the tool ${tool.menu.source} is not available on this account.`);
     }
+    // The menu slides in: let it settle before aiming at the item.
+    await sleep(350);
     await this.click(cdp, page, item, tool.menu.source, { sideways: true });
     await sleep(400);
+    if (!(await page.evaluate(`!!(${chip})`).catch(() => false)) && await page.evaluate(`!!(${item})`).catch(() => false)) {
+      await this.click(cdp, page, item, tool.menu.source);
+      await sleep(400);
+    }
     // Some tools (video) only run in a new chat and ask first.
     const newChat = `[...document.querySelectorAll('mat-dialog-container, [role="dialog"]')].filter(d => d.offsetWidth > 0 && /start a new chat|новый чат/i.test(d.innerText || '')).map(d => [...d.querySelectorAll('button')].find(b => /^(new chat|новый чат)$/i.test((b.innerText || '').trim()))).find(Boolean)`;
     if (await this.waitFor(page, newChat, 1_200)) {

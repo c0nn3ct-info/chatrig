@@ -1756,7 +1756,7 @@ export async function executeBuiltinTool(
       case "gemini_account":
       case "gemini_notebooks":
       case "gemini_settings":
-        return await executeGeminiAccountTool(name, args, signal, context);
+        return await executeGeminiAccountTool(name, args, cwd, signal, context);
       case "web_fetch":
         return await webFetchTool(args, context?.backend, signal);
       case "browser":

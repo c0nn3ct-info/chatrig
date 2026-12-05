@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { GeminiBackend } from "../gemini/backend.js";
 import { formatLimits } from "../qwen/limits.js";
 import * as api from "../qwen/workspace-api.js";
@@ -27,12 +29,13 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     name: "gemini_chats",
     kind: "execute",
     description:
-      "Manage the Gemini Web chat list. Read actions: list (optionally filtered by query in titles; paginate with page), read (latest turns of a chat). " +
+      "Manage the Gemini Web chat list. Read actions: list (optionally filtered by query in titles; paginate with page), read (latest turns of a chat), " +
+      "media (download the video, music or images of a chat's latest reply into gemini-media/, e.g. a video that finished after the agent stopped). " +
       "Changes: rename, pin, unpin, delete, share (creates a public link anyone can open), unshare (deletes that link). Use chat_id \"current\" for this chat.",
     parameters: {
       type: "object",
       properties: {
-        action: { enum: ["list", "read", "rename", "pin", "unpin", "delete", "share", "unshare"] },
+        action: { enum: ["list", "read", "media", "rename", "pin", "unpin", "delete", "share", "unshare"] },
         chat_id: { type: "string" },
         query: { type: "string", description: "Text to look for in chat titles (list)." },
         title: { type: "string", description: "New title for rename." },
@@ -77,6 +80,7 @@ function chatIdArg(args: Record<string, unknown>, context?: ToolExecutionContext
 export async function executeGeminiAccountTool(
   name: string,
   args: Record<string, unknown>,
+  cwd: string,
   signal?: AbortSignal,
   context?: ToolExecutionContext,
 ): Promise<ToolExecutionResult> {
@@ -127,6 +131,27 @@ export async function executeGeminiAccountTool(
     if (action === "pin" || action === "unpin") {
       await backend.updateChat(chatId, { pinned: action === "pin" }, signal);
       return { ok: true, output: `${action === "pin" ? "Pinned" : "Unpinned"} ${chatId}.` };
+    }
+    if (action === "media") {
+      const { text: reply, media, previews } = await backend.chatMedia(chatId, signal);
+      if (media.length === 0 && previews.length === 0) return { ok: true, output: `No media in the latest replies yet.${reply ? `\nReply: ${reply.slice(0, 300)}` : ""}` };
+      const dir = path.join(cwd, "gemini-media");
+      const saved: string[] = [];
+      // Originals first (video, music); images are only in the preview links.
+      for (const list of [media, previews]) {
+        for (const [i, url] of list.entries()) {
+          const buf = await backend.downloadImage(url).catch(() => undefined);
+          const ext = buf && mediaType(buf);
+          if (!buf || !ext) continue;
+          fs.mkdirSync(dir, { recursive: true });
+          const file = path.join(dir, `${chatId}-${saved.length + 1}${ext}`);
+          fs.writeFileSync(file, buf);
+          saved.push(file);
+          void i;
+        }
+        if (saved.length) break;
+      }
+      return { ok: true, output: saved.length ? `Saved:\n${saved.join("\n")}` : "The media could not be downloaded." };
     }
     if (action === "share") {
       return { ok: true, output: `Public link (anyone with it can read the chat): ${await backend.shareChat(chatId, signal)}` };
@@ -189,4 +214,15 @@ async function notebooksTool(
     return { ok: true, output: `Deleted notebook ${target} with its chats.` };
   }
   return { ok: false, output: `Unknown action "${action}".` };
+}
+
+/** The extension of a downloaded media file, or undefined for anything else. */
+function mediaType(buf: Buffer): string | undefined {
+  const head = buf.subarray(0, 12);
+  if (head[0] === 0x89 && head.toString("latin1", 1, 4) === "PNG") return ".png";
+  if (head[0] === 0xff && head[1] === 0xd8) return ".jpg";
+  if (head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WEBP") return ".webp";
+  if (head.toString("latin1", 4, 8) === "ftyp") return ".mp4";
+  if (head.toString("latin1", 0, 3) === "ID3" || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) return ".mp3";
+  return undefined;
 }
