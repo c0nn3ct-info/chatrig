@@ -1,10 +1,10 @@
 # OpenAI-compatible proxy
 
-`qwen-web serve` exposes Qwen Web as a minimal OpenAI Chat Completions API on your machine, for tools such as [Qwen Code](https://github.com/QwenLM/qwen-code) that speak that protocol.
+`chatrig serve` exposes Qwen Web as a minimal OpenAI Chat Completions API on your machine, for tools such as [Qwen Code](https://github.com/QwenLM/qwen-code) that speak that protocol.
 
 ```bash
-qwen-web serve                     # http://127.0.0.1:8787/v1
-qwen-web serve --port 9000 -m qwen4-max
+chatrig serve                     # http://127.0.0.1:8787/v1
+chatrig serve --port 9000 -m qwen4-max
 ```
 
 | Option | Default | Meaning |
@@ -32,7 +32,7 @@ Each request starts a new Qwen Web chat that contains the whole message list, so
 
 ```bash
 export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
-export OPENAI_API_KEY=qwen-web        # any value; the proxy does not check it
+export OPENAI_API_KEY=chatrig        # any value; the proxy does not check it
 export OPENAI_MODEL=qwen3.7-plus
 ```
 

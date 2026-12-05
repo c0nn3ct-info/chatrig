@@ -229,7 +229,7 @@ export class OpenAiProxyServer {
             id: m.id,
             object: "model",
             created: 1700000000,
-            owned_by: "qwen-web",
+            owned_by: "chatrig",
           })),
         });
       } catch (err) {

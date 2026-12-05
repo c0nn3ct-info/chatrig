@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>qwen-web architecture</title>
+  <title>chatrig architecture</title>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -67,14 +67,14 @@
 </head>
 <body>
   <div class="frame">
-    <p class="eyebrow">Architecture · qwen-web</p>
-    <h1>How qwen-web reaches Qwen Web</h1>
+    <p class="eyebrow">Architecture · chatrig</p>
+    <h1>How chatrig reaches Qwen Web</h1>
 
     <!-- Replace [diagram-slug] with a unique slug for this diagram before export. -->
     <div class="diagram-container">
       <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="architecture-title architecture-desc">
-          <title id="architecture-title">How qwen-web reaches Qwen Web</title>
-          <desc id="architecture-desc">Clients talk to qwen-web, which sends every generation request through a chat.qwen.ai tab in Chrome where Qwen's own script signs it, while a helper daemon reads limits for T3 usage bars from the saved session without Chrome.</desc>
+          <title id="architecture-title">How chatrig reaches Qwen Web</title>
+          <desc id="architecture-desc">Clients talk to chatrig, which sends every generation request through a chat.qwen.ai tab in Chrome where Qwen's own script signs it, while a helper daemon reads limits for T3 usage bars from the saved session without Chrome.</desc>
           <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
           <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
@@ -113,12 +113,12 @@
           <text x="70" y="183" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CLI</text>
           <text x="120" y="204" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Clients</text>
           <text x="120" y="220" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">T3 · Toad · OpenAI SDK</text>
-          <!-- Node: qwen-web -->
+          <!-- Node: chatrig -->
           <rect x="272" y="168" width="176" height="64" rx="6" fill="#f5f5f5"/>
           <rect x="272" y="168" width="176" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
           <rect x="280" y="174" width="36" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.4)" stroke-width="0.8"/>
           <text x="298" y="183" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">AGENT</text>
-          <text x="360" y="204" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">qwen-web</text>
+          <text x="360" y="204" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">chatrig</text>
           <text x="360" y="220" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">agent loop · acp · serve</text>
           <!-- Node: chat.qwen.ai tab -->
           <rect x="520" y="168" width="184" height="64" rx="6" fill="#f5f5f5"/>

@@ -28,6 +28,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: npm run typecheck
-      # Some tests run the built CLI (bin/qwen-web -> dist/cli.js).
+      # Some tests run the built CLI (bin/chatrig -> dist/cli.js).
       - run: npm run build
       - run: npm test

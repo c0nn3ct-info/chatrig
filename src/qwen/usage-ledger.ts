@@ -184,7 +184,7 @@ export function formatUsageReport(opts: {
     for (const h of history.slice(0, 8)) lines.push(`  ${day(h.date)} ${h.sign}${h.amount} ${creditTitle(h.title)}`);
   }
   if (opts.billing?.errors.length) lines.push(`Not available: ${opts.billing.errors.join("; ")}`);
-  lines.push("Token counts cover requests made through qwen-web on this machine; the web site itself is not included.");
+  lines.push("Token counts cover requests made through chatrig on this machine; the web site itself is not included.");
   return lines.join("\n");
 }
 

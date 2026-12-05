@@ -102,17 +102,72 @@ const ACCOUNT_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 /** The web chat service the harness drives. */
 export type HarnessProvider = "qwen" | "gemini";
 
+/** The harness's environment variables. */
+export type EnvName =
+  | "CHATRIG_HOME"
+  | "CHATRIG_PROVIDER"
+  | "CHATRIG_ACCOUNT"
+  | "CHATRIG_ACCOUNT_FAILOVER"
+  | "CHATRIG_DEFAULT_MODEL"
+  | "CHATRIG_CDP_URL"
+  | "CHATRIG_CHROME_PATH"
+  | "CHATRIG_HEADLESS"
+  | "CHATRIG_MOCK_BACKEND"
+  | "CHATRIG_MCP_CONFIG"
+  | "CHATRIG_QUOTA_PORT"
+  | "CHATRIG_BROWSER_IDLE_MINUTES"
+  | "CHATRIG_T3_STATE_DB"
+  | "CHATRIG_TRACE_PROMPTS"
+  | "CHATRIG_PROJECT_DIR";
+
+/** An environment variable's trimmed value; undefined when unset or empty. */
+export function envValue(name: EnvName): string | undefined {
+  return process.env[name]?.trim() || undefined;
+}
+
+/** Sets an environment variable for this process and the processes it starts. */
+export function setEnv(name: EnvName, value: string): void {
+  process.env[name] = value;
+}
+
+function envFlag(name: EnvName): boolean {
+  return /^(1|true|yes)$/i.test(envValue(name) ?? "");
+}
+
 export function currentProvider(): HarnessProvider {
-  const v = process.env.QWEN_WEB_PROVIDER?.trim().toLowerCase();
+  const v = envValue("CHATRIG_PROVIDER")?.toLowerCase();
   if (!v || v === "qwen") return "qwen";
   if (v === "gemini") return "gemini";
   throw new Error(`Unknown provider "${v}": use qwen or gemini.`);
 }
 
+/** The command name people type for this provider. */
+export function cliName(): string {
+  return currentProvider() === "gemini" ? "gemini-web" : "chatrig";
+}
+
+/** The web chat service's name as people know it. */
+export function serviceName(): string {
+  return currentProvider() === "gemini" ? "Gemini Web" : "Qwen Web";
+}
+
+function configHome(): string {
+  return process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config");
+}
+
+/** The user's config folder: ~/.config/chatrig (global settings, permissions, commands, skills, AGENTS.md). */
+export function userConfigDir(): string {
+  return path.join(configHome(), "chatrig");
+}
+
+/** A project's config folder: <project>/.chatrig. */
+export function projectConfigDir(cwd: string): string {
+  return path.join(cwd, ".chatrig");
+}
+
+/** The provider's home: CHATRIG_HOME (default ~/.chatrig) for Qwen Web, providers/<name> inside it for the others. */
 export function harnessRoot(): string {
-  const explicit = process.env.QWEN_HARNESS_HOME?.trim();
-  if (explicit) return explicit;
-  const base = path.join(os.homedir(), ".qwen-browser-harness");
+  const base = envValue("CHATRIG_HOME") ?? path.join(os.homedir(), ".chatrig");
   // Each provider keeps its own Chrome profiles, sessions and logs.
   return currentProvider() === "qwen" ? base : path.join(base, "providers", currentProvider());
 }
@@ -125,9 +180,9 @@ export function validateAccountName(name: string): string {
   return n;
 }
 
-/** The account this process works in: --account / QWEN_WEB_ACCOUNT, or "default". */
+/** The account this process works in: --account / CHATRIG_ACCOUNT, or "default". */
 export function currentAccount(): string {
-  const raw = process.env.QWEN_WEB_ACCOUNT?.trim();
+  const raw = envValue("CHATRIG_ACCOUNT");
   return raw ? validateAccountName(raw) : DEFAULT_ACCOUNT;
 }
 
@@ -191,23 +246,21 @@ export function ensureHarnessDirs(account: string = currentAccount()): HarnessPa
 }
 
 export function getCdpUrlOverride(): string | undefined {
-  return process.env.QWEN_CDP_URL?.trim() || undefined;
+  return envValue("CHATRIG_CDP_URL");
 }
 
 export function getChromePathOverride(): string | undefined {
-  return process.env.QWEN_CHROME_PATH?.trim() || undefined;
+  return envValue("CHATRIG_CHROME_PATH");
 }
 
 export function getDefaultModelId(): string {
-  return process.env.QWEN_DEFAULT_MODEL?.trim() || (currentProvider() === "gemini" ? "gemini-auto" : "qwen3.7-plus");
+  return envValue("CHATRIG_DEFAULT_MODEL") || (currentProvider() === "gemini" ? "gemini-auto" : "qwen3.7-plus");
 }
 
 export function isHeadlessMode(): boolean {
-  const v = process.env.QWEN_HEADLESS?.trim().toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return envFlag("CHATRIG_HEADLESS");
 }
 
 export function isMockBackendEnabled(): boolean {
-  const v = process.env.QWEN_MOCK_BACKEND?.trim().toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return envFlag("CHATRIG_MOCK_BACKEND");
 }

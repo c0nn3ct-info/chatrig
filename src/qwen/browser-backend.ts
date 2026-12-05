@@ -158,7 +158,7 @@ function isChatInProgress(err: unknown): boolean {
  * or by other tools, are never used while the marked tab exists: reloading such
  * a tab would otherwise cut the harness's requests.
  */
-const HARNESS_TAB_NAME = "qwen-web-harness";
+const HARNESS_TAB_NAME = "chatrig";
 const markedTabs = new WeakSet<Page>();
 
 export async function findQwenTab(pages: Page[], accept: (url: string) => boolean = () => true): Promise<Page | undefined> {
@@ -349,7 +349,7 @@ export class BrowserQwenBackend implements QwenBackend {
     const url = page.url();
     if (/\/(login|auth|signin|register)/i.test(url)) {
       throw new AuthRequiredError(
-        `Chrome tab is currently at ${url}. Please finish signing in manually in Chrome (or run \`qwen-web login\`).`,
+        `Chrome tab is currently at ${url}. Please finish signing in manually in Chrome (or run \`chatrig login\`).`,
       );
     }
 
@@ -377,7 +377,7 @@ export class BrowserQwenBackend implements QwenBackend {
 
   /**
    * Streams events out of the tab by polling a per-request queue. CDP bindings
-   * (exposeBinding) break when several qwen-web processes share the tab: a call
+   * (exposeBinding) break when several chatrig processes share the tab: a call
    * reaches every attached client and the ones without that binding reject it.
    */
   private async pumpStreamQueue(
@@ -568,7 +568,7 @@ export class BrowserQwenBackend implements QwenBackend {
                         token: newToken,
                         expiresAt: newExpMs,
                         updatedAt: Date.now(),
-                        sourceId: "qwen-browser-harness",
+                        sourceId: "chatrig",
                       }),
                     );
                   }
@@ -1552,7 +1552,7 @@ export class BrowserQwenBackend implements QwenBackend {
                           token: newToken,
                           expiresAt: newExpMs,
                           updatedAt: Date.now(),
-                          sourceId: "qwen-browser-harness",
+                          sourceId: "chatrig",
                         }),
                       );
                     }

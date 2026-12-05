@@ -1,4 +1,4 @@
-# Contributing to Qwen Browser Harness
+# Contributing to chatrig
 
 Thanks for helping. Bug reports, fixes, documentation and support for more Qwen Web features are all welcome.
 
@@ -15,7 +15,7 @@ Requirements: Node.js 22.13+, [Bun](https://bun.sh) (or npm) and Google Chrome.
 ```bash
 bun install            # or: npm install
 npm run build          # bundles src/ into dist/cli.js
-npm link               # optional: puts your build on PATH as `qwen-web`
+npm link               # optional: puts your build on PATH as `chatrig`
 ```
 
 | Script | Purpose |
@@ -25,12 +25,12 @@ npm link               # optional: puts your build on PATH as `qwen-web`
 | `npm run build` | Production bundle with tsup |
 | `npm run dev -- <args>` | Run from source without building |
 
-`bin/qwen-web` runs `dist/cli.js`, so rebuild after changes before testing a linked `qwen-web`, T3 Code or Toad.
+`bin/chatrig` runs `dist/cli.js`, so rebuild after changes before testing a linked `chatrig`, T3 Code or Toad.
 
 ## Tests
 
 - Tests must not need a network, Chrome or a Qwen account. Use `MockQwenBackend` (`src/qwen/protocol.ts`) or the fake browser environment in `tests/browser-backend.test.ts`.
-- Tests must not touch the real `~/.qwen-browser-harness`. Point `QWEN_HARNESS_HOME` at a temporary directory (`vi.stubEnv`).
+- Tests must not touch the real `~/.chatrig`. Point `CHATRIG_HOME` at a temporary directory (`vi.stubEnv`).
 - Add a test for every bug fix and new behavior.
 - Some tests run the built CLI, so run `npm run build` before `npm test`.
 

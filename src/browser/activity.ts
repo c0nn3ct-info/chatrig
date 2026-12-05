@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { accountHome } from "../config.js";
+import { accountHome, envValue } from "../config.js";
 
-// Last time any qwen-web process used the harness Chrome. The helper daemon
-// (`qwen-web quota-server`) closes Chrome after it has been idle for a while.
+// Last time any chatrig process used the harness Chrome. The helper daemon
+// (`chatrig quota-server`) closes Chrome after it has been idle for a while.
 
 const TOUCH_EVERY_MS = 15_000;
 const lastTouch = new Map<string, number>();
@@ -37,8 +37,8 @@ export function lastBrowserActivity(account?: string): number {
 
 /** Idle minutes before the harness Chrome is closed; 0 keeps it open. */
 export function browserIdleMinutes(): number {
-  const raw = process.env.QWEN_WEB_BROWSER_IDLE_MINUTES?.trim();
-  if (raw === undefined || raw === "") return 10;
+  const raw = envValue("CHATRIG_BROWSER_IDLE_MINUTES");
+  if (raw === undefined) return 10;
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : 10;
 }

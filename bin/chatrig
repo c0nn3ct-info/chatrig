@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH"
+
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+  LINK_DIR="$(CDPATH= cd -- "$(dirname "$SCRIPT_PATH")" && pwd)"
+  TARGET="$(readlink "$SCRIPT_PATH")"
+  case "$TARGET" in
+    /*) SCRIPT_PATH="$TARGET" ;;
+    *) SCRIPT_PATH="$LINK_DIR/$TARGET" ;;
+  esac
+done
+
+ROOT_DIR="$(CDPATH= cd -- "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+exec node "$ROOT_DIR/dist/cli.js" "$@"

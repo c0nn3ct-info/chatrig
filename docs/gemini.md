@@ -4,7 +4,7 @@ The harness also runs on **Gemini Web** (gemini.google.com). The agent loop, loc
 
 ```bash
 gemini-web login                # sign in to Google in the harness Chrome (once)
-gemini-web                      # Toad, same as qwen-web --provider gemini
+gemini-web                      # Toad, same as chatrig --provider gemini
 gemini-web -p "Explain this repo" --mode plan
 gemini-web acp                  # T3 Code provider
 gemini-web serve                # OpenAI-compatible proxy
@@ -14,7 +14,7 @@ gemini-web projects             # the account's notebooks
 gemini-web status               # Chrome, sign-in and a check of the web app's parts
 ```
 
-`--provider gemini` (or `QWEN_WEB_PROVIDER=gemini`) works with every `qwen-web` command and option, including `--account`.
+`--provider gemini` (or `CHATRIG_PROVIDER=gemini`) works with every `chatrig` command and option, including `--account`.
 
 ## How it works
 
@@ -24,8 +24,8 @@ gemini-web status               # Chrome, sign-in and a check of the web app's p
 | Reading the reply | The API's event stream | Read passively from the network: the WebChannel downstream of `processSession`, decoded from protobuf |
 | Chat list, history, delete, notebooks, limits | REST API | The web app's own `batchexecute` and GraphQL calls from a Gemini tab |
 | Concurrency | Requests in one tab | A tab per concurrent turn (up to `GEMINI_MAX_TABS`, default 3, per process), claimed by one process at a time, so Toad, T3 Code and the proxy can share an account and subagents run in parallel |
-| Chrome window | Visible or headless | A minimized window (the page gets focus emulation), or headless with `--headless` / `QWEN_HEADLESS=1` |
-| Home directory | `~/.qwen-browser-harness` | `~/.qwen-browser-harness/providers/gemini` (own Chrome profiles, sessions, logs, statistics) |
+| Chrome window | Visible or headless | A minimized window (the page gets focus emulation), or headless with `--headless` / `CHATRIG_HEADLESS=1` |
+| Home directory | `~/.chatrig` | `~/.chatrig/providers/gemini` (own Chrome profiles, sessions, logs, statistics) |
 | Helper daemon | port 8788 | port 8789 |
 | Token counts | Reported by the service | Estimated from each chat's size (about four characters per token) for context usage, compaction and statistics |
 | Without an account | Not possible | Works, with the Auto model only, no history and no image generation |

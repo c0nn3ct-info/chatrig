@@ -50,7 +50,7 @@ export function findChromeExecutable(): string {
   if (override) {
     if (fs.existsSync(override)) return override;
     throw new BrowserUnavailableError(
-      `QWEN_CHROME_PATH points to non-existent binary: ${override}`,
+      `CHATRIG_CHROME_PATH points to non-existent binary: ${override}`,
     );
   }
 
@@ -97,7 +97,7 @@ export function findChromeExecutable(): string {
   }
 
   throw new BrowserUnavailableError(
-    "Could not find Google Chrome or Playwright Chromium. Install Google Chrome or set QWEN_CHROME_PATH.",
+    "Could not find Google Chrome or Playwright Chromium. Install Google Chrome or set CHATRIG_CHROME_PATH.",
   );
 }
 
@@ -277,7 +277,7 @@ export async function acquireBrowser(opts?: {
   account?: string;
 }): Promise<AcquiredBrowser> {
   const account = opts?.account ?? currentAccount();
-  // QWEN_CDP_URL points at one Chrome, so it serves only this process's own account.
+  // CHATRIG_CDP_URL points at one Chrome, so it serves only this process's own account.
   const cdpOverride = opts?.cdpUrl?.trim() || (account === currentAccount() ? getCdpUrlOverride() : undefined);
   if (cdpOverride) {
     const alive = await probeCdpEndpoint(cdpOverride, 3000);

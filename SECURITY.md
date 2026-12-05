@@ -8,7 +8,7 @@ Only the latest commit on `main` is supported. Please check that an issue still 
 
 Please do **not** open a public issue, discussion or pull request for security problems.
 
-Report them privately through [GitHub private vulnerability reporting](https://github.com/c0nn3ct-info/qwen-browser-harness/security/advisories/new) ("Report a vulnerability" on the Security tab) or by email to [hello@c0nn3ct.info](mailto:hello@c0nn3ct.info). Include:
+Report them privately through [GitHub private vulnerability reporting](https://github.com/c0nn3ct-info/chatrig/security/advisories/new) ("Report a vulnerability" on the Security tab) or by email to [hello@c0nn3ct.info](mailto:hello@c0nn3ct.info). Include:
 
 - what an attacker can do and under which conditions;
 - steps to reproduce or a proof of concept;
@@ -23,7 +23,7 @@ You should get a reply within a week. Fixes are released as soon as possible and
 In scope: the code in this repository, for example
 
 - exposure of the local CDP port, the OpenAI-compatible proxy or the helper daemon beyond `127.0.0.1`;
-- leaks of the saved Qwen session (`~/.qwen-browser-harness/session.json`), the Chrome profile or prompts;
+- leaks of the saved Qwen session (`~/.chatrig/session.json`), the Chrome profile or prompts;
 - bypasses of permission modes, saved deny rules, the shell sandbox or approval prompts;
 - prompt injection paths that let content from files, web pages or Qwen replies run tools without the approval the current mode requires.
 

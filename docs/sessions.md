@@ -1,14 +1,14 @@
 # Sessions and chats
 
-Every `qwen-web` session is backed by a chat on chat.qwen.ai. You can start new chats, continue existing ones (including image chats) and move around in the conversation.
+Every `chatrig` session is backed by a chat on chat.qwen.ai. You can start new chats, continue existing ones (including image chats) and move around in the conversation.
 
 ## Continue an existing chat
 
 ```bash
-qwen-web chats --limit 20                    # id, type, date and title of recent chats
-qwen-web run "What did we decide last time?" --resume <chatId>
-qwen-web chat --resume <chatId>              # in Toad
-qwen-web -p "continue" --continue            # the most recent chat
+chatrig chats --limit 20                    # id, type, date and title of recent chats
+chatrig run "What did we decide last time?" --resume <chatId>
+chatrig chat --resume <chatId>              # in Toad
+chatrig -p "continue" --continue            # the most recent chat
 ```
 
 The server-side history is kept: the next turn is sent with the right parent message, and the chat's model is picked up automatically. Image (`t2i`) chats keep image generation mode.
@@ -25,9 +25,9 @@ A session remembers the web chats it created: its own chats (also after `/new`, 
 - Deleting a session in an ACP client (`session/delete`) deletes its own chats and its saved state. Deleting an entry of the session list that is a plain web chat deletes that chat.
 - Deleting a thread in T3 Code does the same; see [T3 Code](./t3-code.md#sessions).
 
-When a chat cannot be deleted right away (Chrome closed, a captcha), it is queued in `~/.qwen-browser-harness/pending-chat-deletions.json`, and the helper daemon retries while the harness Chrome is running.
+When a chat cannot be deleted right away (Chrome closed, a captcha), it is queued in `~/.chatrig/pending-chat-deletions.json`, and the helper daemon retries while the harness Chrome is running.
 
-The harness keeps each session's working state (history, rewind points, the active branch) in `~/.qwen-browser-harness/sessions/` and restores it when a client reconnects. For T3 Code session import, see [T3 Code](./t3-code.md#sessions).
+The harness keeps each session's working state (history, rewind points, the active branch) in `~/.chatrig/sessions/` and restores it when a client reconnects. For T3 Code session import, see [T3 Code](./t3-code.md#sessions).
 
 ## Turn controls
 

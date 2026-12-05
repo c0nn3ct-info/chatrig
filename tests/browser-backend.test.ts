@@ -18,7 +18,7 @@ function useTemporaryHarnessHome(): string {
   if (temporaryHarnessHome) return temporaryHarnessHome;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-media-jobs-"));
   temporaryHarnessHome = home;
-  vi.stubEnv("QWEN_HARNESS_HOME", home);
+  vi.stubEnv("CHATRIG_HOME", home);
   return home;
 }
 

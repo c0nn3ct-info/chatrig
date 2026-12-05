@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getHarnessPaths } from "../config.js";
+import { envValue, getHarnessPaths } from "../config.js";
 import { backendAccount, parseChatRef } from "../qwen/accounts.js";
 import type { QwenBackend } from "../qwen/protocol.js";
 import { deleteChat } from "../qwen/workspace-api.js";
@@ -126,7 +126,7 @@ export async function drainPendingDeletions(backends: ChatBackends, signal?: Abo
 }
 
 export function t3StatePath(): string {
-  return process.env.QWEN_WEB_T3_STATE_DB || path.join(os.homedir(), ".t3", "userdata", "statev2.sqlite");
+  return envValue("CHATRIG_T3_STATE_DB") || path.join(os.homedir(), ".t3", "userdata", "statev2.sqlite");
 }
 
 type SqliteModule = typeof import("node:sqlite");

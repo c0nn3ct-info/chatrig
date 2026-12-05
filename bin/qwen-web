@@ -1,8 +1,6 @@
 #!/bin/sh
+# qwen-web: chatrig on Qwen Web (chat.qwen.ai), same as chatrig --provider qwen.
 set -eu
-
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH"
-
 SCRIPT_PATH="$0"
 while [ -L "$SCRIPT_PATH" ]; do
   LINK_DIR="$(CDPATH= cd -- "$(dirname "$SCRIPT_PATH")" && pwd)"
@@ -12,6 +10,5 @@ while [ -L "$SCRIPT_PATH" ]; do
     *) SCRIPT_PATH="$LINK_DIR/$TARGET" ;;
   esac
 done
-
-ROOT_DIR="$(CDPATH= cd -- "$(dirname "$SCRIPT_PATH")/.." && pwd)"
-exec node "$ROOT_DIR/dist/cli.js" "$@"
+export CHATRIG_PROVIDER=qwen
+exec "$(CDPATH= cd -- "$(dirname "$SCRIPT_PATH")" && pwd)/chatrig" "$@"

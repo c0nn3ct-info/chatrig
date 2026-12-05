@@ -8,7 +8,7 @@ import { MockQwenBackend, parseChatHistoryResponse } from "../src/qwen/protocol.
 const chatId = "my/chat";
 
 beforeEach(() => {
-  vi.stubEnv("QWEN_HARNESS_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-history-home-")));
+  vi.stubEnv("CHATRIG_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-history-home-")));
 });
 
 function message(id: string, role: "user" | "assistant", parentId: string | null) {

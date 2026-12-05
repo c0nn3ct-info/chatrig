@@ -5,9 +5,9 @@
 A Qwen Web project holds instructions and files that the server applies to every chat in it. The harness can create chats inside a project and gives the agent tools to manage projects and chats.
 
 ```bash
-qwen-web projects                                         # list projects
-qwen-web run "Update the README from the project notes" --project <projectId>
-qwen-web --project <projectId> chat                       # new chats are created in the project
+chatrig projects                                         # list projects
+chatrig run "Update the README from the project notes" --project <projectId>
+chatrig --project <projectId> chat                       # new chats are created in the project
 ```
 
 In ACP clients and Toad, choose a project with the **Project** option or `/projects` and `/project <id | number | none>`; the **Chat** menu then lists that project's chats. Changing the project opens a new web chat on the next prompt and carries recent text context over, like `/fork`. `/project-new <name>` creates a project and selects it.
@@ -26,7 +26,7 @@ Not supported: public share links for chats and artifacts, folders, voice synthe
 
 ## Limits
 
-`/limits`, `qwen-web limits` (`--json` for scripts) and `qwen_account` → `limits` show what Qwen Web reports:
+`/limits`, `chatrig limits` (`--json` for scripts) and `qwen_account` → `limits` show what Qwen Web reports:
 
 - your plan and when it renews;
 - the shared model usage pool;
@@ -39,10 +39,10 @@ Limits are read from the saved session without Chrome when possible ([Browser an
 
 ## Usage and cost
 
-`/usage [days]`, `qwen-web usage [--days N] [--json]` and `qwen_account` → `usage` show:
+`/usage [days]`, `chatrig usage [--days N] [--json]` and `qwen_account` → `usage` show:
 
 - requests and tokens (input, cached, output) for this session, today and the last N days, by model and by day;
 - the plan price spread over the requests in the current billing period;
 - the credit balance and recent credit changes.
 
-Qwen Web is a flat subscription and reports no per-request price, so the cost per request is the plan price divided by the requests made in the billing period. Token counts come from Qwen's replies to requests made through `qwen-web` on this machine; use of the web site itself is not counted. The log is `~/.qwen-browser-harness/usage.ndjson`.
+Qwen Web is a flat subscription and reports no per-request price, so the cost per request is the plan price divided by the requests made in the billing period. Token counts come from Qwen's replies to requests made through `chatrig` on this machine; use of the web site itself is not counted. The log is `~/.chatrig/usage.ndjson`.

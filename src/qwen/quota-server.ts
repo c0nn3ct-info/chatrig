@@ -18,10 +18,10 @@ import { parseChatRef } from "./accounts.js";
 import type { QwenBackend } from "./protocol.js";
 import { sessionsDir } from "../acp/session-store.js";
 
-// The helper daemon behind `qwen-web quota-server`:
+// The helper daemon behind `chatrig quota-server`:
 // - serves Qwen Web limits to T3 Code as an "HTTP quota source"
 //   (settings.usageLimitSources.<id> = { kind: "http", url: ".../t3/quota" });
-// - closes the harness Chrome after it has been idle (QWEN_WEB_BROWSER_IDLE_MINUTES);
+// - closes the harness Chrome after it has been idle (CHATRIG_BROWSER_IDLE_MINUTES);
 // - deletes the web chats of sessions whose T3 Code thread was deleted, and
 //   retries chat deletions that failed earlier, while Chrome is running.
 // Limits are read without the browser from the saved session; Chrome is used
@@ -155,10 +155,10 @@ function cdpClientCount(port: number, chromePid: number, profileDir: string): nu
 }
 
 /**
- * Closes the harness Chrome once no qwen-web process has used it for the idle
+ * Closes the harness Chrome once no chatrig process has used it for the idle
  * period. While some process is still connected (an open Toad session, or a
- * qwen-web from before activity tracking), it waits three times as long.
- * Chrome reached through QWEN_CDP_URL/--cdp is never touched.
+ * version from before activity tracking), it waits three times as long.
+ * Chrome reached through CHATRIG_CDP_URL/--cdp is never touched.
  */
 export async function reapIdleBrowser(now = Date.now(), account: string = DEFAULT_ACCOUNT): Promise<boolean> {
   const idleMin = browserIdleMinutes();

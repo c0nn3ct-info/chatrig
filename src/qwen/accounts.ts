@@ -1,11 +1,11 @@
-import { currentProvider, DEFAULT_ACCOUNT, listAccounts } from "../config.js";
+import { currentProvider, DEFAULT_ACCOUNT, envValue, listAccounts } from "../config.js";
 import { readSessionSnapshot } from "./direct-client.js";
 import { readLimitsCache } from "./limits.js";
 import type { QwenBackend } from "./protocol.js";
 
 // Several Qwen accounts at once. A process works in one account (--account),
 // and a session may continue in another one when its account runs out of
-// Qwen Web limits (account failover, on unless QWEN_WEB_ACCOUNT_FAILOVER=0 or
+// Qwen Web limits (account failover, on unless CHATRIG_ACCOUNT_FAILOVER=0 or
 // --no-account-failover). Each account has its own Chrome, started on demand.
 
 /** The account a backend signs in as; a backend without one is the default account. */
@@ -13,9 +13,9 @@ export function backendAccount(backend: QwenBackend): string {
   return (backend as { account?: string }).account ?? DEFAULT_ACCOUNT;
 }
 
-/** Account failover is on unless QWEN_WEB_ACCOUNT_FAILOVER is 0, off, false or no. */
+/** Account failover is on unless CHATRIG_ACCOUNT_FAILOVER is 0, off, false or no. */
 export function accountFailoverEnabled(): boolean {
-  const v = process.env.QWEN_WEB_ACCOUNT_FAILOVER?.trim().toLowerCase();
+  const v = envValue("CHATRIG_ACCOUNT_FAILOVER")?.toLowerCase();
   return !(v === "0" || v === "off" || v === "false" || v === "no");
 }
 

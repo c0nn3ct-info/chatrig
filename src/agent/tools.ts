@@ -1135,7 +1135,7 @@ async function browserTool(
     let shot = "";
     let attachments: QwenCompletionFile[] | undefined;
     if (result.screenshot) {
-      const dir = path.join(os.tmpdir(), "qwen-web-screenshots");
+      const dir = path.join(os.tmpdir(), "chatrig-screenshots");
       fs.mkdirSync(dir, { recursive: true });
       shot = path.join(dir, `shot-${Date.now()}.png`);
       fs.writeFileSync(shot, result.screenshot);
@@ -1386,7 +1386,7 @@ async function generateImageTool(
   }
   const backend = context?.backend;
   if (!backend) {
-    return { ok: false, output: "Error: generate_image requires a Qwen backend (run via qwen-web CLI/ACP)." };
+    return { ok: false, output: "Error: generate_image requires a browser backend (run via the chatrig CLI/ACP)." };
   }
 
   const imageModel =
@@ -1503,7 +1503,7 @@ async function askQwenTool(
   }
   const backend = context?.backend;
   if (!backend) {
-    return { ok: false, output: "Error: ask_qwen requires a Qwen backend (run via qwen-web CLI/ACP)." };
+    return { ok: false, output: "Error: ask_qwen requires a Qwen backend (run via the chatrig CLI/ACP)." };
   }
 
   const model =

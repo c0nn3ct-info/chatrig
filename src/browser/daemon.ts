@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import net from "node:net";
-import { currentProvider, isMockBackendEnabled } from "../config.js";
+import { currentProvider, envValue, isMockBackendEnabled } from "../config.js";
 
-// The helper daemon (`qwen-web quota-server`): serves Qwen Web limits to T3
+// The helper daemon (`chatrig quota-server`): serves Qwen Web limits to T3
 // Code and closes the harness Chrome after it has been idle.
 
 export const DEFAULT_QUOTA_PORT = 8788;
@@ -10,8 +10,9 @@ export const DEFAULT_QUOTA_PORT = 8788;
 export const GEMINI_QUOTA_PORT = 8789;
 
 export function quotaPort(): number {
-  const raw = Number(process.env.QWEN_WEB_QUOTA_PORT);
-  if (process.env.QWEN_WEB_QUOTA_PORT?.trim() && Number.isInteger(raw) && raw >= 0) return raw;
+  const value = envValue("CHATRIG_QUOTA_PORT");
+  const raw = Number(value);
+  if (value && Number.isInteger(raw) && raw >= 0) return raw;
   return currentProvider() === "gemini" ? GEMINI_QUOTA_PORT : DEFAULT_QUOTA_PORT;
 }
 

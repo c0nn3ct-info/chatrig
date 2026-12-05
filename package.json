@@ -1,11 +1,14 @@
 {
-  "name": "qwen-browser-harness",
+  "name": "chatrig",
   "version": "0.1.0",
-  "description": "Coding agent harness for Qwen Web (chat.qwen.ai): terminal UI, ACP provider for T3 Code and an OpenAI-compatible proxy, driven through your own signed-in Chrome",
+  "description": "Coding agent on your web chat subscription (Qwen Web, Gemini Web): terminal UI, ACP provider for T3 Code and an OpenAI-compatible proxy, driven through your own signed-in Chrome",
   "keywords": [
+    "chatrig",
     "qwen",
     "qwen-web",
     "chat.qwen.ai",
+    "gemini-web",
+    "gemini",
     "coding-agent",
     "ai-agent",
     "acp",
@@ -17,18 +20,19 @@
     "cli",
     "playwright"
   ],
-  "homepage": "https://github.com/c0nn3ct-info/qwen-browser-harness#readme",
+  "homepage": "https://github.com/c0nn3ct-info/chatrig#readme",
   "bugs": {
-    "url": "https://github.com/c0nn3ct-info/qwen-browser-harness/issues"
+    "url": "https://github.com/c0nn3ct-info/chatrig/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/c0nn3ct-info/qwen-browser-harness.git"
+    "url": "git+https://github.com/c0nn3ct-info/chatrig.git"
   },
   "author": "c0nn3ct.info <hello@c0nn3ct.info> (https://c0nn3ct.info)",
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
+    "chatrig": "./bin/chatrig",
     "qwen-web": "./bin/qwen-web",
     "gemini-web": "./bin/gemini-web"
   },

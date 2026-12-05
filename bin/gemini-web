@@ -1,5 +1,5 @@
 #!/bin/sh
-# gemini-web: the harness on Gemini Web (gemini.google.com).
+# gemini-web: chatrig on Gemini Web (gemini.google.com), same as chatrig --provider gemini.
 set -eu
 SCRIPT_PATH="$0"
 while [ -L "$SCRIPT_PATH" ]; do
@@ -10,5 +10,5 @@ while [ -L "$SCRIPT_PATH" ]; do
     *) SCRIPT_PATH="$LINK_DIR/$TARGET" ;;
   esac
 done
-export QWEN_WEB_PROVIDER=gemini
-exec "$(CDPATH= cd -- "$(dirname "$SCRIPT_PATH")" && pwd)/qwen-web" "$@"
+export CHATRIG_PROVIDER=gemini
+exec "$(CDPATH= cd -- "$(dirname "$SCRIPT_PATH")" && pwd)/chatrig" "$@"

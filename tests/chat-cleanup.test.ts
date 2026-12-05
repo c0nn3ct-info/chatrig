@@ -18,20 +18,20 @@ import { MockQwenBackend } from "../src/qwen/protocol.js";
 import { QwenApiError } from "../src/errors.js";
 
 let home: string;
-const previousHome = process.env.QWEN_HARNESS_HOME;
-const previousDb = process.env.QWEN_WEB_T3_STATE_DB;
+const previousHome = process.env.CHATRIG_HOME;
+const previousDb = process.env.CHATRIG_T3_STATE_DB;
 
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-cleanup-"));
-  process.env.QWEN_HARNESS_HOME = home;
-  process.env.QWEN_WEB_T3_STATE_DB = path.join(home, "t3-state.sqlite");
+  process.env.CHATRIG_HOME = home;
+  process.env.CHATRIG_T3_STATE_DB = path.join(home, "t3-state.sqlite");
 });
 
 afterEach(() => {
-  if (previousHome === undefined) delete process.env.QWEN_HARNESS_HOME;
-  else process.env.QWEN_HARNESS_HOME = previousHome;
-  if (previousDb === undefined) delete process.env.QWEN_WEB_T3_STATE_DB;
-  else process.env.QWEN_WEB_T3_STATE_DB = previousDb;
+  if (previousHome === undefined) delete process.env.CHATRIG_HOME;
+  else process.env.CHATRIG_HOME = previousHome;
+  if (previousDb === undefined) delete process.env.CHATRIG_T3_STATE_DB;
+  else process.env.CHATRIG_T3_STATE_DB = previousDb;
 });
 
 /** The two T3 Code tables the cleanup reads, with one row per thread. */
@@ -107,7 +107,7 @@ it("session/delete removes the session with its own chats, and deletes a listed 
 });
 
 it("finds sessions whose T3 thread was deleted, unless another thread still uses them", async () => {
-  const db = process.env.QWEN_WEB_T3_STATE_DB!;
+  const db = process.env.CHATRIG_T3_STATE_DB!;
   writeT3State(db, [
     { thread: "t1", nativeId: "qwen_gone", deleted: true },
     { thread: "t2", nativeId: "qwen_live", deleted: false },
@@ -131,7 +131,7 @@ it("the daemon deletes chats of deleted T3 threads only through a running browse
   };
   store.save("qwen_gone", home, state([own]));
   store.save("qwen_live", home, state(["mock-existing-chat"]));
-  writeT3State(process.env.QWEN_WEB_T3_STATE_DB!, [
+  writeT3State(process.env.CHATRIG_T3_STATE_DB!, [
     { thread: "t1", nativeId: "qwen_gone", deleted: true },
     { thread: "t2", nativeId: "qwen_live", deleted: false },
   ]);
@@ -173,7 +173,7 @@ it("session/close of a deleted T3 thread deletes the session's chats", async () 
     await prompt(agent, kept.sessionId, "kept thread");
     await prompt(agent, gone.sessionId, "deleted thread");
     const keptChat = store.read(kept.sessionId)!.state.chatId!;
-    writeT3State(process.env.QWEN_WEB_T3_STATE_DB!, [
+    writeT3State(process.env.CHATRIG_T3_STATE_DB!, [
       { thread: "a", nativeId: kept.sessionId, deleted: false },
       { thread: "b", nativeId: gone.sessionId, deleted: true },
     ]);

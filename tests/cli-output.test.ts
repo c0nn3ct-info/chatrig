@@ -5,14 +5,14 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 
-const BIN_PATH = path.resolve(import.meta.dirname, "../bin/qwen-web");
+const BIN_PATH = path.resolve(import.meta.dirname, "../bin/chatrig");
 const run = promisify(execFile);
 
 async function cli(args: string[]) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-cli-"));
   const { stdout } = await run(BIN_PATH, args, {
     cwd: home,
-    env: { HOME: os.homedir(), PATH: "/usr/bin:/bin", QWEN_MOCK_BACKEND: "1", QWEN_HARNESS_HOME: home, XDG_CONFIG_HOME: home },
+    env: { HOME: os.homedir(), PATH: "/usr/bin:/bin", CHATRIG_MOCK_BACKEND: "1", CHATRIG_HOME: home, XDG_CONFIG_HOME: home },
   });
   return stdout;
 }

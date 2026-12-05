@@ -20,7 +20,7 @@ const limits: QwenUsageLimits = {
 
 describe("T3 quota source", () => {
   beforeEach(() => {
-    vi.stubEnv("QWEN_HARNESS_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-quota-")));
+    vi.stubEnv("CHATRIG_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-quota-")));
   });
   afterEach(() => vi.unstubAllEnvs());
 

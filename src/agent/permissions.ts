@@ -1,9 +1,9 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { projectConfigDir, userConfigDir } from "../config.js";
 
 // Saved permission rules, read from a global and a project file:
-//   ~/.config/qwen-web/permissions.json and <project>/.qwen-web/permissions.json
+//   ~/.config/chatrig/permissions.json and <project>/.chatrig/permissions.json
 // { "allow": ["bash(npm test*)", "read_file"], "deny": ["bash(rm -rf*)"] }
 // A rule is a tool name, optionally with a glob for its subject: the command
 // for bash, the workspace-relative path for file tools, the action for Qwen
@@ -15,12 +15,11 @@ export interface PermissionRuleSet {
 }
 
 export function globalPermissionsFile(): string {
-  const base = process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config");
-  return path.join(base, "qwen-web", "permissions.json");
+  return path.join(userConfigDir(), "permissions.json");
 }
 
 export function projectPermissionsFile(cwd: string): string {
-  return path.join(cwd, ".qwen-web", "permissions.json");
+  return path.join(projectConfigDir(cwd), "permissions.json");
 }
 
 function readRules(file: string): PermissionRuleSet {

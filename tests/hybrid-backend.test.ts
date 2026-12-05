@@ -16,7 +16,7 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200
 
 describe("hybrid backend", () => {
   beforeEach(() => {
-    vi.stubEnv("QWEN_HARNESS_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-hybrid-")));
+    vi.stubEnv("CHATRIG_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-hybrid-")));
     writeSessionSnapshot({
       version: 1, savedAt: Date.now(), cookies: [{ name: "refresh_token", value: "r", domain: ".qwen.ai" }],
       token: "t", tokenExpiresAt: Date.now() + 3_600_000,

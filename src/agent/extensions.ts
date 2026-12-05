@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { projectConfigDir, userConfigDir } from "../config.js";
 
 // User extensions in the shared agent layouts:
-// - slash commands: Markdown prompt templates in .qwen-web/commands or .agents/commands
-// - skills: <name>/SKILL.md folders in .qwen-web/skills or .agents/skills
+// - slash commands: Markdown prompt templates in .chatrig/commands or .agents/commands
+// - skills: <name>/SKILL.md folders in .chatrig/skills or .agents/skills
 // Project folders take precedence over the user's global ones.
 
 export interface CustomCommand {
@@ -22,15 +23,11 @@ export interface Skill {
   path: string;
 }
 
-function configHome(): string {
-  return process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config");
-}
-
 function extensionDirs(cwd: string, kind: "commands" | "skills"): string[] {
   return [
-    path.join(cwd, ".qwen-web", kind),
+    path.join(projectConfigDir(cwd), kind),
     path.join(cwd, ".agents", kind),
-    path.join(configHome(), "qwen-web", kind),
+    path.join(userConfigDir(), kind),
     path.join(os.homedir(), ".agents", kind),
   ];
 }

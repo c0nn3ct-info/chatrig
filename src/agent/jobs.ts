@@ -6,7 +6,7 @@ import path from "node:path";
 import { quoteArgv, shellInvocation, type SandboxMode } from "./sandbox.js";
 
 // Background shell jobs (dev servers, watchers, long builds). Each job writes
-// its output and exit code to files, so it can be inspected after qwen-web
+// its output and exit code to files, so it can be inspected after chatrig
 // restarts, which T3 does before every turn.
 
 export interface BackgroundJob {
@@ -26,7 +26,7 @@ export type JobStatus = { state: "running" } | { state: "exited"; exitCode: numb
 const MAX_OUTPUT_BYTES = 30 * 1024;
 
 export function defaultJobsDir(): string {
-  return path.join(os.tmpdir(), `qwen-web-jobs-${process.getuid?.() ?? "user"}`);
+  return path.join(os.tmpdir(), `chatrig-jobs-${process.getuid?.() ?? "user"}`);
 }
 
 export class JobStore {

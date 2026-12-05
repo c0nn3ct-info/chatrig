@@ -21,6 +21,7 @@ import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import {
   currentProvider,
   DEFAULT_PERMISSION_MODE,
+  envValue,
   getCdpUrlOverride,
   getDefaultModelId,
   getHarnessPaths,
@@ -463,7 +464,7 @@ function queueSessionUpdate(
       }),
     )
     .catch((err) => {
-      process.stderr.write(`[qwen-web acp] Failed to send session/update: ${String(err)}\n`);
+      process.stderr.write(`[chatrig acp] Failed to send session/update: ${String(err)}\n`);
     });
 }
 
@@ -1034,7 +1035,7 @@ export function createAcpAgentApp(opts: {
     const p = (params ?? {}) as Record<string, unknown>;
     // Prompt text stays out of the log unless explicitly requested.
     const blocks = Array.isArray(p.prompt) ? (p.prompt as Array<{ type?: string; text?: string }>) : undefined;
-    const prompt = !blocks ? undefined : process.env.QWEN_WEB_TRACE_PROMPTS === "1"
+    const prompt = !blocks ? undefined : envValue("CHATRIG_TRACE_PROMPTS") === "1"
       ? blocks.map((b) => (b.type === "text" ? b.text ?? "" : `[${b.type}]`)).join(" ").slice(0, 80)
       : blocks.map((b) => (b.type === "text" ? `text:${b.text?.length ?? 0}` : String(b.type))).join(",");
     opts.trace({
@@ -1066,7 +1067,7 @@ export function createAcpAgentApp(opts: {
         },
         agentInfo: {
           name: cliName(),
-          title: `${serviceName()} Browser Harness`,
+          title: `chatrig (${serviceName()})`,
           version: "0.1.0",
         },
       };
@@ -1528,7 +1529,7 @@ export async function runAcpServer(
     ? { create: (account) => createBrowserBackend({ account, headless: opts?.headless }) }
     : {});
   const mcp = new McpTools();
-  const persistent = backend.kind === "browser" || process.env.QWEN_HARNESS_HOME;
+  const persistent = backend.kind === "browser" || envValue("CHATRIG_HOME");
   const store = new SessionStore(persistent ? sessionsDir() : undefined);
   const trace = persistent ? makeFileTracer(path.join(getHarnessPaths().logsDir, "acp-trace.ndjson")) : undefined;
   const checkpointRoot = persistent ? path.join(getHarnessPaths().home, "checkpoints") : undefined;

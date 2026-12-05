@@ -6,9 +6,9 @@ Besides plain chat, Qwen Web has modes such as search, deep research and image g
 - For a direct request, choose **Qwen Web mode** in ACP, use `/web-mode`, or pass `--web-mode` on the command line.
 
 ```bash
-qwen-web --web-mode search run "Find the official ACP documentation"
-qwen-web --web-mode artifacts chat
-qwen-web run "Draw an architecture diagram with generate_image and save it to docs/arch.png"
+chatrig --web-mode search run "Find the official ACP documentation"
+chatrig --web-mode artifacts chat
+chatrig run "Draw an architecture diagram with generate_image and save it to docs/arch.png"
 ```
 
 ## Modes
@@ -30,7 +30,7 @@ Available modes and limits depend on the model, your plan and Qwen settings. Res
 ## Images
 
 - `generate_image` creates or edits images and saves the result locally. `images` gives input images, `path` the output file, `size` and `model` control generation.
-- Image models are listed by `qwen-web models` with their allowed sizes (`qwen-image-3.0`, `qwen-image-3.0-pro`). Choose one with `--image-model` or `/image-model`.
+- Image models are listed by `chatrig models` with their allowed sizes (`qwen-image-3.0`, `qwen-image-3.0-pro`). Choose one with `--image-model` or `/image-model`.
 - Input images are uploaded to Qwen through its storage service. In an image chat, attaching an image switches to editing at the original size.
 
 ## Asking other models: `ask_qwen`

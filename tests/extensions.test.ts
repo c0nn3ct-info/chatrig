@@ -21,10 +21,10 @@ beforeEach(() => {
   fs.mkdirSync(path.join(cwd, ".agents", "commands"), { recursive: true });
   fs.writeFileSync(path.join(cwd, ".agents", "commands", "fix-issue.md"),
     "---\ndescription: Fix a GitHub issue\nargument-hint: issue number\n---\nFix issue #$1 and explain: $ARGUMENTS");
-  fs.mkdirSync(path.join(cwd, ".qwen-web", "skills", "release"), { recursive: true });
-  fs.writeFileSync(path.join(cwd, ".qwen-web", "skills", "release", "SKILL.md"),
+  fs.mkdirSync(path.join(cwd, ".chatrig", "skills", "release"), { recursive: true });
+  fs.writeFileSync(path.join(cwd, ".chatrig", "skills", "release", "SKILL.md"),
     "---\nname: release\ndescription: How to cut a release\n---\nBump the version, then tag.");
-  fs.writeFileSync(path.join(cwd, ".qwen-web", "skills", "release", "checklist.md"), "- changelog");
+  fs.writeFileSync(path.join(cwd, ".chatrig", "skills", "release", "checklist.md"), "- changelog");
 });
 
 it("expands custom commands with $ARGUMENTS and positional placeholders", () => {
@@ -39,7 +39,7 @@ it("lists skills in the preamble and loads one with the skill tool", async () =>
   expect(buildAgentSystemPreamble(cwd, "approval-required")).toContain("- release: How to cut a release");
   const res = await executeBuiltinTool("skill", { name: "release" }, cwd);
   expect(res.output).toContain("Bump the version, then tag.");
-  expect(res.output).toContain(path.join(cwd, ".qwen-web", "skills", "release", "checklist.md"));
+  expect(res.output).toContain(path.join(cwd, ".chatrig", "skills", "release", "checklist.md"));
   expect((await executeBuiltinTool("skill", { name: "nope" }, cwd)).ok).toBe(false);
 });
 

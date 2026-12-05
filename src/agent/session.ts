@@ -941,7 +941,7 @@ export class AgentSession {
     if (decision === "allow_always" || decision === "reject_always") {
       this.permissionDecisions.set(key, decision === "allow_always");
       try {
-        // Saved to <project>/.qwen-web/permissions.json so later sessions do not ask again.
+        // Saved to <project>/.chatrig/permissions.json so later sessions do not ask again.
         this.permissionRules.remember(decision === "allow_always" ? "allow" : "deny", ruleForCall(event.name, event.rawInput, this.cwd));
       } catch {
         // An unwritable project keeps the in-session decision only.

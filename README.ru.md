@@ -7,13 +7,14 @@
   </picture>
 </p>
 
-<h1 align="center">Qwen Browser Harness</h1>
+<h1 align="center">chatrig</h1>
 
-<p align="center"><strong>Агент для программирования на вашей подписке Qwen Web</strong></p>
+<p align="center"><strong>Агент для программирования на вашей подписке веб-чата</strong></p>
+<p align="center">По умолчанию Qwen Web, Gemini Web — экспериментальный провайдер</p>
 <p align="center"><em>В терминале, в T3 Code или через OpenAI-совместимый API.</em></p>
 
 <p align="center">
-  <a href="https://github.com/c0nn3ct-info/qwen-browser-harness/actions/workflows/ci.yml"><img src="https://github.com/c0nn3ct-info/qwen-browser-harness/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/c0nn3ct-info/chatrig/actions/workflows/ci.yml"><img src="https://github.com/c0nn3ct-info/chatrig/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-22+-5FA04E?logo=nodedotjs&logoColor=white" alt="Node.js 22+"></a>
   <a href="https://agentclientprotocol.com/"><img src="https://img.shields.io/badge/ACP-agent-8A2BE2" alt="Agent Client Protocol"></a>
   <a href="#-установка"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey" alt="macOS | Linux"></a>
@@ -23,13 +24,13 @@
 <p align="center">
   <img alt="Демо: оркестратор Qwen4-Max в терминале запускает двух подагентов на Qwen3.7-Plus, один генерирует картинку, другой пишет и запускает код; те же чаты вживую видны в веб-интерфейсе chat.qwen.ai, а в конце показана собранная ими страница" src="./docs/assets/demo.gif" width="900">
   <br>
-  <sub>Реальный прогон, ускоренные места помечены. Слева <code>qwen-web</code> в Toad. Справа те же чаты в веб-интерфейсе chat.qwen.ai. В конце — страница, которую собрали агенты.</sub>
+  <sub>Реальный прогон, ускоренные места помечены. Слева <code>chatrig</code> в Toad. Справа те же чаты в веб-интерфейсе chat.qwen.ai. В конце — страница, которую собрали агенты.</sub>
 </p>
 
 > [!IMPORTANT]
-> Qwen Browser Harness — неофициальный проект. Он не связан с Alibaba Cloud и командой Qwen и не поддерживается ими. Харнесс работает с закрытым веб-API [chat.qwen.ai](https://chat.qwen.ai) через окно Chrome, где вход выполнили **вы**, поэтому использует ваш текущий тариф, не требует API-ключа и может сломаться при любом изменении сайта. Вход и все проверки вы проходите сами: харнесс не трогает пароли и капчи. Он не собирает аналитику и телеметрию и обращается в сеть только к Qwen Web и к сервисам, которые вызывают ваши инструменты.
+> chatrig — неофициальный проект. Он не связан с Alibaba Cloud, командой Qwen и Google и не поддерживается ими. Харнесс работает с закрытыми веб-приложениями [chat.qwen.ai](https://chat.qwen.ai) и [gemini.google.com](https://gemini.google.com) через окно Chrome, где вход выполнили **вы**, поэтому использует ваш текущий тариф, не требует API-ключа и может сломаться при любом изменении сайта. Вход и все проверки остаются за вами: харнесс не трогает капчи, а пароль вводит, только если вы сами передали его в файле (`gemini-web login --password-file`). Он не собирает аналитику и телеметрию и обращается в сеть только к сервису чата и к сервисам, которые вызывают ваши инструменты.
 
-Qwen Browser Harness (`qwen-web`) превращает chat.qwen.ai в агента для программирования. Он запускает агентный цикл с локальными инструментами — файлы, shell, MCP, тестовый браузер, подагенты — поверх чатов Qwen Web и работает как интерактивное приложение в терминале, как провайдер [Agent Client Protocol](https://agentclientprotocol.com/) для [T3 Code](https://t3.codes) и других ACP-клиентов и как локальный OpenAI-совместимый прокси.
+chatrig превращает веб-чат в агента для программирования: по умолчанию [chat.qwen.ai](https://chat.qwen.ai), а с `gemini-web` — [gemini.google.com](https://gemini.google.com) ([Провайдеры](./docs/providers.md)). Он запускает агентный цикл с локальными инструментами — файлы, shell, MCP, тестовый браузер, подагенты — поверх чатов сервиса и работает как интерактивное приложение в терминале, как провайдер [Agent Client Protocol](https://agentclientprotocol.com/) для [T3 Code](https://t3.codes) и других ACP-клиентов и как локальный OpenAI-совместимый прокси.
 
 ## ✨ Возможности
 
@@ -50,7 +51,7 @@ Qwen Browser Harness (`qwen-web`) превращает chat.qwen.ai в аген�
   <a href="./docs/assets/architecture.html">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
-      <img alt="Архитектура: клиенты обращаются к qwen-web по ACP или HTTP; генерация выполняется как fetch() во вкладке chat.qwen.ai в Chrome, где запрос подписывает скрипт Qwen; лимиты для полосок T3 читаются по сохранённой сессии без Chrome" src="./docs/assets/architecture-light.png" width="900">
+      <img alt="Архитектура: клиенты обращаются к chatrig по ACP или HTTP; генерация выполняется как fetch() во вкладке chat.qwen.ai в Chrome, где запрос подписывает скрипт Qwen; лимиты для полосок T3 читаются по сохранённой сессии без Chrome" src="./docs/assets/architecture-light.png" width="900">
     </picture>
   </a>
 </p>
@@ -59,6 +60,8 @@ Qwen Browser Harness (`qwen-web`) превращает chat.qwen.ai в аген�
 - Запросы к сервисам аккаунта (лимиты, тариф, биллинг) и чтение чатов сначала выполняются из Node по сохранённой сессии; если Qwen отказывает, харнесс переходит на браузер.
 - Небольшой фоновый демон отдаёт лимиты в T3 Code, повторяет отложенные удаления чатов и закрывает Chrome после простоя. Следующий запрос снова запускает Chrome с тем же профилем.
 
+Так работает Qwen Web. Gemini Web управляется через саму страницу: запрос вводится в поле сообщения, а ответ читается из сети ([Gemini Web](./docs/gemini.md)).
+
 Подробнее: [Browser and session](./docs/browser.md).
 
 ## 📥 Установка
@@ -66,28 +69,28 @@ Qwen Browser Harness (`qwen-web`) превращает chat.qwen.ai в аген�
 ### Перед началом
 
 - macOS или Linux, Node.js 22.13 или новее.
-- Google Chrome (подходят и Chromium, и Brave; для другого пути задайте `QWEN_CHROME_PATH`).
+- Google Chrome (подходят и Chromium, и Brave; для другого пути задайте `CHATRIG_CHROME_PATH`).
 - Аккаунт chat.qwen.ai.
 - По желанию: [Toad](https://github.com/batrachianai/toad) для терминального интерфейса (`uv tool install --python 3.14 batrachian-toad`) и [T3 Code](https://t3.codes) для десктопного.
 
 ### Установка
 
 ```bash
-git clone https://github.com/c0nn3ct-info/qwen-browser-harness.git
-cd qwen-browser-harness
+git clone https://github.com/c0nn3ct-info/chatrig.git
+cd chatrig
 npm install
 npm run build
-npm link            # добавляет `qwen-web` в PATH
+npm link            # добавляет `chatrig` в PATH
 ```
 
-Вместо `npm link` можно сделать ссылку на запускатель вручную: `ln -s "$PWD/bin/qwen-web" ~/.local/bin/qwen-web`.
+Вместо `npm link` можно сделать ссылку на запускатель вручную: `ln -s "$PWD/bin/chatrig" ~/.local/bin/chatrig`.
 
 ### Первый запуск
 
 ```bash
-qwen-web login              # открывает Chrome харнесса; войдите в chat.qwen.ai
-qwen-web status             # проверяет Chrome, сессию и список моделей
-qwen-web                    # открывает агента в Toad
+chatrig login              # открывает Chrome харнесса; войдите в chat.qwen.ai
+chatrig status             # проверяет Chrome, сессию и список моделей
+chatrig                    # открывает агента в Toad
 ```
 
 ### Обновление
@@ -100,37 +103,38 @@ git pull && npm install && npm run build
 
 ### Удаление
 
-1. `npm unlink -g qwen-browser-harness` (или удалите ссылку `~/.local/bin/qwen-web`) и удалите папку с репозиторием.
-2. Удалите каталог данных `~/.qwen-browser-harness/` (профиль Chrome, сохранённая сессия, сессии, логи) и, если вы его создавали, `~/.config/qwen-web/`.
+1. `npm unlink -g chatrig` (или удалите ссылку `~/.local/bin/chatrig`) и удалите папку с репозиторием.
+2. Удалите каталог данных `~/.chatrig/` (профиль Chrome, сохранённая сессия, сессии, логи) и, если вы его создавали, `~/.config/chatrig/`.
 
 ## ⌨️ Использование
 
-**Терминал.** `qwen-web` открывает агента в Toad. `qwen-web -p "Объясни структуру репозитория"` выполняет один запрос и завершается; для скриптов добавьте `--output-format json` или `stream-json`. Команды внутри сессии (`/model`, `/mode`, `/resume`, `/new`, `/clear`, `/compact`, `/rewind`, `/review` и другие) описаны в [Terminal and CLI](./docs/terminal.md).
+**Терминал.** `chatrig` открывает агента в Toad. `chatrig -p "Объясни структуру репозитория"` выполняет один запрос и завершается; для скриптов добавьте `--output-format json` или `stream-json`. Команды внутри сессии (`/model`, `/mode`, `/resume`, `/new`, `/clear`, `/compact`, `/rewind`, `/review` и другие) описаны в [Terminal and CLI](./docs/terminal.md).
 
-**T3 Code.** Откройте **Settings → Providers → Add provider → Show more → Local ACP command**, укажите в **Executable** полный путь к `qwen-web` (`which qwen-web`), в **Arguments** — `acp`, затем выберите **Qwen Web**, модель и, по желанию, проект Qwen. Полоски лимитов и импорт сессий — в [T3 Code](./docs/t3-code.md).
+**T3 Code.** Откройте **Settings → Providers → Add provider → Show more → Local ACP command**, укажите в **Executable** полный путь к `chatrig` (`which chatrig`), в **Arguments** — `acp`, затем выберите **Qwen Web**, модель и, по желанию, проект Qwen. Полоски лимитов и импорт сессий — в [T3 Code](./docs/t3-code.md).
 
 **OpenAI-совместимый API.**
 
 ```bash
-qwen-web serve --port 8787
-export OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_API_KEY=qwen-web OPENAI_MODEL=qwen3.7-plus
+chatrig serve --port 8787
+export OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_API_KEY=chatrig OPENAI_MODEL=qwen3.7-plus
 ```
 
 Прокси отдаёт `/v1/models` и `/v1/chat/completions` со стримингом и `tools`/`tool_calls`; см. [OpenAI-compatible proxy](./docs/openai-proxy.md).
 
 | Команда | Что делает |
 | --- | --- |
-| `qwen-web` / `qwen-web chat` | Открывает агента в Toad |
-| `qwen-web -p "<запрос>"` / `qwen-web run "<запрос>"` | Выполняет один запрос и завершается |
-| `qwen-web login` / `qwen-web status` | Вход; проверка Chrome, входа и моделей |
-| `qwen-web models` | Список моделей Qwen Web (`--refresh` — обновить) |
-| `qwen-web chats` / `qwen-web projects` | Чаты для `--resume` и проекты для `--project` |
-| `qwen-web limits` / `qwen-web usage` | Тариф, пулы и лимиты моделей; статистика запросов, токенов и стоимости |
-| `qwen-web accounts` | Аккаунты Qwen, вход и закэшированные лимиты; `--account <имя>` работает в одном из них |
-| `qwen-web acp` | ACP-сервер (stdio) для T3 Code и других ACP-клиентов |
-| `qwen-web serve` | OpenAI-совместимый прокси на 127.0.0.1 |
+| `chatrig` / `chatrig chat` | Открывает агента в Toad |
+| `chatrig -p "<запрос>"` / `chatrig run "<запрос>"` | Выполняет один запрос и завершается |
+| `chatrig login` / `chatrig status` | Вход; проверка Chrome, входа и моделей |
+| `chatrig models` | Список моделей Qwen Web (`--refresh` — обновить) |
+| `chatrig chats` / `chatrig projects` | Чаты для `--resume` и проекты для `--project` |
+| `chatrig limits` / `chatrig usage` | Тариф, пулы и лимиты моделей; статистика запросов, токенов и стоимости |
+| `chatrig accounts` | Аккаунты Qwen, вход и закэшированные лимиты; `--account <имя>` работает в одном из них |
+| `chatrig acp` | ACP-сервер (stdio) для T3 Code и других ACP-клиентов |
+| `chatrig serve` | OpenAI-совместимый прокси на 127.0.0.1 |
+| `gemini-web`, `qwen-web` | `chatrig` с заданным провайдером: то же, что `chatrig --provider gemini` или `--provider qwen` |
 
-Все параметры: `qwen-web --help` или `qwen-web <команда> --help`.
+Все параметры: `chatrig --help` или `chatrig <команда> --help`.
 
 ## ⚙️ Настройка
 
@@ -138,13 +142,13 @@ export OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_API_KEY=qwen-web OPENAI_M
 
 | Переменная | По умолчанию | Значение |
 | --- | --- | --- |
-| `QWEN_DEFAULT_MODEL` | `qwen3.7-plus` | Модель чата по умолчанию |
-| `QWEN_HEADLESS` | `0` | Запускать Chrome без окна |
-| `QWEN_WEB_BROWSER_IDLE_MINUTES` | `10` | Закрывать Chrome после стольких минут простоя; `0` — не закрывать |
-| `QWEN_WEB_QUOTA_PORT` | `8788` | Порт фонового демона; `0` отключает его |
-| `QWEN_HARNESS_HOME` | `~/.qwen-browser-harness` | Где хранятся профиль Chrome, сессии и логи |
+| `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Модель чата по умолчанию |
+| `CHATRIG_HEADLESS` | `0` | Запускать Chrome без окна |
+| `CHATRIG_BROWSER_IDLE_MINUTES` | `10` | Закрывать Chrome после стольких минут простоя; `0` — не закрывать |
+| `CHATRIG_QUOTA_PORT` | `8788` | Порт фонового демона; `0` отключает его |
+| `CHATRIG_HOME` | `~/.chatrig` | Где хранятся профиль Chrome, сессии и логи (Gemini Web: в `providers/gemini`) |
 
-Инструкции проекта берутся из `AGENTS.md` (и `QWEN.md`); свои команды и навыки — из `.qwen-web/` или `.agents/` в проекте и из `~/.config/qwen-web/` или `~/.agents/`. См. [Tools and permissions](./docs/tools-and-permissions.md).
+Инструкции проекта берутся из `AGENTS.md` (и `QWEN.md`); свои команды и навыки — из `.chatrig/` или `.agents/` в проекте и из `~/.config/chatrig/` или `~/.agents/`. См. [Tools and permissions](./docs/tools-and-permissions.md).
 
 | Тема | Что внутри |
 | --- | --- |
@@ -168,19 +172,19 @@ export OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_API_KEY=qwen-web OPENAI_M
 Нет. Это независимый проект, который автоматизирует веб-приложение chat.qwen.ai через вашу собственную сессию в браузере. Условия использования chat.qwen.ai могут ограничивать автоматический доступ; проверьте их перед использованием. За свой аккаунт отвечаете вы.
 
 **Нужен ли API-ключ или платный тариф?**
-API-ключ не нужен. Используется тот тариф, который есть у вашего аккаунта chat.qwen.ai; остаток показывает `qwen-web limits`.
+API-ключ не нужен. Используется тот тариф, который есть у вашего аккаунта chat.qwen.ai; остаток показывает `chatrig limits`.
 
 **Что будет, если Qwen попросит пройти капчу?**
-Харнесс остановится и попросит пройти проверку в окне Chrome (`qwen-web login`). Он никогда не решает и не обходит проверки.
+Харнесс остановится и попросит пройти проверку в окне Chrome (`chatrig login`). Он никогда не решает и не обходит проверки.
 
 **Уходит ли что-то с компьютера, кроме запросов к Qwen?**
-Ни аналитики, ни телеметрии. Статистика расхода хранится в `~/.qwen-browser-harness/`. Сетевые запросы идут в Qwen Web и туда, куда обращаются ваши инструменты (`web_fetch`, MCP-серверы, shell-команды).
+Ни аналитики, ни телеметрии. Статистика расхода хранится в `~/.chatrig/`. Сетевые запросы идут в Qwen Web и туда, куда обращаются ваши инструменты (`web_fetch`, MCP-серверы, shell-команды).
 
 **Безопасно ли оставлять его запущенным?**
-Всё слушает только `127.0.0.1`. Порт DevTools у Chrome без аутентификации, поэтому любой локальный процесс может управлять профилем Chrome харнесса, а `~/.qwen-browser-harness/session.json` хранит cookies входа (права `0600`). Относитесь к ним как к паролю. Хуки и свои команды проекта выполняют код из этого проекта — включайте их только в репозиториях, которым доверяете.
+Всё слушает только `127.0.0.1`. Порт DevTools у Chrome без аутентификации, поэтому любой локальный процесс может управлять профилем Chrome харнесса, а `~/.chatrig/session.json` хранит cookies входа (права `0600`). Относитесь к ним как к паролю. Хуки и свои команды проекта выполняют код из этого проекта — включайте их только в репозиториях, которым доверяете.
 
 **Chrome будет открыт постоянно?**
-Нет. После 10 минут простоя фоновый демон закрывает его (`QWEN_WEB_BROWSER_IDLE_MINUTES`), а следующий запрос снова запускает его с тем же профилем.
+Нет. После 10 минут простоя фоновый демон закрывает его (`CHATRIG_BROWSER_IDLE_MINUTES`), а следующий запрос снова запускает его с тем же профилем.
 
 **Работает ли на Windows?**
 Пока нет. Поддерживаются macOS и Linux.

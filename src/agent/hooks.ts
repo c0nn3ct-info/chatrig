@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { projectConfigDir, userConfigDir } from "../config.js";
 import { defaultShell } from "./sandbox.js";
 
 // Hooks in the common agent settings format, read from
-//   ~/.config/qwen-web/settings.json and <project>/.qwen-web/settings.json
+//   ~/.config/chatrig/settings.json and <project>/.chatrig/settings.json
 // { "hooks": { "PreToolUse": [{ "matcher": "Bash|edit_file", "hooks": [{ "type": "command", "command": "..." }] }] } }
 // A hook receives the event as JSON on stdin. Exit code 2 blocks (its stderr is
 // the reason); JSON on stdout may carry a decision ({"decision": "block", "reason": "..."}).
@@ -32,8 +32,7 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
 };
 
 export function hookSettingsFiles(cwd: string): string[] {
-  const base = process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config");
-  return [path.join(base, "qwen-web", "settings.json"), path.join(cwd, ".qwen-web", "settings.json")];
+  return [path.join(userConfigDir(), "settings.json"), path.join(projectConfigDir(cwd), "settings.json")];
 }
 
 function loadHooks(cwd: string): HookConfig {
@@ -71,7 +70,7 @@ function runHookCommand(command: HookCommand, input: Record<string, unknown>, cw
   return new Promise((resolve) => {
     const child = spawn(defaultShell(), ["-lc", command.command], {
       cwd,
-      env: { ...process.env, QWEN_WEB_PROJECT_DIR: cwd },
+      env: { ...process.env, CHATRIG_PROJECT_DIR: cwd },
       stdio: ["pipe", "pipe", "pipe"],
       signal,
     });

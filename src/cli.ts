@@ -16,8 +16,10 @@ import {
   currentProvider,
   DEFAULT_ACCOUNT,
   DEFAULT_PERMISSION_MODE,
+  envValue,
   getDefaultModelId,
   listAccounts,
+  setEnv,
   validateAccountName,
   getHarnessPaths,
   isMockBackendEnabled,
@@ -61,7 +63,7 @@ function createAccountPool(backend: QwenBackend, headless?: boolean): AccountPoo
 /**
  * Takes `--account <name>` and `--no-account-failover` out of the arguments,
  * wherever they appear (T3 Code passes them after `acp`), and applies them to
- * this process and every qwen-web it starts.
+ * this process and every chatrig process it starts.
  */
 function applyAccountArgs(argv: string[]): string[] {
   const out: string[] = [];
@@ -70,18 +72,18 @@ function applyAccountArgs(argv: string[]): string[] {
     if (arg === "--account" || arg.startsWith("--account=")) {
       const value = arg === "--account" ? argv[++i] : arg.slice("--account=".length);
       if (!value) throw new Error("--account needs a name, e.g. --account work.");
-      process.env.QWEN_WEB_ACCOUNT = validateAccountName(value);
+      setEnv("CHATRIG_ACCOUNT", validateAccountName(value));
       continue;
     }
     if (arg === "--provider" || arg.startsWith("--provider=")) {
       const value = arg === "--provider" ? argv[++i] : arg.slice("--provider=".length);
       if (!value) throw new Error("--provider needs a name: qwen or gemini.");
-      process.env.QWEN_WEB_PROVIDER = value.trim().toLowerCase();
+      setEnv("CHATRIG_PROVIDER", value.trim().toLowerCase());
       currentProvider();
       continue;
     }
     if (arg === "--no-account-failover") {
-      process.env.QWEN_WEB_ACCOUNT_FAILOVER = "0";
+      setEnv("CHATRIG_ACCOUNT_FAILOVER", "0");
       continue;
     }
     out.push(arg);
@@ -202,7 +204,7 @@ async function runSingleTurnCli(
   rawPrompt: string,
   format: OutputFormat = "text",
 ): Promise<void> {
-  // /review and custom commands from .qwen-web/commands or .agents/commands.
+  // /review and custom commands from .chatrig/commands or .agents/commands.
   const expanded = expandUserCommand(session.cwd, rawPrompt);
   if (expanded?.kind === "error") {
     process.stderr.write(`${pc.red(expanded.message)}\n`);
@@ -436,7 +438,7 @@ async function main(): Promise<void> {
   const program = new Command();
   program
     .name(cliName())
-    .description(`${serviceName()} browser-backed coding agent harness (CLI, T3 Code ACP provider, OpenAI proxy)`)
+    .description(`chatrig: a coding agent on ${serviceName()} through your signed-in Chrome (CLI, T3 Code ACP provider, OpenAI proxy)`)
     .version("0.1.0")
     .option("-p, --print <prompt>", "Run one-shot prompt non-interactively and exit")
     .option("-m, --model <model>", `${serviceName()} model id`, getDefaultModelId())
@@ -453,7 +455,7 @@ async function main(): Promise<void> {
     .option("--account <name>", `${serviceName()} account to work in, each with its own Chrome profile (default: "default"); see \`${cliName()} accounts\``)
     .option("--no-account-failover", `Do not continue on another account when this one runs out of ${serviceName()} limits`)
     .option("--max-steps <n>", "Max tool-loop steps per turn", "40")
-    .option("--mcp-config <file>", "MCP server list in ACP JSON format", process.env.QWEN_MCP_CONFIG)
+    .option("--mcp-config <file>", "MCP server list in ACP JSON format", envValue("CHATRIG_MCP_CONFIG"))
     .option("--web-mode <mode>", `Direct Qwen Web mode: ${Object.keys(WEB_MODES).join(" | ")}`)
     .option("--video-model <model>", `Video model: ${Object.keys(VIDEO_MODELS).join(" | ")}`)
     .option("--image-model <model>", `Image model: ${IMAGE_MODELS.map((model) => model.id).join(" | ")}`)
@@ -533,7 +535,7 @@ async function main(): Promise<void> {
         }
       }
 
-      console.log(pc.bold(`${serviceName()} Browser Harness Status`));
+      console.log(pc.bold(`chatrig status (${serviceName()})`));
       console.log(`Account:        ${paths.account}${listAccounts().length > 1 ? `  (of ${listAccounts().join(", ")}; failover ${accountFailoverEnabled() ? "on" : "off"})` : ""}`);
       console.log(`Harness home:   ${paths.home}`);
       console.log(`Chrome profile: ${paths.chromeProfileDir}`);
@@ -564,7 +566,7 @@ async function main(): Promise<void> {
       console.log("");
       console.log(pc.bold("T3 Code Local ACP Provider Setup:"));
       console.log("  Settings -> Providers -> Add provider -> Show more -> Local ACP command");
-      // dist/cli.js -> bin/qwen-web, the launcher T3 should run.
+      // dist/cli.js -> bin/chatrig (or bin/gemini-web), the launcher T3 should run.
       const launcher = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", cliName());
       console.log(`  Executable:   ${launcher}`);
       console.log(`  Arguments:    acp`);
@@ -663,7 +665,7 @@ async function main(): Promise<void> {
         ].join("  ").replace(/^/, r.current ? "* " : "  "));
       }
       console.log("");
-      console.log(`Account failover: ${accountFailoverEnabled() ? "on" : "off"} (QWEN_WEB_ACCOUNT_FAILOVER, --no-account-failover)`);
+      console.log(`Account failover: ${accountFailoverEnabled() ? "on" : "off"} (CHATRIG_ACCOUNT_FAILOVER, --no-account-failover)`);
       console.log(pc.dim(`Add an account: ${cliName()} --account <name> login`));
     });
 

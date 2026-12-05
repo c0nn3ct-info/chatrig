@@ -52,7 +52,7 @@ async function plainFetch(url: string, signal: AbortSignal): Promise<{ status: n
   const res = await fetch(url, {
     signal,
     redirect: "follow",
-    headers: { "user-agent": "Mozilla/5.0 (compatible; qwen-web-harness)", accept: "text/html,text/plain,application/json;q=0.9,*/*;q=0.5" },
+    headers: { "user-agent": "Mozilla/5.0 (compatible; chatrig)", accept: "text/html,text/plain,application/json;q=0.9,*/*;q=0.5" },
   });
   const contentType = res.headers.get("content-type") ?? "";
   const reader = res.body?.getReader();

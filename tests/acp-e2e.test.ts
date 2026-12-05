@@ -7,7 +7,7 @@ import * as acp from "@agentclientprotocol/sdk";
 import { afterEach, describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
-const BIN_PATH = path.join(REPO_ROOT, "bin/qwen-web");
+const BIN_PATH = path.join(REPO_ROOT, "bin/chatrig");
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
@@ -23,7 +23,7 @@ afterEach(() => {
   }
 });
 
-describe("qwen-web acp end-to-end", () => {
+describe("chatrig acp end-to-end", () => {
   it("handles initialize, session/new, model switch, tool execution, permissions, and cancel over stdio", async () => {
     const cwd = makeTempDir();
     const child = spawn(BIN_PATH, ["acp"], {
@@ -31,7 +31,7 @@ describe("qwen-web acp end-to-end", () => {
       env: {
         HOME: os.homedir(),
         PATH: "/usr/bin:/bin",
-        QWEN_MOCK_BACKEND: "1",
+        CHATRIG_MOCK_BACKEND: "1",
       },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -78,7 +78,7 @@ describe("qwen-web acp end-to-end", () => {
           clientInfo: { name: "vitest", version: "1.0.0" },
         });
         expect(initRes.protocolVersion).toBe(acp.PROTOCOL_VERSION);
-        expect(initRes.agentInfo?.name).toBe("qwen-web");
+        expect(initRes.agentInfo?.name).toBe("chatrig");
 
         const sessionRes = await agent.request(acp.methods.agent.session.new, {
           cwd,
@@ -176,7 +176,7 @@ describe("qwen-web acp end-to-end", () => {
       env: {
         HOME: os.homedir(),
         PATH: "/usr/bin:/bin",
-        QWEN_MOCK_BACKEND: "1",
+        CHATRIG_MOCK_BACKEND: "1",
       },
       stdio: ["pipe", "pipe", "pipe"],
     });

@@ -23,7 +23,7 @@ When the ACP client provides a terminal, shell commands run in it.
 
 ### Project instructions
 
-The harness reads `AGENTS.md` and `QWEN.md` from the repository root down to the working directory, plus the shared `~/.config/qwen-web/AGENTS.md`. Deeper files come later and take precedence.
+The harness reads `AGENTS.md` and `QWEN.md` from the repository root down to the working directory, plus the shared `~/.config/chatrig/AGENTS.md`. Deeper files come later and take precedence.
 
 ### Background jobs
 
@@ -61,14 +61,14 @@ The lead agent decides exactly what each subagent sees. The harness adds the too
 
 ## Commands and skills
 
-- **Commands.** Markdown templates in `.qwen-web/commands/` or `.agents/commands/` become slash commands. `$ARGUMENTS` is replaced with everything after the command and `$1`, `$2`… with single arguments.
-- **Skills.** `.qwen-web/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`. The agent sees the list of skills and loads one with the `skill` tool when needed.
-- The same layouts are also read from `~/.config/qwen-web/` and `~/.agents/`.
+- **Commands.** Markdown templates in `.chatrig/commands/` or `.agents/commands/` become slash commands. `$ARGUMENTS` is replaced with everything after the command and `$1`, `$2`… with single arguments.
+- **Skills.** `.chatrig/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`. The agent sees the list of skills and loads one with the `skill` tool when needed.
+- The same layouts are also read from `~/.config/chatrig/` and `~/.agents/`.
 - `/review [branch]` reviews `git diff` of uncommitted changes, or of changes against a branch, in read-only mode.
 
 ## Hooks
 
-Hooks use the common matcher-based agent format and are read from `~/.config/qwen-web/settings.json` and the project's `.qwen-web/settings.json`:
+Hooks use the common matcher-based agent format and are read from `~/.config/chatrig/settings.json` and the project's `.chatrig/settings.json`:
 
 ```json
 {
@@ -92,7 +92,7 @@ See [Terminal and CLI](./terminal.md#permission-modes) for `approval-required`, 
 
 ## Saved rules
 
-**Always allow** writes a rule to the project's `.qwen-web/permissions.json`, so later sessions do not ask again. You can also write rules by hand there or in the shared `~/.config/qwen-web/permissions.json`:
+**Always allow** writes a rule to the project's `.chatrig/permissions.json`, so later sessions do not ask again. You can also write rules by hand there or in the shared `~/.config/chatrig/permissions.json`:
 
 ```json
 { "allow": ["bash(npm test*)", "web_fetch(docs.python.org)"], "deny": ["bash(rm -rf*)"] }

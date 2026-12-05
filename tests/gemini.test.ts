@@ -118,27 +118,30 @@ let home: string;
 
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-test-"));
-  process.env.QWEN_HARNESS_HOME = home;
+  process.env.CHATRIG_HOME = home;
 });
 
 afterEach(() => {
-  for (const key of ["QWEN_HARNESS_HOME", "QWEN_WEB_PROVIDER", "QWEN_DEFAULT_MODEL"]) {
+  for (const key of ["CHATRIG_HOME", "CHATRIG_PROVIDER", "CHATRIG_DEFAULT_MODEL"]) {
     if (saved[key] === undefined) delete process.env[key];
     else process.env[key] = saved[key];
   }
 });
 
-it("selects the provider from QWEN_WEB_PROVIDER, with its own home and default model", () => {
-  delete process.env.QWEN_HARNESS_HOME;
-  delete process.env.QWEN_DEFAULT_MODEL;
-  delete process.env.QWEN_WEB_PROVIDER;
+it("selects the provider from CHATRIG_PROVIDER, with its own home and default model", () => {
+  delete process.env.CHATRIG_HOME;
+  delete process.env.CHATRIG_DEFAULT_MODEL;
+  delete process.env.CHATRIG_PROVIDER;
   expect(currentProvider()).toBe("qwen");
   expect(getDefaultModelId()).toBe("qwen3.7-plus");
-  process.env.QWEN_WEB_PROVIDER = "gemini";
-  expect(harnessRoot()).toBe(path.join(os.homedir(), ".qwen-browser-harness", "providers", "gemini"));
+  process.env.CHATRIG_PROVIDER = "gemini";
+  expect(harnessRoot()).toBe(path.join(os.homedir(), ".chatrig", "providers", "gemini"));
+  process.env.CHATRIG_HOME = home;
+  expect(harnessRoot()).toBe(path.join(home, "providers", "gemini"));
+  delete process.env.CHATRIG_HOME;
   expect(getDefaultModelId()).toBe("gemini-auto");
   expect(instructionFileNames()).toEqual(["AGENTS.md", "GEMINI.md"]);
-  process.env.QWEN_WEB_PROVIDER = "other";
+  process.env.CHATRIG_PROVIDER = "other";
   expect(() => currentProvider()).toThrow(/Unknown provider/);
 });
 
@@ -245,12 +248,12 @@ it("maps Gemini's usage windows to limits and T3 Code usage bars", () => {
 });
 
 it("offers Gemini's own tools instead of Qwen Web's in a Gemini process", () => {
-  process.env.QWEN_WEB_PROVIDER = "gemini";
+  process.env.CHATRIG_PROVIDER = "gemini";
   const names = builtinToolSpecs().map((t) => t.name);
   expect(names).toEqual(expect.arrayContaining(["gemini_web", "ask_gemini", "gemini_chats", "gemini_account", "generate_image", "read_file"]));
   expect(names).not.toEqual(expect.arrayContaining(["qwen_web"]));
   expect(names.filter((n) => n.startsWith("qwen_") || n === "ask_qwen")).toEqual([]);
-  delete process.env.QWEN_WEB_PROVIDER;
+  delete process.env.CHATRIG_PROVIDER;
   expect(builtinToolSpecs().map((t) => t.name)).toContain("qwen_web");
 });
 

@@ -8,7 +8,7 @@ function tab(url: string, name = "") {
 
 it("uses the tab the harness marked, not another chat.qwen.ai tab in the same Chrome", async () => {
   const other = tab("https://chat.qwen.ai/");
-  const own = tab("https://chat.qwen.ai/c/abc", "qwen-web-harness");
+  const own = tab("https://chat.qwen.ai/c/abc", "chatrig");
   expect(await findQwenTab([other, own])).toBe(own);
   // Without a marked tab the first Qwen tab is used, as before.
   const first = tab("https://chat.qwen.ai/c/1");

@@ -8,10 +8,10 @@ Lightweight engines (jsdom, Lightpanda and similar) and plain HTTP clients do no
 
 ## Chrome profile
 
-- The harness uses its own profile in `~/.qwen-browser-harness/chrome-profile`, separate from your everyday browser.
-- It talks to Chrome over the DevTools protocol (CDP) on `127.0.0.1`; the port is stored in `~/.qwen-browser-harness/browser.json` (mode `0600`).
-- Several `qwen-web` processes (Toad, T3 Code, the proxy) share one Chrome and one Qwen tab.
-- `qwen-web login` opens the profile on chat.qwen.ai and waits for you to sign in.
+- The harness uses its own profile in `~/.chatrig/chrome-profile`, separate from your everyday browser.
+- It talks to Chrome over the DevTools protocol (CDP) on `127.0.0.1`; the port is stored in `~/.chatrig/browser.json` (mode `0600`).
+- Several `chatrig` processes (Toad, T3 Code, the proxy) share one Chrome and one Qwen tab.
+- `chatrig login` opens the profile on chat.qwen.ai and waits for you to sign in.
 
 Sign-in and verification are always done by you in the Chrome window. When Qwen answers with `401`/`403` or a verification page, the harness stops and asks you to complete it.
 
@@ -19,15 +19,15 @@ Each [account](./accounts.md) has its own profile and Chrome process; the profil
 
 ## Lifecycle and idle shutdown
 
-Chrome starts on demand when a request needs it. The helper daemon (`qwen-web quota-server`, started automatically) closes it after 10 minutes without use; while some process still holds a connection to it (for example an open Toad session), it waits 30 minutes. The next request starts Chrome again with the same profile, so you stay signed in.
+Chrome starts on demand when a request needs it. The helper daemon (`chatrig quota-server`, started automatically) closes it after 10 minutes without use; while some process still holds a connection to it (for example an open Toad session), it waits 30 minutes. The next request starts Chrome again with the same profile, so you stay signed in.
 
-- `QWEN_WEB_BROWSER_IDLE_MINUTES` sets the idle time; `0` keeps Chrome open.
-- A Chrome you connect with `--cdp` or `QWEN_CDP_URL` is never closed.
+- `CHATRIG_BROWSER_IDLE_MINUTES` sets the idle time; `0` keeps Chrome open.
+- A Chrome you connect with `--cdp` or `CHATRIG_CDP_URL` is never closed.
 - A long-running tab with a big chat and the GPU process can grow to around 1 GB; a fresh start takes about 350 MB. Idle shutdown keeps that from piling up.
 
 ## Requests without the browser
 
-While Chrome is open, the harness saves the Qwen session (Qwen cookies and the access token) to `~/.qwen-browser-harness/session.json`. Node then uses it to:
+While Chrome is open, the harness saves the Qwen session (Qwen cookies and the access token) to `~/.chatrig/session.json`. Node then uses it to:
 
 - renew the access token;
 - read limits, the plan and billing data;
@@ -39,8 +39,8 @@ Generation always goes through Chrome.
 
 ## Headless mode
 
-`--headless` or `QWEN_HEADLESS=1` runs Chrome without a window. When Qwen asks for sign-in or verification, the harness reopens Chrome with a window on the same profile so you can complete it, then you retry. Headless mode does not save memory and may be challenged more often, so the default is a normal window.
+`--headless` or `CHATRIG_HEADLESS=1` runs Chrome without a window. When Qwen asks for sign-in or verification, the harness reopens Chrome with a window on the same profile so you can complete it, then you retry. Headless mode does not save memory and may be challenged more often, so the default is a normal window.
 
 ## Using your own Chrome
 
-Start Chrome with `--remote-debugging-port=9222` and pass `--cdp http://127.0.0.1:9222` (or set `QWEN_CDP_URL`). The harness then uses that browser as is and does not save the session for browserless requests.
+Start Chrome with `--remote-debugging-port=9222` and pass `--cdp http://127.0.0.1:9222` (or set `CHATRIG_CDP_URL`). The harness then uses that browser as is and does not save the session for browserless requests.

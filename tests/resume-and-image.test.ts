@@ -423,7 +423,7 @@ describe("agent self-call tools", () => {
   it("fails gracefully without a backend", async () => {
     const res = await executeBuiltinTool("generate_image", { prompt: "x" }, makeTempDir());
     expect(res.ok).toBe(false);
-    expect(res.output).toContain("requires a Qwen backend");
+    expect(res.output).toContain("requires a browser backend");
   });
 
   it("agent tool loop can call generate_image end-to-end", async () => {

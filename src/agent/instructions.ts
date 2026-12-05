@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { currentProvider } from "../config.js";
+import { currentProvider, userConfigDir } from "../config.js";
 import os from "node:os";
 import path from "node:path";
 
@@ -23,8 +23,7 @@ export interface InstructionFile {
 }
 
 function globalInstructionFiles(): string[] {
-  const base = process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config");
-  return [path.join(base, "qwen-web", "AGENTS.md")];
+  return [path.join(userConfigDir(), "AGENTS.md")];
 }
 
 /** Directories from the repository root (or cwd when not in a repository) down to cwd. */

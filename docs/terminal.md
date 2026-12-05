@@ -1,26 +1,26 @@
 # Terminal and CLI
 
-`qwen-web` has two terminal front ends: the interactive [Toad](https://github.com/batrachianai/toad) UI and one-shot runs for scripts.
+`chatrig` has two terminal front ends: the interactive [Toad](https://github.com/batrachianai/toad) UI and one-shot runs for scripts.
 
 ## Interactive: Toad
 
 ```bash
 uv tool install --python 3.14 batrachian-toad   # once
-qwen-web                                         # same as: qwen-web chat
-qwen-web chat --continue                         # open the most recent Qwen Web chat
-qwen-web chat --resume <chatId>                  # open a specific chat
+chatrig                                         # same as: chatrig chat
+chatrig chat --continue                         # open the most recent Qwen Web chat
+chatrig chat --resume <chatId>                  # open a specific chat
 ```
 
-Global options such as `--cwd`, `--model`, `--mode`, `--web-mode`, `--project` and `--sandbox` go before the command: `qwen-web --model qwen4-max --mode plan chat`.
+Global options such as `--cwd`, `--model`, `--mode`, `--web-mode`, `--project` and `--sandbox` go before the command: `chatrig --model qwen4-max --mode plan chat`.
 
 When a chat opens, Toad shows its last 10 messages. Use `/older` for earlier ones.
 
 ## One-shot runs
 
 ```bash
-qwen-web -p "Explain the structure of this repository" -m qwen3.7-plus
-qwen-web run "Fix the bug in parser.ts" --model qwen4-max --mode auto-accept-edits
-qwen-web -p "continue" --continue
+chatrig -p "Explain the structure of this repository" -m qwen3.7-plus
+chatrig run "Fix the bug in parser.ts" --model qwen4-max --mode auto-accept-edits
+chatrig -p "continue" --continue
 ```
 
 In an interactive terminal, actions that need approval ask you first. Without a terminal (for example in CI) they are refused; for trusted automation pass `--mode full-access` explicitly.
@@ -33,7 +33,7 @@ In an interactive terminal, actions that need approval ask you first. Without a 
 | `--output-format json` | One JSON object with the result |
 | `--output-format stream-json` | NDJSON stream of events |
 
-Custom commands (see [Tools and permissions](./tools-and-permissions.md#commands-and-skills)) also work in one-shot mode: `qwen-web -p "/fix-lint src/"`.
+Custom commands (see [Tools and permissions](./tools-and-permissions.md#commands-and-skills)) also work in one-shot mode: `chatrig -p "/fix-lint src/"`.
 
 ## Slash commands
 
@@ -56,7 +56,7 @@ Available in Toad and T3 Code.
 | `/review [branch]` | Read-only review of uncommitted changes or a branch diff |
 | `/limits`, `/usage [days]` | [Limits, usage and cost](./qwen-account.md#limits) |
 
-Custom commands from `.qwen-web/commands/` and `.agents/commands/` appear in the same list.
+Custom commands from `.chatrig/commands/` and `.agents/commands/` appear in the same list.
 
 ## Permission modes
 

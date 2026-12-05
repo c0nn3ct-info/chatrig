@@ -92,8 +92,8 @@ describe("file edits", () => {
 describe("saved permission rules", () => {
   it("allows matching commands without asking and saves 'always allow' to the project", async () => {
     const cwd = tmp("qwen-perm-");
-    fs.mkdirSync(path.join(cwd, ".qwen-web"));
-    fs.writeFileSync(path.join(cwd, ".qwen-web", "permissions.json"), JSON.stringify({ allow: ["bash(echo saved*)"] }));
+    fs.mkdirSync(path.join(cwd, ".chatrig"));
+    fs.writeFileSync(path.join(cwd, ".chatrig", "permissions.json"), JSON.stringify({ allow: ["bash(echo saved*)"] }));
     const backend = new MockQwenBackend([
       { answer: call("bash", { command: "echo saved rule" }) },
       { answer: call("bash", { command: "echo other" }) },
@@ -106,13 +106,13 @@ describe("saved permission rules", () => {
       return "allow_always";
     } });
     expect(asked).toEqual(["echo other"]);
-    const saved = JSON.parse(fs.readFileSync(path.join(cwd, ".qwen-web", "permissions.json"), "utf8"));
+    const saved = JSON.parse(fs.readFileSync(path.join(cwd, ".chatrig", "permissions.json"), "utf8"));
     expect(saved.allow).toEqual(["bash(echo saved*)", "bash(echo other)"]);
   });
 
   it("applies deny rules even in full-access", async () => {
     const cwd = tmp("qwen-perm-deny-");
-    const configDir = path.join(process.env.XDG_CONFIG_HOME!, "qwen-web");
+    const configDir = path.join(process.env.XDG_CONFIG_HOME!, "chatrig");
     fs.mkdirSync(configDir, { recursive: true });
     fs.writeFileSync(path.join(configDir, "permissions.json"), JSON.stringify({ deny: ["bash(rm *)"] }));
     const backend = new MockQwenBackend([

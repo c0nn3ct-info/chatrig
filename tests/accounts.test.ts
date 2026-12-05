@@ -16,13 +16,13 @@ const saved = { ...process.env };
 
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-accounts-"));
-  process.env.QWEN_HARNESS_HOME = home;
-  delete process.env.QWEN_WEB_ACCOUNT;
-  delete process.env.QWEN_WEB_ACCOUNT_FAILOVER;
+  process.env.CHATRIG_HOME = home;
+  delete process.env.CHATRIG_ACCOUNT;
+  delete process.env.CHATRIG_ACCOUNT_FAILOVER;
 });
 
 afterEach(() => {
-  for (const key of ["QWEN_HARNESS_HOME", "QWEN_WEB_ACCOUNT", "QWEN_WEB_ACCOUNT_FAILOVER"]) {
+  for (const key of ["CHATRIG_HOME", "CHATRIG_ACCOUNT", "CHATRIG_ACCOUNT_FAILOVER"]) {
     if (saved[key] === undefined) delete process.env[key];
     else process.env[key] = saved[key];
   }
@@ -54,7 +54,7 @@ function limitsWith(usedPercent: number): QwenUsageLimits {
 it("keeps the default account in the harness home and named accounts under accounts/", () => {
   expect(accountHome()).toBe(home);
   expect(getHarnessPaths().chromeProfileDir).toBe(path.join(home, "chrome-profile"));
-  process.env.QWEN_WEB_ACCOUNT = "work";
+  process.env.CHATRIG_ACCOUNT = "work";
   const paths = getHarnessPaths();
   expect(paths.accountHome).toBe(path.join(home, "accounts", "work"));
   expect(paths.chromeProfileDir).toBe(path.join(home, "accounts", "work", "chrome-profile"));
@@ -93,7 +93,7 @@ it("picks the next signed-in account, skipping one whose cached limits are used 
   expect(knownExhausted("alt", "qwen4-max")).toBe(true);
   expect(pool.next("default", "qwen4-max", new Set(["default"]))).toBe("work");
   expect(pool.next("work", "qwen4-max", new Set(["work"]))).toBe("default");
-  process.env.QWEN_WEB_ACCOUNT_FAILOVER = "0";
+  process.env.CHATRIG_ACCOUNT_FAILOVER = "0";
   expect(pool.next("default", "qwen4-max", new Set(["default"]))).toBeUndefined();
 });
 

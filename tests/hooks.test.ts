@@ -9,8 +9,8 @@ let cwd = "";
 beforeEach(() => {
   process.env.XDG_CONFIG_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-hooks-config-"));
   cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "qwen-hooks-")));
-  fs.mkdirSync(path.join(cwd, ".qwen-web"));
-  fs.writeFileSync(path.join(cwd, ".qwen-web", "settings.json"), JSON.stringify({ hooks: {
+  fs.mkdirSync(path.join(cwd, ".chatrig"));
+  fs.writeFileSync(path.join(cwd, ".chatrig", "settings.json"), JSON.stringify({ hooks: {
     UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo 'Team rule: answer in English.'" }] }],
     PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "grep -q 'rm ' && { echo 'no deleting' >&2; exit 2; } || exit 0" }] }],
     PostToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: "echo 'run the formatter' >&2; exit 2" }] }],
@@ -46,7 +46,7 @@ it("runs prompt, tool and stop hooks", async () => {
 });
 
 it("blocks a prompt when UserPromptSubmit exits with 2", async () => {
-  fs.writeFileSync(path.join(cwd, ".qwen-web", "settings.json"), JSON.stringify({ hooks: {
+  fs.writeFileSync(path.join(cwd, ".chatrig", "settings.json"), JSON.stringify({ hooks: {
     UserPromptSubmit: [{ hooks: [{ type: "command", command: "grep -q secret && { echo 'contains a secret' >&2; exit 2; } || exit 0" }] }],
   } }));
   const backend = new MockQwenBackend();

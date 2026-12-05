@@ -10,7 +10,7 @@ export class HarnessError extends Error {
 
 export class AuthRequiredError extends HarnessError {
   constructor(
-    message = "Authentication required for chat.qwen.ai. Run `qwen-web login` and sign in manually in the Chrome window.",
+    message = "Authentication required for chat.qwen.ai. Run `chatrig login` and sign in manually in the Chrome window.",
   ) {
     super("AUTH_REQUIRED", message);
   }
@@ -18,7 +18,7 @@ export class AuthRequiredError extends HarnessError {
 
 export class VerificationRequiredError extends HarnessError {
   constructor(
-    message = "chat.qwen.ai returned a verification or security challenge. Open Chrome via `qwen-web login` and complete verification manually in the visible browser window.",
+    message = "chat.qwen.ai returned a verification or security challenge. Open Chrome via `chatrig login` and complete verification manually in the visible browser window.",
   ) {
     super("VERIFICATION_REQUIRED", message);
   }

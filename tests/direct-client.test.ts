@@ -34,7 +34,7 @@ const json = (body: unknown, init?: ResponseInit) =>
 
 describe("direct Qwen client", () => {
   beforeEach(() => {
-    vi.stubEnv("QWEN_HARNESS_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-direct-")));
+    vi.stubEnv("CHATRIG_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-direct-")));
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -118,7 +118,7 @@ describe("direct Qwen client", () => {
 
 describe("browser activity", () => {
   beforeEach(() => {
-    vi.stubEnv("QWEN_HARNESS_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-activity-")));
+    vi.stubEnv("CHATRIG_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "qwen-activity-")));
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -127,7 +127,7 @@ describe("browser activity", () => {
     touchBrowserActivity(Date.now() + 60_000);
     expect(lastBrowserActivity()).toBeGreaterThan(0);
     expect(browserIdleMinutes()).toBe(10);
-    vi.stubEnv("QWEN_WEB_BROWSER_IDLE_MINUTES", "0");
+    vi.stubEnv("CHATRIG_BROWSER_IDLE_MINUTES", "0");
     expect(browserIdleMinutes()).toBe(0);
   });
 });

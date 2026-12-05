@@ -4,10 +4,10 @@ The harness drives a web chat service in a real Chrome profile and puts a coding
 
 | Provider | Command | Service | Docs |
 | --- | --- | --- | --- |
-| `qwen` (default) | `qwen-web` | chat.qwen.ai | [README](../README.md) |
-| `gemini` | `gemini-web`, or `qwen-web --provider gemini` | gemini.google.com | [Gemini Web](./gemini.md) |
+| `qwen` (default) | `chatrig`, or `qwen-web` | chat.qwen.ai | [README](../README.md) |
+| `gemini` | `gemini-web`, or `chatrig --provider gemini` | gemini.google.com | [Gemini Web](./gemini.md) |
 
-A process runs one provider (`--provider`, `QWEN_WEB_PROVIDER`). Each provider has its own home directory, so its Chrome profiles, accounts, sessions, limits and statistics stay apart, and its own helper daemon port (8788 for Qwen, 8789 for Gemini).
+A process runs one provider (`--provider`, `CHATRIG_PROVIDER`). Each provider has its own home directory, so its Chrome profiles, accounts, sessions, limits and statistics stay apart, and its own helper daemon port (8788 for Qwen, 8789 for Gemini).
 
 ## How a provider fits in
 

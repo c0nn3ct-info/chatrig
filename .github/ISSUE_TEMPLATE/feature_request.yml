@@ -13,7 +13,7 @@ body:
     id: proposal
     attributes:
       label: Proposal
-      description: How it could work in qwen-web. For Qwen Web features, say where they appear on chat.qwen.ai.
+      description: How it could work in chatrig. For Qwen Web features, say where they appear on chat.qwen.ai.
     validations:
       required: true
   - type: textarea

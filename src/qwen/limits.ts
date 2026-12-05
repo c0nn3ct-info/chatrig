@@ -126,8 +126,8 @@ export function formatLimits(limits: QwenUsageLimits): string {
 
 // ---- Limits cache and T3 Code quota source ----
 // T3 Code polls "HTTP quota sources" (settings.usageLimitSources, kind "http")
-// and draws their windows as usage bars next to the provider. qwen-web serves
-// one from `qwen-web quota-server`; every limits read also refreshes a cache so
+// and draws their windows as usage bars next to the provider. chatrig serves
+// one from `chatrig quota-server`; every limits read also refreshes a cache so
 // the bars stay current without extra Qwen requests.
 
 export interface LimitsCache {

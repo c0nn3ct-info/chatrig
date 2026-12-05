@@ -1,13 +1,13 @@
 blank_issues_enabled: false
 contact_links:
   - name: Documentation
-    url: https://github.com/c0nn3ct-info/qwen-browser-harness/tree/main/docs
+    url: https://github.com/c0nn3ct-info/chatrig/tree/main/docs
     about: Setup, T3 Code, the OpenAI-compatible proxy, configuration and troubleshooting.
   - name: Releases
-    url: https://github.com/c0nn3ct-info/qwen-browser-harness/releases
+    url: https://github.com/c0nn3ct-info/chatrig/releases
     about: What changed in each release.
   - name: Security vulnerability
-    url: https://github.com/c0nn3ct-info/qwen-browser-harness/security/advisories/new
+    url: https://github.com/c0nn3ct-info/chatrig/security/advisories/new
     about: Report vulnerabilities privately, as described in SECURITY.md. Do not open a public issue.
   - name: Write to us
     url: mailto:hello@c0nn3ct.info

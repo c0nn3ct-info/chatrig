@@ -68,7 +68,7 @@ export class McpTools {
   }
 
   private async discoverServer(server: McpServer, cwd: string, signal?: AbortSignal, owner?: string): Promise<ExternalTool[]> {
-    const client = new Client({ name: "qwen-web", version: "0.1.0" });
+    const client = new Client({ name: "chatrig", version: "0.1.0" });
     this.clients.set(client, owner);
     try {
       const transport = connectTransport(server, cwd);
@@ -131,7 +131,7 @@ export class McpTools {
     } catch {
       this.clients.delete(client);
       await client.close().catch(() => {});
-      if (!signal?.aborted) process.stderr.write(`[qwen-web] MCP server '${server.name}' is unavailable.\n`);
+      if (!signal?.aborted) process.stderr.write(`[chatrig] MCP server '${server.name}' is unavailable.\n`);
       return [];
     }
   }
