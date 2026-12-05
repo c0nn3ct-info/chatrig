@@ -66,7 +66,8 @@ The local tools are the same as with Qwen Web. Instead of the Qwen Web tools a G
 | `gemini_chats` | Lists, reads, renames, pins, unpins and deletes chats; `media` downloads the video, music or images of a chat's latest replies (for example a video that finished after the agent stopped); `share` creates a public link and `unshare` deletes it |
 | `gemini_notebooks` | Lists, reads, creates and deletes notebooks and sets their instructions; lists, adds (websites, or local files uploaded through the notebook page) and removes their sources |
 | `gemini_skills` | Lists, reads, creates (from a name, description and instructions, or a local `SKILL.md`) and deletes the account's skills: Gemini's Agent Skills, which replaced Gems and apply in every chat when a request matches |
-| `gemini_account` | Reads the plan and usage windows, the models, whether Personal Intelligence is on, and the Scheduled page |
+| `gemini_account` | Reads the plan and usage windows, the models, whether Personal Intelligence is on, and the scheduled tasks |
+| `gemini_scheduled` | Lists, pauses, resumes, runs now and deletes the account's scheduled tasks (routines Gemini runs on its own). A schedule is created with `gemini_web` `task` and a prompt such as "Set up a schedule that every weekday at 8:00 AM ..." |
 | `gemini_settings` | Switches Personal Intelligence on or off (asks for approval in approval modes) |
 
 Files and images attached to a prompt (in T3 Code or with `read_file` on an image) are uploaded into the composer.

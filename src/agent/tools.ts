@@ -1762,6 +1762,7 @@ export async function executeBuiltinTool(
       case "gemini_account":
       case "gemini_notebooks":
       case "gemini_skills":
+      case "gemini_scheduled":
       case "gemini_settings":
         return await executeGeminiAccountTool(name, args, cwd, signal, context);
       case "web_fetch":

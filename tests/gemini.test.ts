@@ -183,7 +183,7 @@ it("owns the chat under its real id and leaves out the tools the backend cannot 
 
 // ---------- batchexecute RPCs, limits and tools ----------
 
-import { chatListRequest, chatUpdateRequest, notebookWebSourceRequest, parseBatchResponse, parseChatHistory, parseChatList, parseNotebookSources, parseSkills } from "../src/gemini/rpc.js";
+import { chatListRequest, chatUpdateRequest, notebookWebSourceRequest, parseBatchResponse, parseChatHistory, parseChatList, parseNotebookSources, parseSchedules, parseSkills, scheduleStatusRequest } from "../src/gemini/rpc.js";
 import { geminiLimitReached, parseGeminiUsage } from "../src/gemini/limits.js";
 import { toT3Quota } from "../src/qwen/limits.js";
 import { builtinToolSpecs } from "../src/agent/tools.js";
@@ -282,4 +282,15 @@ it("parses skills and notebook sources, and builds the website source request", 
     { ref: "notebooks/nb1/sources/s2", id: "s2", title: "https://example.com/", ready: false, addedAt: 1796504790 },
   ]);
   expect(notebookWebSourceRequest("nb1", "https://example.com/")).toEqual(["notebooks/nb1", [null, "https://example.com/", null, ["https://example.com/"], null, null, null, null, "text/html"], [1, 3]]);
+});
+
+it("parses scheduled tasks and builds the pause request", () => {
+  const row = ["a54b", "daily hello", true, [[9]], null, null, "America/Chicago", "Reply hello.", "", 1, null, "c_2872", null, null, null, null, null, null, null, null, null, null, null, "Daily around 9:00 AM", 1];
+  const [schedule] = parseSchedules([[row], false, 1]);
+  expect(schedule).toMatchObject({ id: "a54b", name: "daily hello", active: true, when: "Daily around 9:00 AM", timeZone: "America/Chicago", plan: "Reply hello.", chatId: "c_2872" });
+  const [paused] = scheduleStatusRequest(schedule, false) as unknown[][];
+  expect(paused[2]).toBeNull();
+  expect(paused[9]).toBe(2);
+  expect(paused[23]).toBe("Daily around 9:00 AM");
+  expect(parseSchedules([null, false, 1])).toEqual([]);
 });

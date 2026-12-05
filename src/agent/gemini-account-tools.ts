@@ -82,6 +82,21 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: "gemini_scheduled",
+    kind: "execute",
+    description:
+      "Manage the Gemini Web account's scheduled tasks (routines Gemini runs on its own, posting each run to the task's chat). Read: list. Changes: pause, resume, run (now), delete, by id or name. " +
+      "To create one, use gemini_web with tool \"task\" and a prompt such as \"Set up a schedule that every weekday at 8:00 AM ...\"; answer the task's questions until it reports the schedule as created. Change or create schedules only when the user asks.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { enum: ["list", "pause", "resume", "run", "delete"] },
+        schedule: { type: "string", description: "The scheduled task's id or name." },
+      },
+      required: ["action"],
+    },
+  },
+  {
     name: "gemini_settings",
     kind: "execute",
     description:
@@ -113,13 +128,14 @@ export async function executeGeminiAccountTool(
   try {
     if (name === "gemini_notebooks") return await notebooksTool(args, backend, context, cwd, signal);
     if (name === "gemini_skills") return await skillsTool(args, backend, cwd, signal);
+    if (name === "gemini_scheduled") return await scheduledTool(args, backend, signal);
     if (name === "gemini_settings") {
       const want = args.personal_intelligence === "on" ? true : args.personal_intelligence === "off" ? false : undefined;
       if (want === undefined) return { ok: false, output: "personal_intelligence must be on or off." };
       return { ok: true, output: `Personal Intelligence is ${(await backend.personalIntelligence(want)) ? "on" : "off"}.` };
     }
     if (name === "gemini_account") {
-      if (args.action === "scheduled") return { ok: true, output: await backend.scheduledActions() };
+      if (args.action === "scheduled") return { ok: true, output: formatSchedules(await backend.listSchedules(signal)) };
       if (args.action === "personal_intelligence") {
         return { ok: true, output: `Personal Intelligence is ${(await backend.personalIntelligence()) ? "on" : "off"}.` };
       }
@@ -318,4 +334,33 @@ async function skillsTool(args: Record<string, unknown>, backend: GeminiBackend,
     return { ok: true, output: `Created the skill ${skill.name} [${skill.id}].` };
   }
   return { ok: false, output: "action must be list, get, create or delete." };
+}
+
+function formatSchedules(schedules: Awaited<ReturnType<GeminiBackend["listSchedules"]>>): string {
+  if (!schedules.length) return "No scheduled tasks on this Gemini account.";
+  return schedules.map((s) => [
+    `${s.name}  [${s.id}]  ${s.active ? "active" : "paused"}, ${s.when}${s.timeZone ? ` (${s.timeZone})` : ""}`,
+    ...(s.chatId ? [`  chat: https://gemini.google.com/app/${s.chatId.replace(/^c_/, "")}`] : []),
+    `  plan: ${s.plan.replace(/\s+/g, " ").slice(0, 300)}`,
+  ].join("\n")).join("\n");
+}
+
+async function scheduledTool(args: Record<string, unknown>, backend: GeminiBackend, signal?: AbortSignal): Promise<ToolExecutionResult> {
+  const action = String(args.action ?? "");
+  if (action === "list") return { ok: true, output: formatSchedules(await backend.listSchedules(signal)) };
+  const key = typeof args.schedule === "string" ? args.schedule.trim() : "";
+  if (!key) return { ok: false, output: "schedule (id or name) is required." };
+  if (action === "pause" || action === "resume") {
+    const s = await backend.setScheduleActive(key, action === "resume", signal);
+    return { ok: true, output: `${action === "pause" ? "Paused" : "Resumed"} ${s.name}.` };
+  }
+  if (action === "run") {
+    const s = await backend.runSchedule(key, signal);
+    return { ok: true, output: `Started ${s.name}; its result is posted to https://gemini.google.com/app/${(s.chatId ?? "").replace(/^c_/, "")}.` };
+  }
+  if (action === "delete") {
+    const s = await backend.deleteSchedule(key, signal);
+    return { ok: true, output: `Deleted the scheduled task ${s.name}.` };
+  }
+  return { ok: false, output: "action must be list, pause, resume, run or delete." };
 }

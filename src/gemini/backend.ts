@@ -54,10 +54,13 @@ import {
   parseChatList,
   parseNotebookSources,
   notebookWebSourceRequest,
+  parseSchedules,
   parseSkills,
   RPC,
+  scheduleStatusRequest,
   type GeminiNotebook,
   type GeminiNotebookSource,
+  type GeminiSchedule,
   type GeminiSkill,
 } from "./rpc.js";
 
@@ -1651,20 +1654,38 @@ export class GeminiBackend implements ChatBackend {
   }
 
   /** The text of the Scheduled page (routines Gemini runs for the account). */
-  async scheduledActions(): Promise<string> {
-    const { page } = await this.ensurePage();
-    const lane = this.laneByPage.get(page);
-    const own = lane ?? await this.acquireLane();
-    try {
-      await own.page.goto(`${GEMINI_ORIGIN}/scheduled`, { waitUntil: "domcontentloaded", timeout: 30_000 });
-      await sleep(3_000);
-      return await own.page.evaluate(() => {
-        const main = document.querySelector("main");
-        return (main?.innerText ?? "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 6_000);
-      });
-    } finally {
-      if (!lane) this.releaseLane(own);
-    }
+  // ---------- scheduled tasks ----------
+
+  async listSchedules(signal?: AbortSignal): Promise<GeminiSchedule[]> {
+    return parseSchedules(await this.rpc(RPC.listSchedules, [], signal));
+  }
+
+  private async findSchedule(key: string, signal?: AbortSignal): Promise<GeminiSchedule> {
+    const schedules = await this.listSchedules(signal);
+    const found = schedules.find((s) => s.id === key || s.name.toLowerCase() === key.toLowerCase());
+    if (!found) throw new WebChatError(`No scheduled task "${key}". Scheduled tasks: ${schedules.map((s) => s.name).join(", ") || "none"}.`);
+    return found;
+  }
+
+  /** Pauses or resumes a scheduled task (by id or name). */
+  async setScheduleActive(key: string, active: boolean, signal?: AbortSignal): Promise<GeminiSchedule> {
+    const schedule = await this.findSchedule(key, signal);
+    await this.rpc(RPC.updateSchedule, scheduleStatusRequest(schedule, active), signal);
+    return { ...schedule, active };
+  }
+
+  /** Runs a scheduled task now; its result is posted to the task's chat. */
+  async runSchedule(key: string, signal?: AbortSignal): Promise<GeminiSchedule> {
+    const schedule = await this.findSchedule(key, signal);
+    if (!schedule.chatId) throw new WebChatError(`The scheduled task "${schedule.name}" has no chat to run in.`);
+    await this.rpc(RPC.runSchedule, [schedule.chatId, null, null, 0], signal);
+    return schedule;
+  }
+
+  async deleteSchedule(key: string, signal?: AbortSignal): Promise<GeminiSchedule> {
+    const schedule = await this.findSchedule(key, signal);
+    await this.rpc(RPC.deleteSchedule, [schedule.id], signal);
+    return schedule;
   }
 
   // ---------- notebook sources ----------

@@ -24,7 +24,53 @@ export const RPC = {
   /** Adds a source (a website, or a file uploaded by the page) to a notebook. */
   addNotebookSource: "ko3zcd",
   removeNotebookSource: "AptDmf",
+  /** Scheduled tasks: list, update (pause, resume), run now, delete. */
+  listSchedules: "Ey90Ac",
+  updateSchedule: "xrJXie",
+  runSchedule: "C3Ol1d",
+  deleteSchedule: "CK9lTc",
 } as const;
+
+/** A scheduled task of the account (Gemini's Scheduled page). */
+export interface GeminiSchedule {
+  id: string;
+  name: string;
+  active: boolean;
+  /** When it runs, as the web app says it ("Daily around 9:00 AM"). */
+  when: string;
+  timeZone: string;
+  /** The plan Gemini follows on each run. */
+  plan: string;
+  /** The chat its runs are posted to. */
+  chatId?: string;
+  /** The record as the web app sent it, for updates. */
+  raw: unknown[];
+}
+
+/** The account's scheduled tasks from an `Ey90Ac` read. */
+export function parseSchedules(payload: unknown): GeminiSchedule[] {
+  return arr(arr(payload)[0]).map((row) => {
+    const r = arr(row);
+    return {
+      id: str(r[0]) ?? "",
+      name: str(r[1]) ?? "",
+      active: r[9] === 1,
+      when: str(r[23]) ?? "",
+      timeZone: str(r[6]) ?? "",
+      plan: str(r[7]) ?? "",
+      chatId: str(r[11]),
+      raw: r,
+    };
+  }).filter((s) => s.id);
+}
+
+/** The `xrJXie` payload that pauses or resumes a scheduled task. */
+export function scheduleStatusRequest(schedule: GeminiSchedule, active: boolean): unknown {
+  const record = [...schedule.raw];
+  record[2] = null;
+  record[9] = active ? 1 : 2;
+  return [record];
+}
 
 /** A source of a notebook: a file or website Gemini refers to in the notebook's chats. */
 export interface GeminiNotebookSource {

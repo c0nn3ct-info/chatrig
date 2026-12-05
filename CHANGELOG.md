@@ -19,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- Gemini Web: tasks are followed to the end, and a question a task asks (such as permission to use a browser) is reported with its options and answered with `gemini_web` (`task`, `chat`, `answer`). `gemini_skills` manages the account's skills (which replaced Gems), and `gemini_notebooks` manages notebook sources (websites and uploaded files). New tabs open in the background, so the minimized harness window no longer comes back on screen.
+- Gemini Web: tasks are followed to the end, and a question a task asks (such as permission to use a browser) is reported with its options and answered with `gemini_web` (`task`, `chat`, `answer`). `gemini_skills` manages the account's skills (which replaced Gems), `gemini_notebooks` manages notebook sources (websites and uploaded files), and `gemini_scheduled` lists, pauses, resumes, runs and deletes scheduled tasks (created with a task). New tabs open in the background, so the minimized harness window no longer comes back on screen.
 - Renamed from Qwen Browser Harness to **chatrig** (repository `c0nn3ct-info/chatrig`, package and command `chatrig`) now that it drives more than one service. `qwen-web` and `gemini-web` run it with the provider set. Environment variables are `CHATRIG_*`, the data directory is `~/.chatrig`, and settings, commands and skills live in `.chatrig/` and `~/.config/chatrig/`.
 - T3 Code usage bars are shorter and ranked: one-line labels with counts ("Model requests 470/500"), model names from the catalog, only the models used today, one Agent & Deep Research line, and the plan as the account label.
 
