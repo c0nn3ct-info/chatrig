@@ -10,7 +10,7 @@ import { browserIdleMinutes, lastBrowserActivity } from "../browser/activity.js"
 import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import { quotaPort } from "../browser/daemon.js";
 import { currentAccount, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, listAccounts, validateAccountName } from "../config.js";
-import { BrowserQwenBackend } from "./browser-backend.js";
+import { BrowserQwenBackend, readCachedModelsSync } from "./browser-backend.js";
 import { DirectQwenClient, USAGE_LIMIT_REQUESTS } from "./direct-client.js";
 import { buildUsageLimits, readLimitsCache, saveLimitsCache, toT3Quota, type QwenUsageLimits } from "./limits.js";
 import { parseChatRef } from "./accounts.js";
@@ -111,7 +111,8 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
         send(503, { error: `No Qwen Web limits yet for account "${account}". Run \`${login}\` and sign in.` });
         return;
       }
-      send(200, toT3Quota(cache.limits, url.searchParams.get("instance") || undefined));
+      const modelNames = new Map(readCachedModelsSync(account).models.map((m) => [m.id, m.name] as [string, string]));
+      send(200, toT3Quota(cache.limits, { providerInstanceId: url.searchParams.get("instance") || undefined, account, modelNames }));
     })().catch((err: Error) => send(500, { error: err.message }));
   });
 }

@@ -174,49 +174,84 @@ export interface T3QuotaResponse {
 const clampPercent = (v: number) => Math.round(Math.min(100, Math.max(0, v)) * 10) / 10;
 const iso = (ms: number | undefined) => (ms && Number.isFinite(ms) ? new Date(ms).toISOString() : undefined);
 
+// T3 Code draws an HTTP quota source as a list: the label on the left, "N% left ·
+// resets in" on the right. Labels stay short enough for one line on a phone,
+// ranked by what a coding session spends first.
+const T3_POOL_LABELS: Record<string, string> = {
+  model_shared_usage: "Model requests",
+  daily_credits: "Daily credits",
+  image_generation: "Images",
+  video_generation: "Video credits",
+  task_assistant: "Agent & Deep Research",
+};
+const T3_POOL_ORDER = ["model_shared_usage", "daily_credits", "image_generation", "task_assistant", "video_generation"];
+const shortCount = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : String(n));
+
 /** Qwen Web limits in the shape of T3 Code's HTTP quota source response. */
-export function toT3Quota(limits: QwenUsageLimits, providerInstanceId?: string, now = Date.now()): T3QuotaResponse {
+export function toT3Quota(limits: QwenUsageLimits, opts: {
+  providerInstanceId?: string;
+  /** Account name shown before the plan, unless "default". */
+  account?: string;
+  /** Model display names by id (e.g. qwen4-max: Qwen4-Max). */
+  modelNames?: ReadonlyMap<string, string>;
+  now?: number;
+} = {}): T3QuotaResponse {
+  const now = opts.now ?? Date.now();
+  const rank = (code: string) => {
+    const i = T3_POOL_ORDER.indexOf(code);
+    return i < 0 ? T3_POOL_ORDER.length : i;
+  };
+  const pools = [...limits.pools].sort((a, b) => rank(a.code) - rank(b.code));
   const windows: T3QuotaWindow[] = [];
   const push = (w: T3QuotaWindow) => {
-    const resetsAt = w.resetsAt;
-    windows.push(resetsAt ? w : { id: w.id, kind: w.kind, label: w.label, usedPercent: w.usedPercent });
+    windows.push(w.resetsAt ? w : { id: w.id, kind: w.kind, label: w.label, usedPercent: w.usedPercent });
   };
-  for (const pool of limits.pools) {
+  let agentPool = false;
+  for (const pool of pools) {
     if (pool.total > 0) {
+      if (pool.code === "task_assistant") agentPool = true;
       push({
         id: `pool:${pool.code}`,
         // T3 has no daily kind: pools that renew within two days count as "other".
         kind: pool.resetAt && pool.resetAt - now > 2 * 86_400_000 ? "monthly" : "other",
-        label: `${pool.label} (${pool.balance}/${pool.total} left)`,
+        label: `${T3_POOL_LABELS[pool.code] ?? pool.label} ${shortCount(pool.balance)}/${shortCount(pool.total)}`,
         usedPercent: clampPercent(((pool.total - pool.balance) / pool.total) * 100),
         resetsAt: iso(pool.resetAt),
       });
     }
+    // A model's own limit matters once it is in use; untouched ones would only repeat "100% left".
     for (const m of pool.perModel) {
+      const active = m.usedPercent > 0 || Boolean(m.refreshAt && m.refreshAt > now);
+      if (!active) continue;
+      const weekly = m.scope.toUpperCase() === "WEEKLY";
+      const name = opts.modelNames?.get(m.model) ?? m.model;
       push({
         id: `model:${pool.code}:${m.model}`,
-        kind: m.scope.toUpperCase() === "WEEKLY" ? "weekly" : "other",
-        label: `${m.model} ${m.scope.toLowerCase() || "daily"} limit`,
+        kind: weekly ? "weekly" : "other",
+        label: `${name} ${weekly ? "this week" : "today"}`,
         usedPercent: clampPercent(m.usedPercent),
         resetsAt: m.refreshAt && m.refreshAt > now ? iso(m.refreshAt) : undefined,
       });
     }
   }
-  if (limits.agent) {
+  // The agent status repeats the credit pool when Qwen reports both.
+  if (limits.agent && !agentPool) {
     push({
       id: "agent",
       kind: "other",
-      label: "Agent mode / Deep Research",
+      label: T3_POOL_LABELS.task_assistant,
       usedPercent: clampPercent(100 - limits.agent.remainingPercent),
       resetsAt: iso(limits.agent.resetAt),
     });
   }
+  const plan = limits.plan ? `${limits.plan.name} plan` : "Qwen Web";
+  const named = opts.account && opts.account !== "default" ? opts.account : undefined;
   return {
     version: 1,
     accounts: [{
-      id: "qwen-web",
-      label: limits.plan ? `Qwen Web · ${limits.plan.name}` : "Qwen Web",
-      ...(providerInstanceId ? { providerInstanceId } : {}),
+      id: named ? `qwen-web-${named}` : "qwen-web",
+      label: named ? `${named} · ${plan}` : plan,
+      ...(opts.providerInstanceId ? { providerInstanceId: opts.providerInstanceId } : {}),
       windows,
     }],
   };

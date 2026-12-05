@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- T3 Code usage bars are shorter and ranked: one-line labels with counts ("Model requests 470/500"), model names from the catalog, only the models used today, one Agent & Deep Research line, and the plan as the account label.
+
 - Subagents no longer receive project instructions and the skills index unless the task asks for them (`instructions: true`, `skills: true`).
 - Custom commands and skills are read from `.agents/` (project) and `~/.agents/` next to `.qwen-web/` and `~/.config/qwen-web/`; `.claude/` and `~/.claude/` are no longer read. Project instructions come from `AGENTS.md` and `QWEN.md`; `CLAUDE.md` is no longer read, and hooks no longer get `CLAUDE_PROJECT_DIR` (use `QWEN_WEB_PROJECT_DIR`).
 - The repository moved to [c0nn3ct-info/qwen-browser-harness](https://github.com/c0nn3ct-info/qwen-browser-harness), with a README in the organisation's format, a logo and a tag-based release workflow.
