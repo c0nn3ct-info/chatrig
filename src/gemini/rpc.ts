@@ -62,9 +62,10 @@ export function parseBatchResponse(text: string, rpcId: string): unknown {
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
+/** Unix seconds (the harness's chat timestamps) from a [seconds, nanos] pair. */
 function seconds(v: unknown): number | undefined {
   const ts = arr(v);
-  return typeof ts[0] === "number" ? ts[0] * 1000 + Math.floor(Number(ts[1] ?? 0) / 1e6) : undefined;
+  return typeof ts[0] === "number" ? ts[0] : undefined;
 }
 
 /** One page of the chat list and the cursor of the next page. */

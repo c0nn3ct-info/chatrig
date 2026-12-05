@@ -68,7 +68,7 @@ export async function executeGeminiAccountTool(
       if (chats.length === 0) return { ok: true, output: query ? `No chats on page ${page} match "${query}".` : `No chats on page ${page}.` };
       return {
         ok: true,
-        output: chats.map((c) => `${c.id}  ${c.pinned ? "[pinned] " : ""}${c.title}${c.updatedAt ? `  (${new Date(c.updatedAt).toISOString().slice(0, 16).replace("T", " ")})` : ""}`).join("\n"),
+        output: chats.map((c) => `${c.id}  ${c.pinned ? "[pinned] " : ""}${c.title}${c.updatedAt ? `  (${new Date(c.updatedAt * 1000).toISOString().slice(0, 16).replace("T", " ")})` : ""}`).join("\n"),
       };
     }
     const chatId = chatIdArg(args, context);

@@ -29,7 +29,7 @@ import type {
   QwenTurnResult,
   QwenUploadedFile,
 } from "../qwen/protocol.js";
-import { GeminiReplyStream, isCannedReply, stripImagePlaceholders, type GeminiReplyFrame } from "./frames.js";
+import { cleanReplyText, GeminiReplyStream, isCannedReply, stripImagePlaceholders, type GeminiReplyFrame } from "./frames.js";
 import { GEMINI_DEFAULT_MODEL, GEMINI_MODELS, geminiModelInfos } from "./models.js";
 import {
   batchRequestBody,
@@ -64,7 +64,7 @@ const FIND = {
   send: `(document.querySelector('button.send-button:not([disabled])') || [...document.querySelectorAll('button')].find(b => /^(send message|отправить)/i.test(b.getAttribute('aria-label') || '')))`,
   stop: `[...document.querySelectorAll('button')].find(b => /^(stop response|остановить)/i.test(b.getAttribute('aria-label') || ''))`,
   picker: `[...document.querySelectorAll('button')].find(b => /mode picker|выбор режима/i.test(b.getAttribute('aria-label') || ''))`,
-  upsell: `[...document.querySelectorAll('[role="dialog"], mat-dialog-container')].find(d => /unlock more models|upgrade/i.test(d.innerText || ''))`,
+  upsell: `[...document.querySelectorAll('[role="dialog"], mat-dialog-container, .cdk-overlay-pane')].find(d => d.offsetWidth > 0 && /unlock more models|upgrade to|\\/month/i.test(d.innerText || ''))`,
   tools: `[...document.querySelectorAll('button')].find(b => /^upload (&|and) tools|^загрузка/i.test(b.getAttribute('aria-label') || ''))`,
   uploadItem: `[...document.querySelectorAll('[role="menuitem"]')].find(el => /^(upload files|загрузить файлы)/i.test((el.innerText || el.getAttribute('aria-label') || '').trim()))`,
 } as const;
@@ -331,8 +331,42 @@ export class GeminiBackend implements QwenBackend {
     return false;
   }
 
+  /**
+   * Clicks send and makes sure the message left the composer: a click that
+   * lands while the app is still busy with the inserted text is ignored.
+   */
+  private async send(cdp: CDPSession, page: Page): Promise<void> {
+    const sent = `(() => { const c = document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}'); return !c || !(c.innerText || '').trim() || !!(${FIND.stop}); })()`;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt < 2) await this.click(cdp, page, FIND.send, "the send button");
+      else {
+        await this.click(cdp, page, `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`, "the prompt box");
+        await page.keyboard.press("Enter");
+      }
+      if (await this.waitFor(page, sent, 4_000)) return;
+      await this.dismissDialogs(page);
+    }
+    throw new QwenApiError("Gemini Web did not take the message (it stayed in the prompt box).");
+  }
+
   private async composerText(page: Page): Promise<string> {
     return page.evaluate((sel) => (document.querySelector(sel) as HTMLElement | null)?.innerText ?? "", SELECTORS.composer).catch(() => "");
+  }
+
+  /** Closes dialogs left open (an upsell, a notice) that would catch the next clicks. */
+  private async dismissDialogs(page: Page): Promise<void> {
+    for (let i = 0; i < 3; i++) {
+      const open = await page.evaluate(`(() => {
+        const dialogs = [...document.querySelectorAll('mat-dialog-container, [role="dialog"]')].filter(d => d.offsetWidth > 0);
+        if (dialogs.length === 0) return false;
+        const close = [...dialogs[dialogs.length - 1].querySelectorAll('button')].find(b => /^(not now|no thanks|close|dismiss|cancel|got it|не сейчас|закрыть)$/i.test((b.innerText || b.getAttribute('aria-label') || '').trim()));
+        if (close) close.click();
+        return true;
+      })()`).catch(() => false);
+      if (!open) return;
+      await page.keyboard.press("Escape").catch(() => {});
+      await sleep(400);
+    }
   }
 
   /** Opens the chat (or a new one) unless the tab already shows it. */
@@ -350,6 +384,7 @@ export class GeminiBackend implements QwenBackend {
     // The model picker renders after the composer; wait for the app to settle.
     await this.waitFor(page, FIND.picker, 10_000);
     await sleep(500);
+    await this.dismissDialogs(page);
   }
 
   private async currentModelLabel(page: Page): Promise<string | undefined> {
@@ -361,6 +396,11 @@ export class GeminiBackend implements QwenBackend {
   private async selectModel(cdp: CDPSession, page: Page, modelId: string): Promise<void> {
     const model = GEMINI_MODELS.find((m) => m.id === modelId);
     if (!model) throw new QwenApiError(`Unknown Gemini model "${modelId}". Available: ${GEMINI_MODELS.map((m) => m.id).join(", ")}.`);
+    if (!(await this.waitFor(page, `(() => { const b = ${FIND.picker}; return b && b.getBoundingClientRect().width > 0; })()`, 8_000))) {
+      // Auto is what a new chat starts with; only another model needs the picker.
+      if (model.id === GEMINI_DEFAULT_MODEL) return;
+      throw new QwenApiError("Gemini Web: the model picker did not appear.");
+    }
     const current = await this.currentModelLabel(page);
     if (current && current.toLowerCase().endsWith(model.label.toLowerCase())) return;
     await this.click(cdp, page, FIND.picker, "the model picker");
@@ -378,15 +418,16 @@ export class GeminiBackend implements QwenBackend {
         : `${model.name} needs a signed-in Google account: run \`gemini-web login\`, or use ${GEMINI_DEFAULT_MODEL}.`);
     }
     await this.click(cdp, page, item, `the ${model.label} model`);
-    const deadline = Date.now() + 3_000;
+    const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
       await sleep(250);
       if (await page.evaluate(`!!(${FIND.upsell})`).catch(() => false)) {
-        await page.keyboard.press("Escape").catch(() => {});
-        throw new QwenApiError(`${model.name} needs a Google AI plan on this account. Use ${GEMINI_DEFAULT_MODEL}.`);
+        await this.dismissDialogs(page);
+        throw new QwenApiError(`${model.name} needs a paid Google AI plan on this account (Gemini offers an upgrade instead). Use ${GEMINI_DEFAULT_MODEL}, which picks a model itself.`);
       }
       if ((await this.currentModelLabel(page))?.toLowerCase().endsWith(model.label.toLowerCase())) return;
     }
+    await this.dismissDialogs(page);
     await page.keyboard.press("Escape").catch(() => {});
     throw new QwenApiError(`Gemini Web: could not switch the model to ${model.name}.`);
   }
@@ -583,7 +624,7 @@ export class GeminiBackend implements QwenBackend {
     const stallMs = params.webTool && ["deep_research", "video", "music"].includes(params.webTool) ? LONG_STALL_MS : STALL_MS;
     this.turn = turn;
     try {
-      await this.click(cdp, page, FIND.send, "the send button");
+      await this.send(cdp, page);
       const first = await this.collectReply(page, turn, params, callbacks, signal, (fn) => { wake = fn; }, stallMs);
       if (params.webTool !== "deep_research" || first.aborted) return first;
       return await this.startResearch(page, cdp, params, callbacks, signal, first);
@@ -649,10 +690,11 @@ export class GeminiBackend implements QwenBackend {
           thought += line;
           callbacks.onThoughtDelta?.(line);
         }
-        if (frame.text !== undefined && frame.text !== text) {
+        const next = frame.text === undefined ? undefined : cleanReplyText(frame.text);
+        if (next !== undefined && next !== text) {
           // Each frame repeats the whole reply; pass on what is new.
-          if (frame.text.startsWith(text)) callbacks.onTextDelta?.(frame.text.slice(text.length));
-          text = frame.text;
+          if (next.startsWith(text)) callbacks.onTextDelta?.(next.slice(text.length));
+          text = next;
         }
         if (frame.images?.length) images = frame.images;
         if (frame.done) done = true;
@@ -854,23 +896,31 @@ export class GeminiBackend implements QwenBackend {
     return out;
   }
 
-  /** Attaches files through the composer's upload menu and waits for the uploads. */
+  /**
+   * Attaches files to the composer through the app's own hidden upload input
+   * (what its upload menu fills from the file picker) and waits for the uploads.
+   */
   private async attachFiles(cdp: CDPSession, page: Page, files: Array<{ name: string; mime: string; data: Buffer }>): Promise<void> {
-    const chooser = page.waitForEvent("filechooser", { timeout: 10_000 });
-    await this.click(cdp, page, FIND.tools, "the upload menu");
-    if (!(await this.waitFor(page, FIND.uploadItem, 4_000))) {
+    const inputs = page.locator("images-files-uploader input[type=file], uploader input[type=file]");
+    const present = `!!document.querySelector('images-files-uploader input[type=file], uploader input[type=file]')`;
+    if (!(await this.waitFor(page, present, 2_000))) {
+      // In an open chat the upload inputs appear with the upload menu.
+      await this.click(cdp, page, FIND.tools, "the upload menu");
+      const found = await this.waitFor(page, present, 4_000);
       await page.keyboard.press("Escape").catch(() => {});
-      throw new QwenApiError("Gemini Web: this account cannot upload files here (no Upload files item).");
+      await sleep(300);
+      if (!found) throw new QwenApiError("Gemini Web: this account cannot upload files here (no upload input).");
     }
-    await this.click(cdp, page, FIND.uploadItem, "Upload files");
-    const fileChooser = await chooser.catch(() => undefined);
-    if (!fileChooser) throw new QwenApiError("Gemini Web: the file picker did not open.");
-    await fileChooser.setFiles(files.map((f) => ({ name: f.name, mimeType: f.mime, buffer: f.data })));
+    const previews = `document.querySelectorAll('uploader-file-preview, .file-preview-container, [data-test-id*="file-preview"], .attachment-preview, img[src^="blob:"]').length`;
+    const before = Number(await page.evaluate(previews).catch(() => 0));
+    await inputs.first().setInputFiles(files.map((f) => ({ name: f.name, mimeType: f.mime, buffer: f.data })));
     // A one-time notice about uploads may ask for consent.
     await sleep(800);
     await page.evaluate(`(() => { const b = [...document.querySelectorAll('[role="dialog"] button, mat-dialog-container button')].find(x => /^(agree|i agree|got it|continue|accept|ok)$/i.test(x.innerText.trim())); b && b.click(); })()`).catch(() => {});
-    // Uploads show progress in the composer; sending waits until they are done.
-    const busy = `!!document.querySelector('input-area-v2 [role="progressbar"], .input-area [role="progressbar"], uploader-file-preview mat-progress-spinner, [data-test-id="file-upload-progress"]')`;
+    // Wait for the previews, then for the uploads to finish (no progress shown).
+    const shown = `${previews} >= ${before + files.length}`;
+    if (!(await this.waitFor(page, shown, 20_000))) throw new QwenApiError("Gemini Web: the attachment did not appear in the prompt box.");
+    const busy = `!!document.querySelector('uploader-file-preview [role="progressbar"], uploader-file-preview mat-progress-spinner, .file-preview-container [role="progressbar"], [data-test-id="file-upload-progress"]')`;
     const deadline = Date.now() + 120_000;
     await sleep(500);
     while (Date.now() < deadline && await page.evaluate(busy).catch(() => false)) await sleep(400);

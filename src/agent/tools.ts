@@ -480,13 +480,29 @@ const GEMINI_IMAGE_SPEC: ToolSpec = {
   },
 };
 
+/** The name of the web chat service this process runs. */
+function serviceLabel(): string {
+  return currentProvider() === "gemini" ? "Gemini Web" : "Qwen Web";
+}
+
+let geminiSpecs: ToolSpec[] | undefined;
+
 /** The built-in tools of the provider this process runs. */
 export function builtinToolSpecs(): ToolSpec[] {
   if (currentProvider() !== "gemini") return BUILTIN_TOOL_SPECS;
-  const tools = BUILTIN_TOOL_SPECS
-    .filter((t) => !QWEN_ONLY_TOOLS.has(t.name))
-    .map((t) => (t.name === "generate_image" ? GEMINI_IMAGE_SPEC : t));
-  return [...tools, ...GEMINI_TOOL_SPECS, ...GEMINI_ACCOUNT_TOOL_SPECS];
+  geminiSpecs ??= [
+    ...BUILTIN_TOOL_SPECS
+      .filter((t) => !QWEN_ONLY_TOOLS.has(t.name))
+      .map((t) => (t.name === "generate_image"
+        ? GEMINI_IMAGE_SPEC
+        // The shared tools' wording, names and parameter notes, for Gemini.
+        : JSON.parse(JSON.stringify(t)
+          .replace(/Qwen Web/g, "Gemini Web").replace(/chat\.qwen\.ai/g, "gemini.google.com").replace(/\bQwen\b/g, "Gemini")
+          .replace(/qwen_web/g, "gemini_web").replace(/ask_qwen/g, "ask_gemini")) as ToolSpec)),
+    ...GEMINI_TOOL_SPECS,
+    ...GEMINI_ACCOUNT_TOOL_SPECS,
+  ];
+  return geminiSpecs;
 }
 
 export function getToolSpec(name: string): ToolSpec | undefined {
@@ -544,7 +560,7 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
       // Images and documents are uploaded to Qwen Web, which is not a local read.
       if (resolved && VIEWABLE_MIME_BY_EXT[path.extname(resolved).toLowerCase()]) {
         return {
-          title: `Upload ${path.basename(resolved)} to Qwen Web`,
+          title: `Upload ${path.basename(resolved)} to ${serviceLabel()}`,
           kind: "execute",
           locations: [{ path: resolved }],
         };
@@ -664,7 +680,7 @@ async function attachFileForViewing(
   }
   const backend = context?.backend;
   if (!backend?.uploadFile) {
-    return { ok: false, output: `Error: viewing a ${kind} requires the Qwen Web backend: ${absPath}` };
+    return { ok: false, output: `Error: viewing a ${kind} requires the ${serviceLabel()} backend: ${absPath}` };
   }
   const uploaded = await backend.uploadFile({
     name: path.basename(absPath), mime, data: fs.readFileSync(absPath), signal,
@@ -1113,7 +1129,7 @@ async function browserTool(
   context?: ToolExecutionContext,
 ): Promise<ToolExecutionResult> {
   const backend = context?.backend;
-  if (!backend?.browserAction) return { ok: false, output: "The browser tool needs the Qwen Web browser backend." };
+  if (!backend?.browserAction) return { ok: false, output: `The browser tool needs the ${serviceLabel()} browser backend.` };
   try {
     const result = await backend.browserAction(context?.browserKey ?? "default", args, signal);
     let shot = "";

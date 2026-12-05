@@ -114,11 +114,37 @@ export interface GeminiReplyFrame {
 
 /** Where the reply text shows a generated image (the web app swaps in the picture). */
 const IMAGE_PLACEHOLDER = /\n?https?:\/\/googleusercontent\.com\/image_generation_content\/\d+[^\s]*\n?/g;
-const IMAGE_LINK = /https:\/\/lh3\.googleusercontent\.com\/gg(?:-dl)?\/[A-Za-z0-9_\-=]+/g;
+const IMAGE_LINK = /^https:\/\/lh3\.googleusercontent\.com\/gg(-dl)?\/[A-Za-z0-9_\-=]+$/;
+
+/** Every string field anywhere in a message that matches `pattern` exactly, in order. */
+function findStrings(buf: Uint8Array, pattern: RegExp, out: string[] = [], depth = 0): string[] {
+  const fields = parseProto(buf);
+  if (!fields || depth > 16) return out;
+  for (const values of fields.values()) {
+    for (const v of values) {
+      if (!(v instanceof Uint8Array)) continue;
+      const s = utf8.decode(v);
+      if (pattern.test(s)) {
+        if (!out.includes(s)) out.push(s);
+      } else if (v.length > 2) {
+        findStrings(v, pattern, out, depth + 1);
+      }
+    }
+  }
+  return out;
+}
 
 /** Reply text without the placeholders of generated images. */
 export function stripImagePlaceholders(text: string): string {
   return text.replace(IMAGE_PLACEHOLDER, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Source markers Gemini puts into replies about attached files ("[cite: 1]", "[cite_start]"). */
+const CITATION_MARKER = /\s?\[cite(?:_start|_end)?(?::\s*[\d,\s]+)?\]/g;
+
+/** Reply text as the web app shows it, without citation markers. */
+export function cleanReplyText(text: string): string {
+  return text.replace(CITATION_MARKER, "");
 }
 
 /** Decodes one base64 reply payload, or returns undefined for other messages. */
@@ -140,9 +166,11 @@ export function decodeReplyPayload(seq: number, base64: string): GeminiReplyFram
     frame.candidateId = text(at(candidate, 1)) || undefined;
     const body = at(candidate, 2);
     if (body instanceof Uint8Array) frame.text = text(at(body, 1)) ?? "";
-    // Generated images sit deep in the candidate; their download links are unique enough to find.
-    const links = [...new Set(Buffer.from(candidate).toString("latin1").match(IMAGE_LINK) ?? [])];
-    if (links.length) frame.images = links;
+    // Generated images sit deep in the candidate, each with a preview (gg/) and a
+    // full-size download link (gg-dl/); keep the downloads when there are any.
+    const links = findStrings(candidate, IMAGE_LINK);
+    const downloads = links.filter((l) => l.includes("/gg-dl/"));
+    if (links.length) frame.images = downloads.length ? downloads : links;
   }
   frame.thoughtTitle = text(at(response, 7, 6, 1)) || undefined;
   frame.model = text(fields.get(43)?.[0]) || undefined;

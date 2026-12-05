@@ -195,8 +195,8 @@ it("reads the chat list and a chat's turns from batchexecute responses", () => {
   ]]), "MaZiqc"));
   expect(list.next).toBe("cursor-2");
   expect(list.chats).toEqual([
-    { id: "c_aaa", title: "First chat", chatType: "t2t", updatedAt: 1796484742595, pinned: true },
-    { id: "c_bbb", title: "Second chat", chatType: "t2t", updatedAt: 1796467662000, pinned: undefined },
+    { id: "c_aaa", title: "First chat", chatType: "t2t", updatedAt: 1796484742, pinned: true },
+    { id: "c_bbb", title: "Second chat", chatType: "t2t", updatedAt: 1796467662, pinned: undefined },
   ]);
   expect(chatListRequest(30)).toEqual([30, null, [null, null, 1, null, null, null, null, null, null, 1]]);
 
