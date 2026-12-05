@@ -90,32 +90,86 @@ export const DEFAULT_FALLBACK_MODELS: QwenModelInfo[] = [
   },
 ];
 
+// Accounts. Each Qwen account has its own Chrome profile, saved session,
+// caches and Chrome process, under accounts/<name>/ in the harness home; the
+// account named "default" lives in the home itself, where a single-account
+// install always kept it. Sessions, statistics, jobs, logs and the helper
+// daemon are shared by all accounts.
+
+export const DEFAULT_ACCOUNT = "default";
+const ACCOUNT_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export function harnessRoot(): string {
+  return process.env.QWEN_HARNESS_HOME?.trim() || path.join(os.homedir(), ".qwen-browser-harness");
+}
+
+export function validateAccountName(name: string): string {
+  const n = name.trim().toLowerCase();
+  if (!ACCOUNT_NAME.test(n)) {
+    throw new Error(`Invalid account name "${name}": use 1-32 lowercase letters, digits, "-" or "_".`);
+  }
+  return n;
+}
+
+/** The account this process works in: --account / QWEN_WEB_ACCOUNT, or "default". */
+export function currentAccount(): string {
+  const raw = process.env.QWEN_WEB_ACCOUNT?.trim();
+  return raw ? validateAccountName(raw) : DEFAULT_ACCOUNT;
+}
+
+export function accountHome(account: string = currentAccount()): string {
+  return account === DEFAULT_ACCOUNT ? harnessRoot() : path.join(harnessRoot(), "accounts", account);
+}
+
+/** Accounts that exist on disk: "default", then accounts/<name>/ in name order. */
+export function listAccounts(): string[] {
+  let named: string[] = [];
+  try {
+    named = fs.readdirSync(path.join(harnessRoot(), "accounts"), { withFileTypes: true })
+      .filter((e) => e.isDirectory() && ACCOUNT_NAME.test(e.name) && e.name !== DEFAULT_ACCOUNT)
+      .map((e) => e.name)
+      .sort();
+  } catch {
+    // no named accounts yet
+  }
+  return [DEFAULT_ACCOUNT, ...named];
+}
+
 export interface HarnessPaths {
+  /** Shared by all accounts: sessions, statistics, jobs, logs. */
   home: string;
+  account: string;
+  /** This account's own directory: Chrome profile, saved session, caches. */
+  accountHome: string;
   chromeProfileDir: string;
   browserStatePath: string;
   modelsCachePath: string;
   logsDir: string;
 }
 
-export function getHarnessPaths(): HarnessPaths {
-  const home = process.env.QWEN_HARNESS_HOME?.trim() || path.join(os.homedir(), ".qwen-browser-harness");
+export function getHarnessPaths(account: string = currentAccount()): HarnessPaths {
+  const home = harnessRoot();
+  const own = accountHome(account);
   return {
     home,
-    chromeProfileDir: path.join(home, "chrome-profile"),
-    browserStatePath: path.join(home, "browser.json"),
-    modelsCachePath: path.join(home, "models-cache.json"),
+    account,
+    accountHome: own,
+    chromeProfileDir: path.join(own, "chrome-profile"),
+    browserStatePath: path.join(own, "browser.json"),
+    modelsCachePath: path.join(own, "models-cache.json"),
     logsDir: path.join(home, "logs"),
   };
 }
 
-export function ensureHarnessDirs(): HarnessPaths {
-  const paths = getHarnessPaths();
-  fs.mkdirSync(paths.home, { recursive: true, mode: 0o700 });
-  try {
-    fs.chmodSync(paths.home, 0o700);
-  } catch {
-    // Ignore chmod failures on filesystems that don't support POSIX modes
+export function ensureHarnessDirs(account: string = currentAccount()): HarnessPaths {
+  const paths = getHarnessPaths(account);
+  for (const dir of [paths.home, paths.accountHome]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // Ignore chmod failures on filesystems that don't support POSIX modes
+    }
   }
   fs.mkdirSync(paths.chromeProfileDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(paths.logsDir, { recursive: true, mode: 0o700 });

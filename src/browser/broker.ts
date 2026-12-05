@@ -6,6 +6,8 @@ import path from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import {
   DEFAULT_QWEN_ORIGIN,
+  currentAccount,
+  DEFAULT_ACCOUNT,
   ensureHarnessDirs,
   getCdpUrlOverride,
   getChromePathOverride,
@@ -169,8 +171,8 @@ export function findFreeLoopbackPort(): Promise<number> {
   });
 }
 
-export function readSavedBrowserState(): BrowserState | null {
-  const { browserStatePath } = getHarnessPaths();
+export function readSavedBrowserState(account?: string): BrowserState | null {
+  const { browserStatePath } = getHarnessPaths(account);
   if (!fs.existsSync(browserStatePath)) return null;
   try {
     const raw = fs.readFileSync(browserStatePath, "utf8");
@@ -184,8 +186,8 @@ export function readSavedBrowserState(): BrowserState | null {
   return null;
 }
 
-function writeSavedBrowserState(state: BrowserState): void {
-  const paths = ensureHarnessDirs();
+function writeSavedBrowserState(state: BrowserState, account?: string): void {
+  const paths = ensureHarnessDirs(account);
   fs.writeFileSync(paths.browserStatePath, JSON.stringify(state, null, 2), {
     encoding: "utf8",
     mode: 0o600,
@@ -197,9 +199,9 @@ function writeSavedBrowserState(state: BrowserState): void {
   }
 }
 
-async function withBrokerLock<T>(fn: () => Promise<T>): Promise<T> {
-  const paths = ensureHarnessDirs();
-  const lockPath = path.join(paths.home, "browser.lock");
+async function withBrokerLock<T>(account: string, fn: () => Promise<T>): Promise<T> {
+  const paths = ensureHarnessDirs(account);
+  const lockPath = path.join(paths.accountHome, "browser.lock");
   const deadline = Date.now() + 20_000;
 
   while (true) {
@@ -246,7 +248,7 @@ async function withBrokerLock<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function getBrokerDiagnostics(): Promise<{
+export async function getBrokerDiagnostics(account?: string): Promise<{
   chromeExecutable?: string;
   chromeError?: string;
   state: BrowserState | null;
@@ -261,7 +263,7 @@ export async function getBrokerDiagnostics(): Promise<{
   }
 
   const cdpOverride = getCdpUrlOverride();
-  const state = readSavedBrowserState();
+  const state = readSavedBrowserState(account);
   const targetUrl = cdpOverride ?? state?.cdpUrl;
   const alive = targetUrl ? await probeCdpEndpoint(targetUrl) : false;
   return { chromeExecutable, chromeError, state, alive };
@@ -271,8 +273,12 @@ export async function acquireBrowser(opts?: {
   cdpUrl?: string;
   headless?: boolean;
   initialUrl?: string;
+  /** Qwen account whose Chrome profile to use (default: this process's account). */
+  account?: string;
 }): Promise<AcquiredBrowser> {
-  const cdpOverride = opts?.cdpUrl?.trim() || getCdpUrlOverride();
+  const account = opts?.account ?? currentAccount();
+  // QWEN_CDP_URL points at one Chrome, so it serves only this process's own account.
+  const cdpOverride = opts?.cdpUrl?.trim() || (account === currentAccount() ? getCdpUrlOverride() : undefined);
   if (cdpOverride) {
     const alive = await probeCdpEndpoint(cdpOverride, 3000);
     if (!alive) {
@@ -292,8 +298,8 @@ export async function acquireBrowser(opts?: {
     };
   }
 
-  return withBrokerLock(async () => {
-    const existing = readSavedBrowserState();
+  return withBrokerLock(account, async () => {
+    const existing = readSavedBrowserState(account);
     const wantsVisibleWindow = opts?.headless === false;
     if (existing && (await probeCdpEndpoint(existing.cdpUrl, 1500))) {
       if (wantsVisibleWindow && existing.headless === true && existing.pid) {
@@ -324,7 +330,7 @@ export async function acquireBrowser(opts?: {
       }
     }
 
-    const paths = ensureHarnessDirs();
+    const paths = ensureHarnessDirs(account);
     const executablePath = findChromeExecutable();
     const port = await findFreeLoopbackPort();
     const cdpUrl = `http://127.0.0.1:${port}`;
@@ -342,7 +348,9 @@ export async function acquireBrowser(opts?: {
       opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`,
     ];
 
-    const logFd = fs.openSync(path.join(paths.logsDir, "chrome.log"), "a", 0o600);
+    fs.mkdirSync(paths.logsDir, { recursive: true, mode: 0o700 });
+    const chromeLog = path.join(paths.logsDir, account === DEFAULT_ACCOUNT ? "chrome.log" : `chrome-${account}.log`);
+    const logFd = fs.openSync(chromeLog, "a", 0o600);
     let childPid: number | undefined;
     try {
       const child = spawn(executablePath, args, {
@@ -367,7 +375,7 @@ export async function acquireBrowser(opts?: {
 
     if (!ready) {
       throw new BrowserUnavailableError(
-        `Launched Chrome (${executablePath}) on port ${port}, but CDP did not become ready within 15s. Check ${path.join(paths.logsDir, "chrome.log")}.`,
+        `Launched Chrome (${executablePath}) on port ${port}, but CDP did not become ready within 15s. Check ${chromeLog}.`,
       );
     }
 
@@ -378,7 +386,7 @@ export async function acquireBrowser(opts?: {
       headless,
       userDataDir: paths.chromeProfileDir,
       createdAt: new Date().toISOString(),
-    });
+    }, account);
 
     await ensureCdpPageTarget(cdpUrl, opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`);
     const browser = await chromium.connectOverCDP(cdpUrl);

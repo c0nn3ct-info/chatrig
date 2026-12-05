@@ -9,10 +9,13 @@ import pc from "picocolors";
 import { runAcpServer } from "./acp/server.js";
 import { McpTools, readMcpConfig } from "./acp/mcp.js";
 import { AgentSession, type PermissionDecision } from "./agent/session.js";
-import { getBrokerDiagnostics } from "./browser/broker.js";
 import {
+  currentAccount,
+  DEFAULT_ACCOUNT,
   DEFAULT_PERMISSION_MODE,
   getDefaultModelId,
+  listAccounts,
+  validateAccountName,
   getHarnessPaths,
   isMockBackendEnabled,
   type AgentPermissionMode,
@@ -26,7 +29,9 @@ import { BrowserQwenBackend, readCachedModelsSync } from "./qwen/browser-backend
 import { IMAGE_MODELS, MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
 import { VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type WebMode } from "./qwen/web-modes.js";
 import { listProjects } from "./qwen/workspace-api.js";
-import { formatLimits } from "./qwen/limits.js";
+import { formatLimits, readLimitsCache } from "./qwen/limits.js";
+import { AccountPool, accountFailoverEnabled, signedInAccounts } from "./qwen/accounts.js";
+import { getBrokerDiagnostics, probeCdpEndpoint, readSavedBrowserState } from "./browser/broker.js";
 import { formatUsageReport } from "./qwen/usage-ledger.js";
 import { expandUserCommand } from "./agent/extensions.js";
 import { parseSandboxMode } from "./agent/sandbox.js";
@@ -39,6 +44,37 @@ function createBackend(opts?: { cdp?: string; headless?: boolean }): QwenBackend
     cdpUrl: opts?.cdp,
     headless: opts?.headless,
   });
+}
+
+/** The other accounts a session may continue on when this one runs out of limits. */
+function createAccountPool(backend: QwenBackend, headless?: boolean): AccountPool {
+  return new AccountPool(backend, backend.kind === "browser"
+    ? { create: (account) => new BrowserQwenBackend({ account, headless }) }
+    : {});
+}
+
+/**
+ * Takes `--account <name>` and `--no-account-failover` out of the arguments,
+ * wherever they appear (T3 Code passes them after `acp`), and applies them to
+ * this process and every qwen-web it starts.
+ */
+function applyAccountArgs(argv: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--account" || arg.startsWith("--account=")) {
+      const value = arg === "--account" ? argv[++i] : arg.slice("--account=".length);
+      if (!value) throw new Error("--account needs a name, e.g. --account work.");
+      process.env.QWEN_WEB_ACCOUNT = validateAccountName(value);
+      continue;
+    }
+    if (arg === "--no-account-failover") {
+      process.env.QWEN_WEB_ACCOUNT_FAILOVER = "0";
+      continue;
+    }
+    out.push(arg);
+  }
+  return out;
 }
 
 function formatModelsTable(models: QwenModelInfo[]): string {
@@ -334,12 +370,15 @@ async function openToad(opts: {
   for (const [flag, value] of settings) {
     if (value) agentArgs.push(flag, value);
   }
+  if (currentAccount() !== DEFAULT_ACCOUNT) agentArgs.push("--account", currentAccount());
+  if (!accountFailoverEnabled()) agentArgs.push("--no-account-failover");
   if (opts.search) agentArgs.push("--search");
   if (opts.headless) agentArgs.push("--headless");
   if (opts.continueLatest) agentArgs.push("--continue");
   agentArgs.push("acp");
   const command = agentArgs.map((value) => "'" + value.replaceAll("'", "'\"'\"'") + "'").join(" ");
-  const args = ["acp", "--title", "Qwen Web", "--project-dir", cwd, command];
+  const title = currentAccount() === DEFAULT_ACCOUNT ? "Qwen Web" : `Qwen Web (${currentAccount()})`;
+  const args = ["acp", "--title", title, "--project-dir", cwd, command];
   const status = await new Promise<number>((resolve, reject) => {
     const child = spawn("toad", args, { cwd, stdio: "inherit" });
     child.once("error", (err: NodeJS.ErrnoException) => {
@@ -353,6 +392,7 @@ async function openToad(opts: {
 }
 
 async function main(): Promise<void> {
+  const argv = applyAccountArgs(process.argv);
   const program = new Command();
   program
     .name("qwen-web")
@@ -370,6 +410,8 @@ async function main(): Promise<void> {
     .option("-w, --cwd <dir>", "Working directory", process.cwd())
     .option("--cdp <url>", "Connect to an existing Chrome CDP URL (e.g. http://127.0.0.1:9222)")
     .option("--headless", "Launch Chrome in headless mode", false)
+    .option("--account <name>", "Qwen account to work in, each with its own Chrome profile (default: \"default\"); see `qwen-web accounts`")
+    .option("--no-account-failover", "Do not continue on another account when this one runs out of Qwen Web limits")
     .option("--max-steps <n>", "Max tool-loop steps per turn", "40")
     .option("--mcp-config <file>", "MCP server list in ACP JSON format", process.env.QWEN_MCP_CONFIG)
     .option("--web-mode <mode>", `Direct Qwen Web mode: ${Object.keys(WEB_MODES).join(" | ")}`)
@@ -445,6 +487,7 @@ async function main(): Promise<void> {
       }
 
       console.log(pc.bold("Qwen Browser Harness Status"));
+      console.log(`Account:        ${paths.account}${listAccounts().length > 1 ? `  (of ${listAccounts().join(", ")}; failover ${accountFailoverEnabled() ? "on" : "off"})` : ""}`);
       console.log(`Harness home:   ${paths.home}`);
       console.log(`Chrome profile: ${paths.chromeProfileDir}`);
       console.log(
@@ -518,6 +561,47 @@ async function main(): Promise<void> {
       } finally {
         await backend.close?.();
       }
+    });
+
+  program
+    .command("accounts")
+    .description("List Qwen accounts: sign-in, Chrome and cached limits (add one with `qwen-web --account <name> login`)")
+    .option("--json", "Output JSON", false)
+    .action(async (cmdOpts: { json: boolean }) => {
+      const signedIn = new Set(signedInAccounts());
+      const rows = await Promise.all(listAccounts().map(async (account) => {
+        const state = readSavedBrowserState(account);
+        const chrome = Boolean(state && (await probeCdpEndpoint(state.cdpUrl, 800)));
+        const cache = readLimitsCache(account);
+        const shared = cache?.limits.pools.find((p) => p.total > 0);
+        return {
+          account,
+          current: account === currentAccount(),
+          signedIn: signedIn.has(account),
+          chrome,
+          plan: cache?.limits.plan?.name,
+          sharedPoolLeft: shared ? Math.round((shared.balance / shared.total) * 100) : undefined,
+          limitsAt: cache ? new Date(cache.fetchedAt).toISOString() : undefined,
+        };
+      }));
+      if (cmdOpts.json) {
+        console.log(JSON.stringify({ failover: accountFailoverEnabled(), accounts: rows }, null, 2));
+        return;
+      }
+      const w = Math.max(8, ...rows.map((r) => r.account.length));
+      console.log(`  ${"ACCOUNT".padEnd(w)}  SIGNED IN  CHROME   PLAN        SHARED POOL`);
+      for (const r of rows) {
+        console.log([
+          r.account.padEnd(w),
+          (r.signedIn ? "yes" : "no").padEnd(9),
+          (r.chrome ? "running" : "-").padEnd(7),
+          (r.plan ?? "-").padEnd(10),
+          r.sharedPoolLeft === undefined ? "-" : `${r.sharedPoolLeft}% left`,
+        ].join("  ").replace(/^/, r.current ? "* " : "  "));
+      }
+      console.log("");
+      console.log(`Account failover: ${accountFailoverEnabled() ? "on" : "off"} (QWEN_WEB_ACCOUNT_FAILOVER, --no-account-failover)`);
+      console.log(pc.dim("Add an account: qwen-web --account <name> login"));
     });
 
   program
@@ -618,6 +702,7 @@ async function main(): Promise<void> {
           projectId: cmdOpts.project ?? rootOpts.project,
           sandbox: rootOpts.sandbox ? parseSandboxMode(rootOpts.sandbox) : undefined,
           jobsDir: path.join(getHarnessPaths().home, "jobs"),
+          accounts: createAccountPool(backend, cmdOpts.headless ?? rootOpts.headless),
           tools: await mcp.discover(readMcpConfig(rootOpts.mcpConfig), cwd),
         });
         const resumeTarget = await resolveResumeTarget(backend, {
@@ -749,6 +834,7 @@ async function main(): Promise<void> {
           projectId: opts.project,
           sandbox: opts.sandbox ? parseSandboxMode(opts.sandbox) : undefined,
           jobsDir: path.join(getHarnessPaths().home, "jobs"),
+          accounts: createAccountPool(backend, opts.headless),
           tools: await mcp.discover(readMcpConfig(opts.mcpConfig), opts.cwd),
         });
         const resumeTarget = await resolveResumeTarget(backend, {
@@ -769,7 +855,7 @@ async function main(): Promise<void> {
     await openToad({ ...opts, cwd: opts.cwd, continueLatest: opts.continue });
   });
 
-  await program.parseAsync(process.argv);
+  await program.parseAsync(argv);
 }
 
 main().catch((err) => {

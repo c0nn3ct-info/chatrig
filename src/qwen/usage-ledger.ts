@@ -15,6 +15,8 @@ export interface UsageRecord {
   output: number;
   cached: number;
   reasoning: number;
+  /** Qwen account; absent means "default". */
+  account?: string;
 }
 
 export interface UsageTotals {
@@ -50,9 +52,12 @@ export function addUsage(totals: UsageTotals, usage: QwenUsage | undefined): Usa
 export class UsageLedger {
   constructor(private readonly file: string) {}
 
-  record(model: string, kind: string, usage: QwenUsage | undefined, now = Date.now()): void {
+  record(model: string, kind: string, usage: QwenUsage | undefined, now = Date.now(), account?: string): void {
     const t = addUsage(emptyTotals(), usage);
-    const entry: UsageRecord = { ts: now, model, kind, input: t.input, output: t.output, cached: t.cached, reasoning: t.reasoning };
+    const entry: UsageRecord = {
+      ts: now, model, kind, input: t.input, output: t.output, cached: t.cached, reasoning: t.reasoning,
+      ...(account && account !== "default" ? { account } : {}),
+    };
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
       if ((fs.statSync(this.file, { throwIfNoEntry: false })?.size ?? 0) > MAX_LEDGER_BYTES) {

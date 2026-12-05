@@ -137,11 +137,11 @@ it("the daemon deletes chats of deleted T3 threads only through a running browse
   ]);
 
   // Chrome is not running: the chat waits in the queue and Chrome is not started.
-  expect(await cleanupDeletedChats({ store, backend: async () => undefined })).toEqual({ removedSessions: 1, pending: 1 });
+  expect(await cleanupDeletedChats({ stores: [store], backend: async () => undefined })).toEqual({ removedSessions: 1, pending: 1 });
   expect(store.read("qwen_gone")).toBeUndefined();
   expect(chatIds(backend).includes(own)).toBe(true);
 
-  expect(await cleanupDeletedChats({ store, backend: async () => backend })).toEqual({ removedSessions: 0, pending: 0 });
+  expect(await cleanupDeletedChats({ stores: [store], backend: async () => backend })).toEqual({ removedSessions: 0, pending: 0 });
   expect(chatIds(backend).includes(own)).toBe(false);
   expect(chatIds(backend).includes("mock-existing-chat")).toBe(true);
   expect(store.read("qwen_live")).toBeDefined();

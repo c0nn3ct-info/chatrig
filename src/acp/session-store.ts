@@ -3,8 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { conversationState, type ConversationState } from "../agent/history.js";
+import { accountHome } from "../config.js";
 
 const SESSION_ID = /^[a-zA-Z0-9_-]{1,80}$/;
+
+/** Where an account keeps its ACP sessions; each account (each T3 provider) lists only its own. */
+export function sessionsDir(account?: string): string {
+  return path.join(accountHome(account), "sessions");
+}
 const savedSession = z.object({
   version: z.literal(1),
   cwd: z.string(),

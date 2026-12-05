@@ -9,10 +9,13 @@ import net from "node:net";
 import { browserIdleMinutes, lastBrowserActivity } from "../browser/activity.js";
 import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import { quotaPort } from "../browser/daemon.js";
-import { getCdpUrlOverride, getHarnessPaths } from "../config.js";
+import { currentAccount, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, listAccounts, validateAccountName } from "../config.js";
 import { BrowserQwenBackend } from "./browser-backend.js";
 import { DirectQwenClient, USAGE_LIMIT_REQUESTS } from "./direct-client.js";
 import { buildUsageLimits, readLimitsCache, saveLimitsCache, toT3Quota, type QwenUsageLimits } from "./limits.js";
+import { parseChatRef } from "./accounts.js";
+import type { QwenBackend } from "./protocol.js";
+import { sessionsDir } from "../acp/session-store.js";
 
 // The helper daemon behind `qwen-web quota-server`:
 // - serves Qwen Web limits to T3 Code as an "HTTP quota source"
@@ -26,27 +29,28 @@ import { buildUsageLimits, readLimitsCache, saveLimitsCache, toT3Quota, type Qwe
 export { DEFAULT_QUOTA_PORT } from "../browser/daemon.js";
 const REFRESH_AFTER_MS = 2 * 60_000;
 
-async function runningBrowserCdp(): Promise<string | undefined> {
-  const url = getCdpUrlOverride() ?? readSavedBrowserState()?.cdpUrl;
+async function runningBrowserCdp(account: string): Promise<string | undefined> {
+  const override = account === currentAccount() ? getCdpUrlOverride() : undefined;
+  const url = override ?? readSavedBrowserState(account)?.cdpUrl;
   return url && (await probeCdpEndpoint(url, 1500)) ? url : undefined;
 }
 
-async function fetchLimits(): Promise<QwenUsageLimits | undefined> {
-  const direct = DirectQwenClient.load();
+async function fetchLimits(account: string = DEFAULT_ACCOUNT): Promise<QwenUsageLimits | undefined> {
+  const direct = DirectQwenClient.load(undefined, account);
   if (direct) {
     try {
       const limits = buildUsageLimits(await direct.accountServiceRequests(USAGE_LIMIT_REQUESTS));
       if (limits.pools.length) {
-        saveLimitsCache(limits);
+        saveLimitsCache(limits, Date.now(), account);
         return limits;
       }
     } catch {
       // fall back to a running browser
     }
   }
-  const cdpUrl = await runningBrowserCdp();
+  const cdpUrl = await runningBrowserCdp(account);
   if (!cdpUrl) return undefined;
-  const backend = new BrowserQwenBackend({ cdpUrl });
+  const backend = new BrowserQwenBackend({ cdpUrl, account });
   try {
     // getUsageLimits writes the cache itself.
     return await backend.getUsageLimits(AbortSignal.timeout(20_000));
@@ -58,18 +62,20 @@ async function fetchLimits(): Promise<QwenUsageLimits | undefined> {
 export interface QuotaServerOptions {
   host?: string;
   port?: number;
-  /** Reads fresh limits; defaults to the saved session, then a running harness browser. */
-  fetchLimits?: () => Promise<QwenUsageLimits | undefined>;
+  /** Reads fresh limits of an account; defaults to its saved session, then its running harness browser. */
+  fetchLimits?: (account: string) => Promise<QwenUsageLimits | undefined>;
 }
 
 export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
   const read = opts.fetchLimits ?? fetchLimits;
-  let refreshing: Promise<unknown> | undefined;
-  const refresh = () => {
-    refreshing ??= read().catch(() => undefined).finally(() => {
-      refreshing = undefined;
-    });
-    return refreshing;
+  const refreshing = new Map<string, Promise<unknown>>();
+  const refresh = (account: string) => {
+    let pending = refreshing.get(account);
+    if (!pending) {
+      pending = read(account).catch(() => undefined).finally(() => refreshing.delete(account));
+      refreshing.set(account, pending);
+    }
+    return pending;
   };
 
   return http.createServer((req, res) => {
@@ -86,15 +92,23 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
       send(404, { error: "not found" });
       return;
     }
+    let account: string;
+    try {
+      account = validateAccountName(url.searchParams.get("account") || DEFAULT_ACCOUNT);
+    } catch (err) {
+      send(400, { error: (err as Error).message });
+      return;
+    }
     void (async () => {
-      let cache = readLimitsCache();
+      let cache = readLimitsCache(account);
       if (!cache || Date.now() - cache.fetchedAt > REFRESH_AFTER_MS) {
         // Wait briefly for a refresh; T3 times out after 10 seconds.
-        await Promise.race([refresh(), new Promise((r) => setTimeout(r, 8_000))]);
-        cache = readLimitsCache();
+        await Promise.race([refresh(account), new Promise((r) => setTimeout(r, 8_000))]);
+        cache = readLimitsCache(account);
       }
       if (!cache) {
-        send(503, { error: "No Qwen Web limits yet. Start qwen-web (or run `qwen-web limits`) with the browser signed in." });
+        const login = account === DEFAULT_ACCOUNT ? "qwen-web login" : `qwen-web --account ${account} login`;
+        send(503, { error: `No Qwen Web limits yet for account "${account}". Run \`${login}\` and sign in.` });
         return;
       }
       send(200, toT3Quota(cache.limits, url.searchParams.get("instance") || undefined));
@@ -113,13 +127,13 @@ function isHarnessChrome(pid: number, profileDir: string): boolean {
 }
 
 /** Processes other than Chrome holding a CDP connection; undefined when lsof is unavailable. */
-function cdpClientCount(port: number, chromePid: number): number | undefined {
+function cdpClientCount(port: number, chromePid: number, profileDir: string): number | undefined {
   try {
     const out = execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:ESTABLISHED", "-Fp"], { encoding: "utf8" });
     const pids = new Set(out.split("\n").filter((l) => l.startsWith("p")).map((l) => Number(l.slice(1))));
     let chromePids: number[] = [];
     try {
-      chromePids = execFileSync("pgrep", ["-f", getHarnessPaths().chromeProfileDir], { encoding: "utf8" })
+      chromePids = execFileSync("pgrep", ["-f", profileDir], { encoding: "utf8" })
         .split("\n").filter(Boolean).map(Number);
     } catch {
       // no Chrome helpers found
@@ -138,16 +152,17 @@ function cdpClientCount(port: number, chromePid: number): number | undefined {
  * qwen-web from before activity tracking), it waits three times as long.
  * Chrome reached through QWEN_CDP_URL/--cdp is never touched.
  */
-export async function reapIdleBrowser(now = Date.now()): Promise<boolean> {
+export async function reapIdleBrowser(now = Date.now(), account: string = DEFAULT_ACCOUNT): Promise<boolean> {
   const idleMin = browserIdleMinutes();
-  if (idleMin <= 0 || getCdpUrlOverride()) return false;
-  const state = readSavedBrowserState();
+  if (idleMin <= 0 || (account === currentAccount() && getCdpUrlOverride())) return false;
+  const state = readSavedBrowserState(account);
   if (!state?.pid) return false;
-  const idleMs = now - Math.max(lastBrowserActivity(), Date.parse(state.createdAt) || 0);
+  const idleMs = now - Math.max(lastBrowserActivity(account), Date.parse(state.createdAt) || 0);
   if (idleMs < idleMin * 60_000) return false;
   if (!(await probeCdpEndpoint(state.cdpUrl, 1000))) return false;
-  if ((cdpClientCount(state.port, state.pid) ?? 0) > 0 && idleMs < 3 * idleMin * 60_000) return false;
-  if (!isHarnessChrome(state.pid, getHarnessPaths().chromeProfileDir)) return false;
+  const profileDir = getHarnessPaths(account).chromeProfileDir;
+  if ((cdpClientCount(state.port, state.pid, profileDir) ?? 0) > 0 && idleMs < 3 * idleMin * 60_000) return false;
+  if (!isHarnessChrome(state.pid, profileDir)) return false;
   try {
     process.kill(state.pid, "SIGTERM");
     return true;
@@ -162,34 +177,45 @@ export async function reapIdleBrowser(now = Date.now()): Promise<boolean> {
  * harness Chrome. Chrome is never started for this.
  */
 export async function cleanupDeletedChats(opts: {
-  store?: SessionStore;
-  backend?: () => Promise<QwenBackendLike | undefined>;
+  /** Session stores to check (default: every account's). */
+  stores?: SessionStore[];
+  /** The backend of an account whose Chrome is running (default: connects to it, never starts one). */
+  backend?: (account: string) => Promise<QwenBackend | undefined>;
 } = {}): Promise<{ removedSessions: number; pending: number }> {
   const home = getHarnessPaths().home;
-  const store = opts.store ?? new SessionStore(path.join(home, "sessions"));
-  const saved = store.list();
-  const gone = await deletedT3Sessions(saved.map(({ id }) => id));
-  for (const { id, entry } of saved) {
-    if (!gone.has(id)) continue;
-    queueChatDeletions(entry.state.ownedChatIds ?? []);
-    store.remove(id);
-    fs.rmSync(path.join(home, "checkpoints", checkpointDirName(id)), { recursive: true, force: true });
+  const stores = opts.stores ?? listAccounts().map((account) => new SessionStore(sessionsDir(account)));
+  let removed = 0;
+  for (const store of stores) {
+    const saved = store.list();
+    const gone = await deletedT3Sessions(saved.map(({ id }) => id));
+    for (const { id, entry } of saved) {
+      if (!gone.has(id)) continue;
+      queueChatDeletions(entry.state.ownedChatIds ?? []);
+      store.remove(id);
+      fs.rmSync(path.join(home, "checkpoints", checkpointDirName(id)), { recursive: true, force: true });
+      removed++;
+    }
   }
-  if (readPendingDeletions().length === 0) return { removedSessions: gone.size, pending: 0 };
-  const backend = await (opts.backend ?? runningBrowserBackend)();
-  if (!backend) return { removedSessions: gone.size, pending: readPendingDeletions().length };
+  const pending = readPendingDeletions();
+  if (pending.length === 0) return { removedSessions: removed, pending: 0 };
+  const accounts = [...new Set(pending.map((ref) => parseChatRef(ref).account))];
+  const backends = new Map<string, QwenBackend>();
+  for (const account of accounts) {
+    const backend = await (opts.backend ?? runningBrowserBackend)(account);
+    if (backend) backends.set(account, backend);
+  }
+  if (backends.size === 0) return { removedSessions: removed, pending: pending.length };
   try {
-    return { removedSessions: gone.size, pending: await drainPendingDeletions(backend, AbortSignal.timeout(60_000)) };
+    const left = await drainPendingDeletions((account) => backends.get(account), AbortSignal.timeout(60_000));
+    return { removedSessions: removed, pending: left };
   } finally {
-    await backend.close?.().catch(() => {});
+    for (const backend of backends.values()) await backend.close?.().catch(() => {});
   }
 }
 
-type QwenBackendLike = Parameters<typeof drainPendingDeletions>[0];
-
-async function runningBrowserBackend(): Promise<QwenBackendLike | undefined> {
-  const cdpUrl = await runningBrowserCdp();
-  return cdpUrl ? new BrowserQwenBackend({ cdpUrl }) : undefined;
+async function runningBrowserBackend(account: string): Promise<QwenBackend | undefined> {
+  const cdpUrl = await runningBrowserCdp(account);
+  return cdpUrl ? new BrowserQwenBackend({ cdpUrl, account }) : undefined;
 }
 
 export function startQuotaServer(opts: QuotaServerOptions & { reapIdleBrowser?: boolean } = {}): Promise<{ server: http.Server; url: string }> {
@@ -202,7 +228,7 @@ export function startQuotaServer(opts: QuotaServerOptions & { reapIdleBrowser?: 
       if (opts.reapIdleBrowser) {
         let cleaning = false;
         const tick = () => {
-          void reapIdleBrowser().catch(() => {});
+          for (const account of listAccounts()) void reapIdleBrowser(Date.now(), account).catch(() => {});
           if (cleaning) return;
           cleaning = true;
           void cleanupDeletedChats().catch(() => {}).finally(() => { cleaning = false; });

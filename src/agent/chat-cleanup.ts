@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getHarnessPaths } from "../config.js";
+import { backendAccount, parseChatRef } from "../qwen/accounts.js";
 import type { QwenBackend } from "../qwen/protocol.js";
 import { deleteChat } from "../qwen/workspace-api.js";
 
@@ -14,23 +15,43 @@ export function isMissingChat(err: unknown): boolean {
   return /not.?found|404|does not exist|不存在/i.test((err as Error)?.message ?? "");
 }
 
+/** The backend for an account's chats, or undefined when it cannot be reached now. */
+export type ChatBackends = QwenBackend | ((account: string) => QwenBackend | undefined);
+
+function resolveBackend(backends: ChatBackends, account: string): QwenBackend | undefined {
+  if (typeof backends === "function") return backends(account);
+  return backendAccount(backends) === account ? backends : undefined;
+}
+
+/**
+ * Deletes chats given as chat refs ("<chatId>" for the default account,
+ * "<account>:<chatId>" otherwise), each through its own account's backend.
+ * A chat whose account cannot be reached is reported as `skipped`.
+ */
 export async function deleteChats(
-  backend: QwenBackend,
-  ids: readonly string[],
+  backends: ChatBackends,
+  refs: readonly string[],
   signal?: AbortSignal,
-): Promise<{ deleted: string[]; failed: Array<{ id: string; error: string }> }> {
+): Promise<{ deleted: string[]; failed: Array<{ id: string; error: string }>; skipped: string[] }> {
   const deleted: string[] = [];
   const failed: Array<{ id: string; error: string }> = [];
-  for (const id of new Set(ids)) {
+  const skipped: string[] = [];
+  for (const ref of new Set(refs)) {
+    const { account, chatId } = parseChatRef(ref);
+    const backend = resolveBackend(backends, account);
+    if (!backend) {
+      skipped.push(ref);
+      continue;
+    }
     try {
-      await deleteChat(backend, id, signal);
-      deleted.push(id);
+      await deleteChat(backend, chatId, signal);
+      deleted.push(ref);
     } catch (err) {
-      if (isMissingChat(err)) deleted.push(id);
-      else failed.push({ id, error: (err as Error).message });
+      if (isMissingChat(err)) deleted.push(ref);
+      else failed.push({ id: ref, error: (err as Error).message });
     }
   }
-  return { deleted, failed };
+  return { deleted, failed, skipped };
 }
 
 export function pendingDeletionsPath(): string {
@@ -89,11 +110,12 @@ export function queueChatDeletions(ids: readonly string[]): void {
 }
 
 /** Deletes queued chats; returns how many are still waiting. */
-export async function drainPendingDeletions(backend: QwenBackend, signal?: AbortSignal): Promise<number> {
+export async function drainPendingDeletions(backends: ChatBackends, signal?: AbortSignal): Promise<number> {
   const queued = readQueue();
   if (queued.length === 0) return 0;
-  const { deleted } = await deleteChats(backend, queued.map(({ id }) => id), signal);
-  const tried = new Set(queued.map(({ id }) => id));
+  const { deleted, skipped } = await deleteChats(backends, queued.map(({ id }) => id), signal);
+  // A chat whose account's Chrome is not running waits without using up an attempt.
+  const tried = new Set(queued.map(({ id }) => id).filter((id) => !skipped.includes(id)));
   // Re-read: another process may have queued more meanwhile.
   const left = readQueue()
     .filter(({ id }) => !deleted.includes(id))

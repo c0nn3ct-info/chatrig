@@ -35,6 +35,8 @@ export const conversationState = position.extend({
   turnCounter: z.number().int().nonnegative(),
   /** Web chats this session created (its own, sub-agents', ask_qwen, images); deleted with the session. */
   ownedChatIds: z.array(z.string()).optional(),
+  /** The Qwen account the session works in, when it moved off its process's account; absent means "default". */
+  account: z.string().optional(),
   transcript: z.array(transcriptEntry),
   checkpoints: z.array(position.extend({
     offset: z.number().int().nonnegative(),

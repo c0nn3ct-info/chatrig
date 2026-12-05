@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { accountHome } from "../config.js";
 import { QWEN_WEB_CLIENT_VERSION } from "./protocol.js";
 
 // Qwen Web calls made from Node without Chrome. The browser backend saves the
@@ -66,22 +67,21 @@ export interface JsonResponse {
   text: string;
 }
 
-export function sessionSnapshotPath(): string {
-  const home = process.env.QWEN_HARNESS_HOME?.trim() || path.join(os.homedir(), ".qwen-browser-harness");
-  return path.join(home, "session.json");
+export function sessionSnapshotPath(account?: string): string {
+  return path.join(accountHome(account), "session.json");
 }
 
-export function readSessionSnapshot(): SessionSnapshot | undefined {
+export function readSessionSnapshot(account?: string): SessionSnapshot | undefined {
   try {
-    const snap = JSON.parse(fs.readFileSync(sessionSnapshotPath(), "utf8")) as SessionSnapshot;
+    const snap = JSON.parse(fs.readFileSync(sessionSnapshotPath(account), "utf8")) as SessionSnapshot;
     return snap?.version === 1 && Array.isArray(snap.cookies) ? snap : undefined;
   } catch {
     return undefined;
   }
 }
 
-export function writeSessionSnapshot(snap: SessionSnapshot): void {
-  const file = sessionSnapshotPath();
+export function writeSessionSnapshot(snap: SessionSnapshot, account?: string): void {
+  const file = sessionSnapshotPath(account);
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.tmp`;
@@ -92,9 +92,9 @@ export function writeSessionSnapshot(snap: SessionSnapshot): void {
   }
 }
 
-export function updateSessionSnapshot(patch: Partial<SessionSnapshot>): void {
-  const current = readSessionSnapshot();
-  if (current) writeSessionSnapshot({ ...current, ...patch });
+export function updateSessionSnapshot(patch: Partial<SessionSnapshot>, account?: string): void {
+  const current = readSessionSnapshot(account);
+  if (current) writeSessionSnapshot({ ...current, ...patch }, account);
 }
 
 const isQwenDomain = (domain: string) => /(^|\.)qwen\.(ai|com)$/i.test(domain.replace(/^\./, ""));
@@ -147,13 +147,14 @@ export class DirectQwenClient {
   constructor(
     private snap: SessionSnapshot,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly account?: string,
   ) {}
 
-  /** A client for the saved session, or undefined when there is none. */
-  static load(fetchImpl?: typeof fetch): DirectQwenClient | undefined {
-    const snap = readSessionSnapshot();
+  /** A client for an account's saved session, or undefined when there is none. */
+  static load(fetchImpl?: typeof fetch, account?: string): DirectQwenClient | undefined {
+    const snap = readSessionSnapshot(account);
     if (!snap || !snap.cookies.some((c) => c.name === "refresh_token")) return undefined;
-    return new DirectQwenClient(snap, fetchImpl);
+    return new DirectQwenClient(snap, fetchImpl, account);
   }
 
   private baseHeaders(): Record<string, string> {
@@ -169,7 +170,7 @@ export class DirectQwenClient {
 
   /** A valid access token, renewed with the saved refresh_token cookie when needed. */
   async token(signal?: AbortSignal): Promise<string> {
-    const fresh = readSessionSnapshot();
+    const fresh = readSessionSnapshot(this.account);
     if (fresh) this.snap = fresh;
     if (this.snap.token && (this.snap.tokenExpiresAt ?? 0) - Date.now() > 180_000) return this.snap.token;
     const url = `${AUTH_ORIGIN}/api/v2/auths/refresh`;
@@ -199,7 +200,7 @@ export class DirectQwenClient {
       patch.cookiesChangedAt = Date.now();
     }
     this.snap = { ...this.snap, ...patch };
-    updateSessionSnapshot(patch);
+    updateSessionSnapshot(patch, this.account);
     return token;
   }
 
@@ -267,7 +268,7 @@ export class DirectQwenClient {
       /unauthori[sz]ed|punish|captcha|baxia|_____tmd_____/i.test(text);
     if (refused) {
       this.snap.chatApiBlockedUntil = Date.now() + CHAT_API_BLOCK_MS;
-      updateSessionSnapshot({ chatApiBlockedUntil: this.snap.chatApiBlockedUntil });
+      updateSessionSnapshot({ chatApiBlockedUntil: this.snap.chatApiBlockedUntil }, this.account);
     }
     return undefined;
   }

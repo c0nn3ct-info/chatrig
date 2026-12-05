@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DEFAULT_PERMISSION_MODE, type AgentPermissionMode, type ThinkingSetting } from "../config.js";
+import { DEFAULT_ACCOUNT, DEFAULT_PERMISSION_MODE, type AgentPermissionMode, type ThinkingSetting } from "../config.js";
 import { isQwenLimitReached, isQwenOverloaded, QwenApiError } from "../errors.js";
 import {
   DEFAULT_IMAGE_MODEL,
@@ -15,6 +15,7 @@ import { DEFAULT_VIDEO_MODEL, WEB_MODES, type VideoModel, type WebMode } from ".
 import { buildAgentSystemPreamble, buildToolFollowUpMessage, toolsForMode } from "./prompt.js";
 import { cloneChat } from "../qwen/workspace-api.js";
 import { deleteChats } from "./chat-cleanup.js";
+import { AccountPool, backendAccount, chatRef } from "../qwen/accounts.js";
 import {
   composeSubagentMessage,
   formatContextFiles,
@@ -115,6 +116,8 @@ export interface AgentSessionOptions {
   subagent?: boolean;
   /** What a sub-agent's system section contains, as chosen by the lead agent. */
   subagentContext?: SubagentContext;
+  /** Backends of the other Qwen accounts, for continuing when this account runs out of limits. */
+  accounts?: AccountPool;
 }
 
 export interface SubagentContext {
@@ -140,7 +143,8 @@ export const RESUME_HISTORY_MESSAGES = 10;
 export class AgentSession {
   readonly id: string;
   readonly cwd: string;
-  readonly backend: QwenBackend;
+  /** Changes only when the session continues on another account (account failover). */
+  backend: QwenBackend;
 
   model: string;
   thinking: ThinkingSetting;
@@ -162,6 +166,7 @@ export class AgentSession {
   private readonly jobsDir?: string;
   private readonly isSubagent: boolean;
   private readonly subagentContext?: SubagentContext;
+  private readonly accounts?: AccountPool;
   private readonly allowedTools?: ReadonlySet<string>;
   /** Web chats created by this session; deleted with it (session/delete, /clear, a deleted T3 thread). */
   ownedChatIds: string[] = [];
@@ -191,6 +196,7 @@ export class AgentSession {
     this.id = opts.id ?? `sess_${crypto.randomUUID().slice(0, 12)}`;
     this.cwd = opts.cwd;
     this.backend = opts.backend;
+    this.accounts = opts.accounts;
     this.model = opts.model;
     this.thinking = opts.thinking ?? "enabled";
     this.autoSearch = opts.autoSearch ?? false;
@@ -244,6 +250,7 @@ export class AgentSession {
       plan: this.plan.length ? [...this.plan] : undefined,
       transcript: [...this.transcript], checkpoints: [...this.checkpoints], turnCounter: this.turnCounter,
       ownedChatIds: this.ownedChatIds.length ? [...this.ownedChatIds] : undefined,
+      account: this.account === DEFAULT_ACCOUNT ? undefined : this.account,
     };
   }
 
@@ -271,6 +278,12 @@ export class AgentSession {
     this.transcript = [...state.transcript];
     this.checkpoints = [...state.checkpoints];
     this.ownedChatIds = [...(state.ownedChatIds ?? [])];
+    // A session that continued on another account keeps working there.
+    const account = state.account ?? DEFAULT_ACCOUNT;
+    if (account !== this.account) {
+      const backend = this.accounts?.get(account);
+      if (backend) this.backend = backend;
+    }
     // Model-facing tools may be different after a reconnect.
     this.initializedPreamble = false;
   }
@@ -479,8 +492,19 @@ export class AgentSession {
     return { messages: page.messages, hasMore: Boolean(page.olderCursor) };
   }
 
+  /** The Qwen account this session's requests go to. */
+  get account(): string {
+    return backendAccount(this.backend);
+  }
+
   private noteChatCreated(chatId: string): void {
-    if (chatId && !this.ownedChatIds.includes(chatId)) this.ownedChatIds.push(chatId);
+    const ref = chatRef(this.account, chatId);
+    if (chatId && !this.ownedChatIds.includes(ref)) this.ownedChatIds.push(ref);
+  }
+
+  /** Whether the current web chat is one this session created (not one it attached to). */
+  ownsCurrentChat(): boolean {
+    return Boolean(this.chatId) && this.ownedChatIds.includes(chatRef(this.account, this.chatId!));
   }
 
   /**
@@ -488,8 +512,8 @@ export class AgentSession {
    * (resumed or picked from the chat list) are never touched. Chats that are
    * already gone count as deleted.
    */
-  async deleteOwnedChats(signal?: AbortSignal): Promise<{ deleted: string[]; failed: Array<{ id: string; error: string }> }> {
-    const result = await deleteChats(this.backend, this.ownedChatIds, signal);
+  async deleteOwnedChats(signal?: AbortSignal): Promise<{ deleted: string[]; failed: Array<{ id: string; error: string }>; skipped: string[] }> {
+    const result = await deleteChats((account) => this.backendFor(account), this.ownedChatIds, signal);
     this.ownedChatIds = this.ownedChatIds.filter((id) => !result.deleted.includes(id));
     return result;
   }
@@ -530,7 +554,7 @@ export class AgentSession {
     const child = new AgentSession({
       cwd: this.cwd, backend: this.backend, model: task.model ?? this.model, thinking: task.thinking ?? this.thinking, mode,
       maxSteps: Math.min(this.maxSteps, 25), projectId: this.projectId, sandbox: this.sandbox,
-      jobsDir: this.jobsDir, subagent: true, tools: [...this.externalTools.values()],
+      jobsDir: this.jobsDir, subagent: true, tools: [...this.externalTools.values()], accounts: this.accounts,
       subagentContext: { instructions: task.instructions, skills: task.skills, tools, system: task.system },
     });
     let conversation: string | undefined;
@@ -611,7 +635,7 @@ export class AgentSession {
         } catch (err) {
           reports[index] = `## Sub-agent ${index + 1} failed: ${title}\n${(err as Error).message}`;
         } finally {
-          for (const id of child.ownedChatIds) this.noteChatCreated(id);
+          for (const ref of child.ownedChatIds) if (!this.ownedChatIds.includes(ref)) this.ownedChatIds.push(ref);
           callbacks.onCheckpoint?.();
         }
       }
@@ -688,6 +712,58 @@ export class AgentSession {
       "# Current Input",
       nextMessage,
     ].join("\n");
+  }
+
+  private backendFor(account: string): QwenBackend | undefined {
+    return account === this.account ? this.backend : this.accounts?.get(account);
+  }
+
+  /**
+   * Sends a message; when this account has used up its Qwen Web limit, carries
+   * the conversation over to the next signed-in account with limits left: a new
+   * chat there, opened with a summary of this one, like /compact.
+   */
+  private async streamWithFailover(
+    messageText: string,
+    callbacks: AgentTurnCallbacks,
+    signal?: AbortSignal,
+    files?: QwenCompletionFile[],
+  ) {
+    const tried = new Set<string>();
+    for (;;) {
+      try {
+        return await this.ensureChatAndStream(messageText, callbacks, signal, files);
+      } catch (err) {
+        if (!isQwenLimitReached(err) || signal?.aborted || !this.accounts) throw err;
+        tried.add(this.account);
+        const next = this.accounts.next(this.account, this.model, tried);
+        const backend = next ? this.accounts.get(next) : undefined;
+        if (!next || !backend) throw err;
+        const from = this.account;
+        this.continueOnAccount(backend);
+        callbacks.onNotice?.(
+          `Account "${from}" has used up its Qwen Web limit (${(err as Error).message.replace(/^.*?:\s*/, "")}). ` +
+            `Continuing in a new chat on account "${next}" with a summary of this conversation.`,
+        );
+        // Files were uploaded to the first account's storage; the summary carries the context.
+        files = undefined;
+      }
+    }
+  }
+
+  /** Moves the conversation to another account's backend; the next request opens a new chat there. */
+  continueOnAccount(backend: QwenBackend): void {
+    this.compact();
+    this.backend = backend;
+    this.pendingPrompt = undefined;
+    this.chatId = undefined;
+    this.chatModel = undefined;
+    this.lastResponseId = null;
+    this.initializedPreamble = false;
+    if (this.webMode === "chat") this.chatType = "t2t";
+    this.checkpoints = this.checkpoints.map((checkpoint) => ({
+      ...checkpoint, chatId: undefined, chatModel: undefined, responseId: null,
+    }));
   }
 
   private async ensureChatAndStream(
@@ -917,7 +993,7 @@ export class AgentSession {
 
       steps += 1;
 
-      const { res, emittedText } = await this.ensureChatAndStream(
+      const { res, emittedText } = await this.streamWithFailover(
         nextMessage,
         callbacks,
         signal,

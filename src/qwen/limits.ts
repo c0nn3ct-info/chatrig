@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { accountHome } from "../config.js";
 
 // Qwen Web account limits, read the way the web client's Usage & billing page
 // does: entitlements (credit pools, per-model daily caps), agent credits and
@@ -134,14 +135,13 @@ export interface LimitsCache {
   limits: QwenUsageLimits;
 }
 
-export function limitsCachePath(): string {
-  const home = process.env.QWEN_HARNESS_HOME?.trim() || path.join(os.homedir(), ".qwen-browser-harness");
-  return path.join(home, "limits-cache.json");
+export function limitsCachePath(account?: string): string {
+  return path.join(accountHome(account), "limits-cache.json");
 }
 
-export function saveLimitsCache(limits: QwenUsageLimits, now = Date.now()): void {
+export function saveLimitsCache(limits: QwenUsageLimits, now = Date.now(), account?: string): void {
   try {
-    const file = limitsCachePath();
+    const file = limitsCachePath(account);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, JSON.stringify({ fetchedAt: now, limits } satisfies LimitsCache), { mode: 0o600 });
   } catch {
@@ -149,9 +149,9 @@ export function saveLimitsCache(limits: QwenUsageLimits, now = Date.now()): void
   }
 }
 
-export function readLimitsCache(): LimitsCache | undefined {
+export function readLimitsCache(account?: string): LimitsCache | undefined {
   try {
-    const cache = JSON.parse(fs.readFileSync(limitsCachePath(), "utf8")) as LimitsCache;
+    const cache = JSON.parse(fs.readFileSync(limitsCachePath(account), "utf8")) as LimitsCache;
     return typeof cache.fetchedAt === "number" && Array.isArray(cache.limits?.pools) ? cache : undefined;
   } catch {
     return undefined;

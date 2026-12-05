@@ -5,6 +5,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserContext, Page } from "playwright-core";
 import { acquireBrowser, type AcquiredBrowser } from "../browser/broker.js";
 import {
+  currentAccount,
+  DEFAULT_ACCOUNT,
   DEFAULT_FALLBACK_MODELS,
   DEFAULT_QWEN_ORIGIN,
   ensureHarnessDirs,
@@ -75,8 +77,8 @@ type StreamBridgeEvent =
   | { reqId: string; type: "http_error"; status: number; contentType: string; body: string }
   | { reqId: string; type: "error"; message: string; aborted?: boolean };
 
-export function readCachedModelsSync(): { models: QwenModelInfo[]; fresh: boolean } {
-  const { modelsCachePath } = getHarnessPaths();
+export function readCachedModelsSync(account?: string): { models: QwenModelInfo[]; fresh: boolean } {
+  const { modelsCachePath } = getHarnessPaths(account);
   if (!fs.existsSync(modelsCachePath)) {
     return { models: [...DEFAULT_FALLBACK_MODELS], fresh: false };
   }
@@ -94,9 +96,9 @@ export function readCachedModelsSync(): { models: QwenModelInfo[]; fresh: boolea
   return { models: [...DEFAULT_FALLBACK_MODELS], fresh: false };
 }
 
-export function writeCachedModelsSync(models: QwenModelInfo[]): void {
+export function writeCachedModelsSync(models: QwenModelInfo[], account?: string): void {
   if (models.length === 0) return;
-  const paths = ensureHarnessDirs();
+  const paths = ensureHarnessDirs(account);
   const payload: ModelsCacheFile = {
     updatedAt: new Date().toISOString(),
     models,
@@ -182,14 +184,18 @@ export class BrowserQwenBackend implements QwenBackend {
   private connecting?: Promise<AcquiredBrowser>;
   private streamListeners = new Map<string, (evt: StreamBridgeEvent) => void>();
 
-  constructor(opts?: { cdpUrl?: string; headless?: boolean }) {
+  /** The Qwen account this backend signs in as; each account has its own Chrome. */
+  readonly account: string;
+
+  constructor(opts?: { cdpUrl?: string; headless?: boolean; account?: string }) {
     this.cdpUrl = opts?.cdpUrl;
     this.headless = opts?.headless;
-    this.mediaJobs = new QwenMediaJobStore(getHarnessPaths().home);
+    this.account = opts?.account ?? currentAccount();
+    this.mediaJobs = new QwenMediaJobStore(getHarnessPaths(this.account).accountHome);
   }
 
   private async ensureBrowser(): Promise<AcquiredBrowser> {
-    touchBrowserActivity();
+    touchBrowserActivity(Date.now(), this.account);
     if (this.acquired && this.acquired.browser.isConnected()) {
       return this.acquired;
     }
@@ -197,6 +203,7 @@ export class BrowserQwenBackend implements QwenBackend {
       cdpUrl: this.cdpUrl,
       headless: this.headless,
       initialUrl: `${DEFAULT_QWEN_ORIGIN}/`,
+      account: this.account,
     }).then(async (acquired) => {
       this.acquired = acquired;
       // The helper daemon closes this Chrome again once it is idle.
@@ -270,7 +277,7 @@ export class BrowserQwenBackend implements QwenBackend {
     if (this.cdpUrl || !this.acquired?.headless) return err;
     try {
       await this.close();
-      this.acquired = await acquireBrowser({ headless: false, initialUrl: url });
+      this.acquired = await acquireBrowser({ headless: false, initialUrl: url, account: this.account });
     } catch {
       return err;
     }
@@ -291,7 +298,7 @@ export class BrowserQwenBackend implements QwenBackend {
       userAgent: navigator.userAgent,
       token: (window.localStorage?.getItem("token") ?? "").replace(/^"|"$/g, ""),
     }));
-    const previous = readSessionSnapshot();
+    const previous = readSessionSnapshot(this.account);
     const pageExpiry = token ? jwtExpiry(token) ?? 0 : 0;
     // Keep whichever access token lives longer: the page's or one renewed from Node.
     const keepPrevious = Boolean(previous?.token) && (previous?.tokenExpiresAt ?? 0) > pageExpiry;
@@ -304,13 +311,13 @@ export class BrowserQwenBackend implements QwenBackend {
         ? { token: previous?.token, tokenExpiresAt: previous?.tokenExpiresAt }
         : token ? { token, tokenExpiresAt: pageExpiry || undefined } : {}),
       ...(previous?.chatApiBlockedUntil ? { chatApiBlockedUntil: previous.chatApiBlockedUntil } : {}),
-    });
+    }, this.account);
     this.sessionSavedAt = Date.now();
   }
 
   /** Copies a refresh token that Node renewed back into Chrome, so both stay signed in. */
   private async restoreRotatedCookies(acquired: AcquiredBrowser): Promise<void> {
-    const snap = readSessionSnapshot();
+    const snap = readSessionSnapshot(this.account);
     if (!snap?.cookiesChangedAt || snap.cookiesChangedAt <= snap.savedAt) return;
     const context = acquired.browser.contexts()[0];
     const cookie = snap.cookies.find((c) => c.name === "refresh_token");
@@ -327,7 +334,7 @@ export class BrowserQwenBackend implements QwenBackend {
     init?: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; signal?: AbortSignal },
   ): Promise<JsonResponse> {
     if ((init?.method ?? "GET") === "GET" && init?.body === undefined && !this.cdpUrl) {
-      const direct = await DirectQwenClient.load()?.chatApiGet(apiPath, init?.signal).catch(() => undefined);
+      const direct = await DirectQwenClient.load(undefined, this.account)?.chatApiGet(apiPath, init?.signal).catch(() => undefined);
       if (direct) return direct;
     }
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
@@ -377,7 +384,7 @@ export class BrowserQwenBackend implements QwenBackend {
   ): Promise<void> {
     try {
       while (this.streamListeners.has(reqId)) {
-        touchBrowserActivity();
+        touchBrowserActivity(Date.now(), this.account);
         const settledBeforeDrain = isEvaluateSettled();
         let events: unknown[];
         try {
@@ -764,7 +771,7 @@ export class BrowserQwenBackend implements QwenBackend {
   }
 
   async listModels(forceRefresh = false): Promise<QwenModelInfo[]> {
-    const cached = readCachedModelsSync();
+    const cached = readCachedModelsSync(this.account);
     if (!forceRefresh && cached.fresh) {
       return cached.models;
     }
@@ -786,7 +793,7 @@ export class BrowserQwenBackend implements QwenBackend {
         if (res.status === 200 && res.json) {
           const parsed = parseModelsResponse(res.json);
           if (parsed.length > 0) {
-            writeCachedModelsSync(parsed);
+            writeCachedModelsSync(parsed, this.account);
             return parsed;
           }
         }
@@ -843,7 +850,7 @@ export class BrowserQwenBackend implements QwenBackend {
   async browserAction(key: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<BrowserActionResult> {
     const acquired = await this.ensureBrowser();
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
-    const registry = new BrowserTabRegistry(path.join(getHarnessPaths().home, "browser-tabs.json"));
+    const registry = new BrowserTabRegistry(path.join(getHarnessPaths(this.account).accountHome, "browser-tabs.json"));
     signal?.throwIfAborted();
     return runBrowserAction(async (create) => {
       let page = this.sessionTabs.get(key);
@@ -864,7 +871,7 @@ export class BrowserQwenBackend implements QwenBackend {
     signal?: AbortSignal,
   ): Promise<Array<{ name: string; data?: unknown; error?: string }>> {
     // These services need only the token, so try without Chrome first.
-    const direct = this.cdpUrl ? undefined : DirectQwenClient.load();
+    const direct = this.cdpUrl ? undefined : DirectQwenClient.load(undefined, this.account);
     if (direct) {
       try {
         return await direct.accountServiceRequests(requests, signal);
@@ -901,7 +908,7 @@ export class BrowserQwenBackend implements QwenBackend {
 
   async getUsageLimits(signal?: AbortSignal): Promise<QwenUsageLimits> {
     const limits = buildUsageLimits(await this.accountServiceRequests(USAGE_LIMIT_REQUESTS, signal));
-    if (limits.pools.length) saveLimitsCache(limits);
+    if (limits.pools.length) saveLimitsCache(limits, Date.now(), this.account);
     return limits;
   }
 
@@ -916,7 +923,9 @@ export class BrowserQwenBackend implements QwenBackend {
 
   /** Local record of this machine's Qwen Web requests, for usage statistics. */
   readUsage(sinceMs = 0): UsageRecord[] {
-    return new UsageLedger(path.join(getHarnessPaths().home, "usage.ndjson")).read(sinceMs);
+    // Each account has its own plan, so its statistics are its own.
+    return new UsageLedger(path.join(getHarnessPaths().home, "usage.ndjson")).read(sinceMs)
+      .filter((r) => (r.account ?? DEFAULT_ACCOUNT) === this.account);
   }
 
   async renderPage(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number }> {
@@ -1256,7 +1265,7 @@ export class BrowserQwenBackend implements QwenBackend {
         const result = await this.streamTurnOnce(params, trackedCallbacks, signal);
         if (!result.aborted) {
           const kind = params.webMode && params.webMode !== "chat" ? params.webMode : params.chatType ?? "t2t";
-          new UsageLedger(path.join(getHarnessPaths().home, "usage.ndjson")).record(params.model, kind, result.usage);
+          new UsageLedger(path.join(getHarnessPaths().home, "usage.ndjson")).record(params.model, kind, result.usage, Date.now(), this.account);
         }
         return result;
       } catch (err) {

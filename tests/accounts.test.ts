@@ -1,0 +1,146 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { accountHome, getHarnessPaths, listAccounts, validateAccountName } from "../src/config.js";
+import { AccountPool, chatRef, knownExhausted, parseChatRef } from "../src/qwen/accounts.js";
+import { deleteChats } from "../src/agent/chat-cleanup.js";
+import { AgentSession } from "../src/agent/session.js";
+import { saveLimitsCache, type QwenUsageLimits } from "../src/qwen/limits.js";
+import { createQuotaServer } from "../src/qwen/quota-server.js";
+import { QWEN_LIMIT_REACHED_PREFIX, QwenApiError } from "../src/errors.js";
+import { MockQwenBackend, type QwenStreamCallbacks, type QwenStreamTurnParams, type QwenTurnResult } from "../src/qwen/protocol.js";
+
+let home: string;
+const saved = { ...process.env };
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-accounts-"));
+  process.env.QWEN_HARNESS_HOME = home;
+  delete process.env.QWEN_WEB_ACCOUNT;
+  delete process.env.QWEN_WEB_ACCOUNT_FAILOVER;
+});
+
+afterEach(() => {
+  for (const key of ["QWEN_HARNESS_HOME", "QWEN_WEB_ACCOUNT", "QWEN_WEB_ACCOUNT_FAILOVER"]) {
+    if (saved[key] === undefined) delete process.env[key];
+    else process.env[key] = saved[key];
+  }
+});
+
+/** A mock account: its own chats, optionally out of limits. */
+class AccountBackend extends MockQwenBackend {
+  readonly sent: QwenStreamTurnParams[] = [];
+  constructor(readonly account: string, private readonly exhausted = false) {
+    super();
+  }
+  async streamTurn(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {
+    this.sent.push(params);
+    if (this.exhausted) throw new QwenApiError(`${QWEN_LIMIT_REACHED_PREFIX} Qwen4-Max daily limit resets at 09:00.`);
+    return super.streamTurn(params, callbacks, signal);
+  }
+}
+
+function chatIds(backend: MockQwenBackend): string[] {
+  return [...(backend as unknown as { chats: Map<string, unknown> }).chats.keys()];
+}
+
+function limitsWith(usedPercent: number): QwenUsageLimits {
+  return {
+    pools: [{ code: "shared", label: "Model usage", balance: 100, total: 500, perModel: [{ model: "qwen4-max", scope: "day", usedPercent, refreshAt: Date.now() + 3_600_000 }] }],
+  } as QwenUsageLimits;
+}
+
+it("keeps the default account in the harness home and named accounts under accounts/", () => {
+  expect(accountHome()).toBe(home);
+  expect(getHarnessPaths().chromeProfileDir).toBe(path.join(home, "chrome-profile"));
+  process.env.QWEN_WEB_ACCOUNT = "work";
+  const paths = getHarnessPaths();
+  expect(paths.accountHome).toBe(path.join(home, "accounts", "work"));
+  expect(paths.chromeProfileDir).toBe(path.join(home, "accounts", "work", "chrome-profile"));
+  // Logs, jobs and statistics stay shared.
+  expect(paths.home).toBe(home);
+  fs.mkdirSync(path.join(home, "accounts", "work"), { recursive: true });
+  fs.mkdirSync(path.join(home, "accounts", "alt"), { recursive: true });
+  expect(listAccounts()).toEqual(["default", "alt", "work"]);
+  expect(() => validateAccountName("../x")).toThrow(/Invalid account name/);
+  expect(validateAccountName("Work")).toBe("work");
+});
+
+it("addresses chats of other accounts by account and deletes each through its own backend", async () => {
+  expect(chatRef("default", "c1")).toBe("c1");
+  expect(chatRef("work", "c1")).toBe("work:c1");
+  expect(parseChatRef("work:c1")).toEqual({ account: "work", chatId: "c1" });
+  const main = new AccountBackend("default");
+  const work = new AccountBackend("work");
+  const a = await main.createChat("qwen3.7-plus");
+  const b = await work.createChat("qwen3.7-plus");
+  const res = await deleteChats((account) => (account === "work" ? work : main), [a, `work:${b}`]);
+  expect(res.deleted).toEqual([a, `work:${b}`]);
+  expect(chatIds(work)).not.toContain(b);
+  // A single backend cannot reach another account's chats: they are skipped, not lost.
+  const c = await work.createChat("qwen3.7-plus");
+  expect((await deleteChats(main, [`work:${c}`])).skipped).toEqual([`work:${c}`]);
+});
+
+it("picks the next signed-in account, skipping one whose cached limits are used up", () => {
+  const pool = new AccountPool(new AccountBackend("default"), {
+    create: (account) => new AccountBackend(account),
+    accounts: () => ["default", "alt", "work"],
+  });
+  expect(pool.next("default", "qwen4-max", new Set(["default"]))).toBe("alt");
+  saveLimitsCache(limitsWith(100), Date.now(), "alt");
+  expect(knownExhausted("alt", "qwen4-max")).toBe(true);
+  expect(pool.next("default", "qwen4-max", new Set(["default"]))).toBe("work");
+  expect(pool.next("work", "qwen4-max", new Set(["work"]))).toBe("default");
+  process.env.QWEN_WEB_ACCOUNT_FAILOVER = "0";
+  expect(pool.next("default", "qwen4-max", new Set(["default"]))).toBeUndefined();
+});
+
+it("continues on another account in a new chat when the account runs out of limits", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-accounts-cwd-"));
+  const main = new AccountBackend("default", true);
+  const work = new AccountBackend("work");
+  const pool = new AccountPool(main, { create: (account) => (account === "work" ? work : new AccountBackend(account)), accounts: () => ["default", "work"] });
+  const session = new AgentSession({ cwd, backend: main, model: "qwen4-max", accounts: pool, mode: "full-access" });
+  const notices: string[] = [];
+  const res = await session.runTurn("Explain the build", { onNotice: (n) => notices.push(n) });
+  expect(res.stopReason).toBe("end_turn");
+  expect(session.account).toBe("work");
+  expect(work.sent).toHaveLength(1);
+  expect(work.sent[0].content).toContain("Explain the build");
+  expect(notices.join("\n")).toMatch(/Account "default" has used up its Qwen Web limit.*account "work"/s);
+  // The chat it opened belongs to the session, addressed by account.
+  expect(session.ownedChatIds.some((ref) => ref.startsWith("work:"))).toBe(true);
+  // Reloaded later, the session stays on the account it moved to.
+  const snapshot = session.snapshot();
+  expect(snapshot.account).toBe("work");
+  const reloaded = new AgentSession({ cwd, backend: main, model: "qwen4-max", accounts: pool });
+  reloaded.restore(snapshot);
+  expect(reloaded.account).toBe("work");
+});
+
+it("reports the limit when no other account can take over", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "qwen-accounts-cwd-"));
+  const main = new AccountBackend("default", true);
+  const pool = new AccountPool(main, { create: (account) => new AccountBackend(account, true), accounts: () => ["default", "work"] });
+  const session = new AgentSession({ cwd, backend: main, model: "qwen4-max", accounts: pool });
+  await expect(session.runTurn("Hello", {})).rejects.toThrow(QWEN_LIMIT_REACHED_PREFIX);
+});
+
+it("serves each account's limits to T3 Code by ?account=", async () => {
+  saveLimitsCache(limitsWith(10), Date.now(), "default");
+  saveLimitsCache(limitsWith(90), Date.now(), "work");
+  const server = createQuotaServer({ fetchLimits: async () => undefined });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const get = async (q: string) => (await fetch(`http://127.0.0.1:${port}/t3/quota${q}`)).json() as Promise<{ accounts: Array<{ windows: Array<{ usedPercent: number }> }> }>;
+    const def = await get("?instance=qwen_web");
+    const work = await get("?account=work&instance=qwen_web_work");
+    expect(JSON.stringify(def)).not.toEqual(JSON.stringify(work));
+    expect((await fetch(`http://127.0.0.1:${port}/t3/quota?account=../x`)).status).toBe(400);
+  } finally {
+    server.close();
+  }
+});
