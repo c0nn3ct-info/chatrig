@@ -47,10 +47,10 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     kind: "read",
     description:
       "Read the Gemini Web account: limits (plan and the 5-hour and weekly usage windows; check before long or expensive work such as Deep Research or video), models (the models this harness can pick), " +
-      "personal_intelligence (whether answers may draw on the user's Gmail, Photos and other Google data).",
+      "personal_intelligence (whether answers may draw on the user's Gmail, Photos and other Google data), scheduled (routines Gemini runs for the account).",
     parameters: {
       type: "object",
-      properties: { action: { enum: ["limits", "models", "personal_intelligence"] } },
+      properties: { action: { enum: ["limits", "models", "personal_intelligence", "scheduled"] } },
       required: ["action"],
     },
   },
@@ -90,6 +90,7 @@ export async function executeGeminiAccountTool(
       return { ok: true, output: `Personal Intelligence is ${(await backend.personalIntelligence(want)) ? "on" : "off"}.` };
     }
     if (name === "gemini_account") {
+      if (args.action === "scheduled") return { ok: true, output: await backend.scheduledActions() };
       if (args.action === "personal_intelligence") {
         return { ok: true, output: `Personal Intelligence is ${(await backend.personalIntelligence()) ? "on" : "off"}.` };
       }

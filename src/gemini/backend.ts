@@ -29,6 +29,7 @@ import type {
   QwenStreamTurnParams,
   QwenTurnResult,
   QwenUploadedFile,
+  QwenUsage,
 } from "../qwen/protocol.js";
 import { cleanReplyText, GeminiReplyStream, isCannedReply, stripImagePlaceholders, type GeminiReplyFrame } from "./frames.js";
 import { GEMINI_DEFAULT_MODEL, GEMINI_MODELS, geminiModelId, geminiModelInfos } from "./models.js";
@@ -768,11 +769,19 @@ export class GeminiBackend implements QwenBackend {
     const lane = await this.acquireLane();
     try {
       const result = await this.streamTurnOnce(lane, params, callbacks, signal);
+      if (!result.aborted && result.chatId) {
+        try {
+          result.usage = this.estimateUsage(result.chatId, params.content, result.answer, params.chatId);
+          callbacks.onUsage?.(result.usage);
+        } catch {
+          // best effort
+        }
+      }
       if (!result.aborted) {
         // Gemini reports no token counts: the statistics count requests.
         const kind = params.webTool ?? params.chatType ?? "t2t";
         try {
-          new UsageLedger(path.join(getHarnessPaths().home, "usage.ndjson")).record(params.model, kind, undefined, Date.now(), this.account);
+          new UsageLedger(path.join(getHarnessPaths().home, "usage.ndjson")).record(params.model, kind, result.usage, Date.now(), this.account);
         } catch {
           // statistics are best effort
         }
@@ -781,6 +790,38 @@ export class GeminiBackend implements QwenBackend {
     } finally {
       this.releaseLane(lane);
     }
+  }
+
+  /**
+   * Gemini reports no token counts. The size of each chat is tracked in
+   * characters (in the account's home, so it survives T3 Code restarting the
+   * agent) and reported as an estimate of about four characters per token,
+   * which drives context-usage display and automatic compaction.
+   */
+  private estimateUsage(chatId: string, sent: string, answer: string, previousChatId?: string): QwenUsage {
+    const file = path.join(getHarnessPaths(this.account).accountHome, "gemini-chat-sizes.json");
+    let sizes: Record<string, number> = {};
+    try {
+      sizes = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, number>;
+    } catch {
+      // first use
+    }
+    const before = sizes[chatId] ?? (previousChatId ? sizes[previousChatId] ?? 0 : 0);
+    const total = before + sent.length + answer.length;
+    sizes[chatId] = total;
+    if (previousChatId && previousChatId !== chatId) delete sizes[previousChatId];
+    const entries = Object.entries(sizes);
+    if (entries.length > 500) sizes = Object.fromEntries(entries.slice(-400));
+    try {
+      fs.writeFileSync(file, JSON.stringify(sizes), { mode: 0o600 });
+    } catch {
+      // the estimate is best effort
+    }
+    return {
+      input_tokens: Math.ceil((before + sent.length) / 4),
+      output_tokens: Math.ceil(answer.length / 4),
+      total_tokens: Math.ceil(total / 4),
+    };
   }
 
   /** Local record of this machine's Gemini Web requests, for usage statistics. */
@@ -1322,6 +1363,23 @@ export class GeminiBackend implements QwenBackend {
       return current;
     } finally {
       this.releaseLane(lane);
+    }
+  }
+
+  /** The text of the Scheduled page (routines Gemini runs for the account). */
+  async scheduledActions(): Promise<string> {
+    const { page } = await this.ensurePage();
+    const lane = this.laneByPage.get(page);
+    const own = lane ?? await this.acquireLane();
+    try {
+      await own.page.goto(`${GEMINI_ORIGIN}/scheduled`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      await sleep(3_000);
+      return await own.page.evaluate(() => {
+        const main = document.querySelector("main");
+        return (main?.innerText ?? "").replace(/\n{3,}/g, "\n\n").trim().slice(0, 6_000);
+      });
+    } finally {
+      if (!lane) this.releaseLane(own);
     }
   }
 
