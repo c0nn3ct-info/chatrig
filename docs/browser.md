@@ -15,6 +15,8 @@ Lightweight engines (jsdom, Lightpanda and similar) and plain HTTP clients do no
 
 Sign-in and verification are always done by you in the Chrome window. When Qwen answers with `401`/`403` or a verification page, the harness stops and asks you to complete it.
 
+Each [account](./accounts.md) has its own profile and Chrome process; the profile of the `default` account is the one above, others are in `accounts/<name>/chrome-profile/`.
+
 ## Lifecycle and idle shutdown
 
 Chrome starts on demand when a request needs it. The helper daemon (`qwen-web quota-server`, started automatically) closes it after 10 minutes without use; while some process still holds a connection to it (for example an open Toad session), it waits 30 minutes. The next request starts Chrome again with the same profile, so you stay signed in.

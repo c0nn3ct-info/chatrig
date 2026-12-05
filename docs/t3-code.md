@@ -54,7 +54,7 @@ T3 Code polls "HTTP quota sources" and draws their limits as usage bars next to 
 }
 ```
 
-`instance` must match the key of the provider in `providerInstances`. The bars show the shared pool, per-model daily limits, credits and Agent / Deep Research. The daemon never starts Chrome: it reads limits with the saved session and otherwise serves the last cached reading. Change the port with `QWEN_WEB_QUOTA_PORT` (`0` disables the daemon).
+`instance` must match the key of the provider in `providerInstances`. For another Qwen account, add `account=<name>` to the URL and one source per account ([Several accounts](./accounts.md#t3-code)). The bars show the shared pool, per-model daily limits, credits and Agent / Deep Research. The daemon never starts Chrome: it reads limits with the saved session and otherwise serves the last cached reading. Change the port with `QWEN_WEB_QUOTA_PORT` (`0` disables the daemon).
 
 Check it with:
 

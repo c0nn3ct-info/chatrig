@@ -5,6 +5,8 @@
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `QWEN_HARNESS_HOME` | `~/.qwen-browser-harness` | Data directory (Chrome profile, sessions, logs, caches) |
+| `QWEN_WEB_ACCOUNT` | `default` | Qwen account to work in (same as `--account`); see [Several accounts](./accounts.md) |
+| `QWEN_WEB_ACCOUNT_FAILOVER` | `1` | `0` stops sessions from continuing on another account when this one runs out of limits (same as `--no-account-failover`) |
 | `QWEN_CHROME_PATH` | auto-detected | Chrome, Chromium or Brave executable |
 | `QWEN_CDP_URL` | | Use an already running Chrome (same as `--cdp`); it is never closed by the harness |
 | `QWEN_HEADLESS` | `0` | Run Chrome without a window (same as `--headless`) |
@@ -66,4 +68,5 @@ Everything the harness stores is in `~/.qwen-browser-harness/` (mode `0700`):
 | `usage.ndjson` | Local request and token log for `/usage` |
 | `limits-cache.json`, `models-cache.json` | Cached limits and model list |
 | `browser-tabs.json` | Test browser tabs per session |
-| `logs/` | `chrome.log` and `acp-trace.ndjson` |
+| `logs/` | `chrome.log` (`chrome-<account>.log` for other accounts) and `acp-trace.ndjson` |
+| `accounts/<name>/` | Another Qwen account: its own `chrome-profile/`, `session.json`, caches and `sessions/` ([details](./accounts.md)) |

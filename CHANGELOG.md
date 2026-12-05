@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Deleting a conversation deletes its web chats: `/clear`, ACP `session/delete` and deleted T3 Code threads remove the chats the session created (its own, subagent, `ask_qwen` and image chats). Chats that were only attached are kept. Failed deletions are retried by the helper daemon.
 - Subagent context control: a task can be an object with `files`, `conversation` (`none`, `summary`, `recent`, `full`, `fork`), `instructions`, `skills`, a `tools` allowlist, `system`, and per-task `access`, `model` and `thinking`. `dry_run` shows the exact first message of each subagent.
 
+- Several Qwen accounts at once: `--account <name>` (or `QWEN_WEB_ACCOUNT`) gives each account its own Chrome profile, saved session, caches, sessions and Chrome process; `qwen-web accounts` lists them. In T3 Code, add one provider per account; the helper daemon serves each account's usage bars with `?account=` and closes each idle Chrome. When an account runs out of Qwen Web limits, a session continues on the next signed-in account in a new chat with a summary of the conversation (off with `--no-account-failover` or `QWEN_WEB_ACCOUNT_FAILOVER=0`).
+
 ### Changed
 
 - Subagents no longer receive project instructions and the skills index unless the task asks for them (`instructions: true`, `skills: true`).

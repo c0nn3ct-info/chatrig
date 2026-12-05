@@ -38,6 +38,7 @@ Qwen Browser Harness (`qwen-web`) turns chat.qwen.ai into a coding agent. It run
 - **A complete coding agent:** reading and editing files with diffs, shell with background jobs and an optional sandbox, `web_fetch`, a test browser tab, MCP servers, hooks, custom commands and skills, `AGENTS.md` instructions, permission modes with saved rules, rewind with file checkpoints, compaction and `/review`.
 - **Subagents you configure:** the lead agent picks each subagent's model, tools and context — files, a digest of the conversation or a fork of the current chat — and can preview the exact first message.
 - **Qwen Web built in:** continue existing chats, work inside Qwen projects, call web modes (search, deep research, web dev, artifacts, slides), generate and edit images, run video and podcast jobs, ask other Qwen models in parallel.
+- **Several accounts at once:** each Qwen account gets its own Chrome profile and T3 provider, and a session moves to another account when one runs out of limits.
 - **Clean up after itself:** `/clear`, deleting a session, or deleting a thread in T3 Code deletes the web chats that session created. Chats you only attached are kept.
 - **Account visibility:** plan, shared usage pool, per-model daily limits and credits (usage bars in T3 Code), plus local token and cost statistics.
 - **Resilient and light:** overloaded requests are retried, errors never end a session, limits and chat lists are read without the browser, and Chrome closes itself when idle.
@@ -124,6 +125,7 @@ The proxy serves `/v1/models` and `/v1/chat/completions` with streaming and `too
 | `qwen-web models` | List Qwen Web models (`--refresh` to reload) |
 | `qwen-web chats` / `qwen-web projects` | List chats for `--resume` and projects for `--project` |
 | `qwen-web limits` / `qwen-web usage` | Plan, pools and per-model limits; request, token and cost statistics |
+| `qwen-web accounts` | Qwen accounts, sign-in and cached limits; `--account <name>` works in one |
 | `qwen-web acp` | ACP stdio server for T3 Code and other ACP clients |
 | `qwen-web serve` | OpenAI-compatible proxy on 127.0.0.1 |
 
@@ -152,6 +154,7 @@ Project instructions come from `AGENTS.md` (and `QWEN.md`); custom commands and 
 | [Projects and account](./docs/qwen-account.md) | Qwen projects, chat management, memories, limits, usage and cost |
 | [T3 Code](./docs/t3-code.md) | Provider setup, session import, usage bars, MCP from T3, diagnostics |
 | [OpenAI-compatible proxy](./docs/openai-proxy.md) | Endpoints, streaming, tool calls, client setup |
+| [Several accounts](./docs/accounts.md) | Separate accounts, a T3 provider and usage bars per account, account failover |
 | [Browser and session](./docs/browser.md) | Chrome lifecycle, idle shutdown, browserless requests, headless mode |
 
 ## ❓ FAQ
