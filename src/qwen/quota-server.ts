@@ -87,7 +87,7 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
       res.end(JSON.stringify(body));
     };
     if (req.method === "GET" && url.pathname === "/health") {
-      send(200, { ok: true, service: `${cliName()}-quota` });
+      send(200, { ok: true, service: `${currentProvider()}-web-quota` });
       return;
     }
     if (req.method !== "GET" || url.pathname !== "/t3/quota") {
@@ -118,7 +118,8 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
         providerInstanceId: url.searchParams.get("instance") || undefined,
         account,
         modelNames,
-        service: { id: cliName(), name: serviceName() },
+        // The id names the service (qwen-web, gemini-web), so T3 keeps its bars apart.
+        service: { id: `${currentProvider()}-web`, name: serviceName() },
       }));
     })().catch((err: Error) => send(500, { error: err.message }));
   });
