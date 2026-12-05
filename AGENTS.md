@@ -1,0 +1,46 @@
+# AGENTS.md
+
+Guidance for AI coding agents (and humans) working in this repository. User documentation is in `README.md` and `docs/`; contribution rules are in `CONTRIBUTING.md`.
+
+## What this is
+
+`qwen-web` is a coding agent harness for Qwen Web (chat.qwen.ai). It drives a real Chrome tab over CDP (Playwright `connectOverCDP`), runs an agent loop with local tools on top of Qwen Web chats, and serves it as a CLI (Toad), an ACP server (T3 Code) and an OpenAI-compatible proxy.
+
+## Commands
+
+```bash
+bun install          # or npm install
+npm run typecheck    # tsc --noEmit
+npm run build        # tsup -> dist/cli.js (bin/qwen-web runs it)
+npm test             # vitest run
+```
+
+Run all three checks before you finish; build before testing, since some tests run `dist/cli.js`. Rebuild before testing a linked `qwen-web`, T3 Code or Toad: they run `dist/`, not `src/`.
+
+## Layout
+
+| Path | Responsibility |
+| --- | --- |
+| `src/cli.ts` | Commander CLI: commands, global options, one-shot runs |
+| `src/acp/server.ts` | ACP agent: sessions, config options, slash commands, permission requests, trace log |
+| `src/agent/session.ts` | Agent loop: turns, tool rounds, rewind, compaction, subagents, hooks |
+| `src/agent/tools.ts` | Local tool definitions and execution |
+| `src/agent/*.ts` | Permissions, sandbox, background jobs, hooks, instructions, commands and skills, history state |
+| `src/qwen/protocol.ts` | `QwenBackend` interface, stream parsing, `MockQwenBackend` |
+| `src/qwen/browser-backend.ts` | Real backend: in-page `fetch` through the Qwen tab, streaming, retries, uploads |
+| `src/qwen/direct-client.ts` | Requests from Node with the saved session (token refresh, account services, read-only chat API) |
+| `src/qwen/limits.ts`, `usage-ledger.ts`, `quota-server.ts` | Limits, usage statistics, the helper daemon (T3 usage bars, idle Chrome shutdown) |
+| `src/browser/` | Chrome launch and CDP broker, activity tracking, daemon launcher |
+| `src/openai/server.ts` | OpenAI-compatible proxy |
+| `tests/` | Vitest tests, one file per area |
+
+## Rules
+
+- **Tests never touch real state.** No network, no Chrome, no Qwen account, and never the real `~/.qwen-browser-harness`: stub `QWEN_HARNESS_HOME` with a temporary directory. Use `MockQwenBackend` or the fake browser environment in `tests/browser-backend.test.ts`.
+- **Generation stays in the browser.** Requests that Qwen's anti-bot script signs must go through the Qwen tab. Do not add code that forges signatures or bypasses captchas or sign-in; verification is always completed by the user.
+- **Optional features are best effort.** Statistics, caches, the session snapshot and the helper daemon must never fail or block a turn.
+- **Secrets.** Never log or commit cookies, tokens or prompt text. Files with session data are written with mode `0600`.
+- **Several processes share one Chrome and one Qwen tab** (Toad, T3 Code, the proxy, the daemon). Avoid per-client CDP state such as `exposeBinding` or request interception on the shared tab.
+- **T3 Code restarts `qwen-web acp`** around turns and reconnects with `session/load`; keep session state in `~/.qwen-browser-harness/sessions/`, not in memory only.
+- **Docs move with behavior.** Update `README.md`, `README.ru.md`, `docs/` and `CHANGELOG.md` when options or behavior change.
+- **Commits** follow Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`).

@@ -1,10 +1,37 @@
 {
   "name": "qwen-browser-harness",
   "version": "0.1.0",
-  "description": "Browser-backed Qwen Web coding agent harness (CLI, T3 Code local ACP provider, and OpenAI-compatible proxy)",
+  "description": "Coding agent harness for Qwen Web (chat.qwen.ai): terminal UI, ACP provider for T3 Code and an OpenAI-compatible proxy, driven through your own signed-in Chrome",
+  "keywords": [
+    "qwen",
+    "qwen-web",
+    "chat.qwen.ai",
+    "coding-agent",
+    "ai-agent",
+    "acp",
+    "agent-client-protocol",
+    "t3-code",
+    "toad",
+    "mcp",
+    "openai-compatible",
+    "cli",
+    "playwright"
+  ],
+  "license": "Apache-2.0",
   "type": "module",
   "bin": {
     "qwen-web": "./bin/qwen-web"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "README.md",
+    "README.ru.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=22"
   },
   "scripts": {
     "build": "tsup src/cli.ts --format esm --platform node --target node22 --sourcemap --clean",

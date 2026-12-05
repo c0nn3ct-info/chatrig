@@ -1,0 +1,64 @@
+# Contributing to qwen-web
+
+Thanks for helping. Bug reports, fixes, documentation and support for more Qwen Web features are all welcome.
+
+## Before you start
+
+- For anything larger than a small fix, open an issue first so we can agree on the approach.
+- Qwen Web is a moving target. When you change how the harness talks to chat.qwen.ai, describe what you observed on the site (endpoint, request, response shape) in the pull request.
+- Never commit cookies, tokens, `session.json`, chat content or screenshots with personal data.
+
+## Development setup
+
+Requirements: Node.js 22+, [Bun](https://bun.sh) (or npm) and Google Chrome.
+
+```bash
+bun install            # or: npm install
+npm run build          # bundles src/ into dist/cli.js
+npm link               # optional: puts your build on PATH as `qwen-web`
+```
+
+| Script | Purpose |
+| --- | --- |
+| `npm run typecheck` | TypeScript type check |
+| `npm test` | Unit tests (Vitest) |
+| `npm run build` | Production bundle with tsup |
+| `npm run dev -- <args>` | Run from source without building |
+
+`bin/qwen-web` runs `dist/cli.js`, so rebuild after changes before testing a linked `qwen-web`, T3 Code or Toad.
+
+## Tests
+
+- Tests must not need a network, Chrome or a Qwen account. Use `MockQwenBackend` (`src/qwen/protocol.ts`) or the fake browser environment in `tests/browser-backend.test.ts`.
+- Tests must not touch the real `~/.qwen-browser-harness`. Point `QWEN_HARNESS_HOME` at a temporary directory (`vi.stubEnv`).
+- Add a test for every bug fix and new behavior.
+- Some tests run the built CLI, so run `npm run build` before `npm test`.
+
+Live checks against chat.qwen.ai are welcome but stay manual; mention them in the pull request.
+
+## Code style
+
+- TypeScript, ES modules, Node 22 APIs. Prefer small modules with one responsibility.
+- Comments explain why, not what. Keep error messages actionable: say what happened and what to do.
+- Nothing may block or break a turn because of optional features (statistics, caches, the helper daemon): those are best effort.
+
+## Documentation
+
+User-facing changes need documentation in the same pull request:
+
+- `README.md` (English) and `README.ru.md` (Russian) for the overview;
+- `docs/` for details;
+- `CHANGELOG.md` under "Unreleased".
+
+## Commits and pull requests
+
+- Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`.
+- Keep pull requests focused, fill in the template, and make sure `npm run typecheck`, `npm test` and `npm run build` pass.
+
+## AI-assisted contributions
+
+AI-assisted pull requests are welcome. You are responsible for every line: read and test the change yourself, and follow `AGENTS.md`.
+
+## License
+
+By contributing, you agree that your contributions are licensed under the [Apache License 2.0](./LICENSE).
