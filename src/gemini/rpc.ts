@@ -161,12 +161,17 @@ export function parseChatHistory(chatId: string, payload: unknown, title = ""): 
  * found so far and, once the research is finished, the report (the longest
  * text of the turn that is not a link or the acknowledgement).
  */
-export function researchState(payload: unknown, responseId: string, ack = ""): { found: boolean; sources: number; report?: string } {
+export function researchState(payload: unknown, responseId: string, ack = ""): { found: boolean; sources: number; sourceList: Array<{ title: string; url: string }>; report?: string } {
   const turns = arr(arr(payload)[0]);
   const turn = turns.find((t) => arr(arr(t)[0])[1] === responseId);
-  if (!turn) return { found: false, sources: 0 };
+  if (!turn) return { found: false, sources: 0, sourceList: [] };
   const reply = arr(arr(turn)[3]);
   const sources = arr(reply[4]).length;
+  // Each source: [..., [..., [favicon, url, title]]].
+  const sourceList = arr(reply[4]).map((s) => {
+    const info = arr(arr(arr(s)[4])[2]);
+    return { url: str(info[1]) ?? "", title: str(info[2]) ?? "" };
+  }).filter((s) => /^https?:\/\//.test(s.url));
   let best = "";
   const walk = (v: unknown, depth: number) => {
     if (typeof v === "string") {
@@ -176,7 +181,7 @@ export function researchState(payload: unknown, responseId: string, ack = ""): {
     }
   };
   walk(reply, 0);
-  return { found: true, sources, report: best.length >= 800 ? best : undefined };
+  return { found: true, sources, sourceList, report: best.length >= 800 ? best : undefined };
 }
 
 /** Download links of generated media (video, audio) in a turn of a chat read, and its text. */

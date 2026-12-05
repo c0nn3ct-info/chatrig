@@ -28,11 +28,11 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     kind: "execute",
     description:
       "Manage the Gemini Web chat list. Read actions: list (optionally filtered by query in titles; paginate with page), read (latest turns of a chat). " +
-      "Changes: rename, pin, unpin, delete. Use chat_id \"current\" for this chat.",
+      "Changes: rename, pin, unpin, delete, share (creates a public link anyone can open), unshare (deletes that link). Use chat_id \"current\" for this chat.",
     parameters: {
       type: "object",
       properties: {
-        action: { enum: ["list", "read", "rename", "pin", "unpin", "delete"] },
+        action: { enum: ["list", "read", "rename", "pin", "unpin", "delete", "share", "unshare"] },
         chat_id: { type: "string" },
         query: { type: "string", description: "Text to look for in chat titles (list)." },
         title: { type: "string", description: "New title for rename." },
@@ -106,6 +106,12 @@ export async function executeGeminiAccountTool(
     if (action === "pin" || action === "unpin") {
       await backend.updateChat(chatId, { pinned: action === "pin" }, signal);
       return { ok: true, output: `${action === "pin" ? "Pinned" : "Unpinned"} ${chatId}.` };
+    }
+    if (action === "share") {
+      return { ok: true, output: `Public link (anyone with it can read the chat): ${await backend.shareChat(chatId, signal)}` };
+    }
+    if (action === "unshare") {
+      return { ok: true, output: (await backend.unshareChat(chatId, signal)) ? "Deleted the public link." : "This chat has no public link." };
     }
     if (action === "delete") {
       if (chatId === context?.chatId) return { ok: false, output: "Refusing to delete the chat this session is using." };

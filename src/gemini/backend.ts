@@ -934,7 +934,16 @@ export class GeminiBackend implements QwenBackend {
     callbacks.onNotice?.("Deep Research started; it runs for several minutes (up to an hour). The report follows when it is ready.");
     const report = await this.followTurn(
       chatId, RESEARCH_MS, 30_000,
-      (payload) => researchState(payload, responseId, ack).report,
+      (payload) => {
+        const state = researchState(payload, responseId, ack);
+        if (!state.report) return undefined;
+        // The report cites its sources by number; list them after it.
+        const seen = new Set<string>();
+        const sources = state.sourceList.filter((s) => !seen.has(s.url) && seen.add(s.url));
+        return sources.length
+          ? `${state.report}\n\n## Sources\n${sources.map((s, i) => `${i + 1}. ${s.title ? `${s.title}: ` : ""}${s.url}`).join("\n")}`
+          : state.report;
+      },
       (payload) => `Deep Research is still running (${researchState(payload, responseId, ack).sources} sources so far).`,
       callbacks, signal,
     );
@@ -1191,6 +1200,53 @@ export class GeminiBackend implements QwenBackend {
     if (title === undefined) throw new QwenApiError(`Gemini chat ${chatId} was not found in the chat list.`);
     await this.rpc(RPC.updateChat, chatUpdateRequest(chatId, title, change.pinned), signal);
     this.chatTitles.set(chatId, title);
+  }
+
+  /**
+   * Creates (or reads) the public link of a chat, as "Share conversation" in
+   * the chat's menu does. Anyone with the link can read the chat.
+   */
+  async shareChat(chatId: string, signal?: AbortSignal): Promise<string> {
+    if (!chatId.startsWith("c_")) throw new QwenApiError(`Not a Gemini chat id: ${chatId}.`);
+    const lane = await this.acquireLane();
+    try {
+      const { page, cdp } = lane;
+      await this.openChat(page, chatId);
+      signal?.throwIfAborted();
+      await this.click(cdp, page, `[...document.querySelectorAll('button')].find(b => /conversation actions|действия с чатом/i.test(b.getAttribute('aria-label') || ''))`, "the chat menu");
+      const share = `[...document.querySelectorAll('[role="menuitem"]')].find(el => /share conversation|поделиться/i.test(el.innerText || ''))`;
+      if (!(await this.waitFor(page, share, 3_000))) throw new QwenApiError("Gemini Web: this chat cannot be shared.");
+      await this.click(cdp, page, share, "Share conversation");
+      const link = `(() => { const d = [...document.querySelectorAll('mat-dialog-container, [role="dialog"]')].find(x => /share\\.gemini\\.google\\/\\S+/.test(x.innerText || '')); return d ? d.innerText.match(/share\\.gemini\\.google\\/[A-Za-z0-9_-]+/)[0] : null; })()`;
+      if (!(await this.waitFor(page, link, 10_000))) throw new QwenApiError("Gemini Web did not create the public link.");
+      const url = await page.evaluate(link) as string;
+      await this.dismissDialogs(page);
+      return `https://${url}`;
+    } finally {
+      this.releaseLane(lane);
+    }
+  }
+
+  /** Deletes the public link of a chat (on the "Your public links" page). Returns false when it has none. */
+  async unshareChat(chatId: string, signal?: AbortSignal): Promise<boolean> {
+    if (!this.chatTitles.has(chatId)) await this.listChats({ signal }).catch(() => []);
+    const title = this.chatTitles.get(chatId);
+    if (!title) throw new QwenApiError(`Gemini chat ${chatId} was not found in the chat list.`);
+    const lane = await this.acquireLane();
+    try {
+      const { page, cdp } = lane;
+      await page.goto(`${GEMINI_ORIGIN}/sharing`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      const button = `[...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || '') === ${JSON.stringify(`Delete public link: ${title}`)})`;
+      if (!(await this.waitFor(page, button, 8_000))) return false;
+      await this.click(cdp, page, button, "Delete public link");
+      const confirm = `[...document.querySelectorAll('mat-dialog-container button, [role="dialog"] button')].find(b => /^(delete|удалить)$/i.test((b.innerText || '').trim()))`;
+      if (!(await this.waitFor(page, confirm, 4_000))) throw new QwenApiError("Gemini Web did not ask to confirm deleting the link.");
+      await this.click(cdp, page, confirm, "Delete");
+      await sleep(1_500);
+      return true;
+    } finally {
+      this.releaseLane(lane);
+    }
   }
 
   async deleteChat(chatId: string, signal?: AbortSignal): Promise<void> {
