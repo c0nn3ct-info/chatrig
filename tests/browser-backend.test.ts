@@ -787,3 +787,40 @@ describe("overloaded model", () => {
     expect(limits.errors).toEqual([]);
   });
 });
+
+describe("native function call rejected by the server", () => {
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  const delta = (d: Record<string, unknown>) =>
+    `data: ${JSON.stringify({ choices: [{ delta: { phase: "answer", status: "typing", ...d } }], response_id: "r1" })}\n\n`;
+  const sse = [
+    'data: {"response.created":{"chat_id":"c1","parent_id":"p0","response_id":"r1"}}\n\n',
+    delta({ role: "assistant", content: "", function_call: { name: "generate_image", arguments: '{"prompt": "a kiwi"}' } }),
+    delta({ role: "function", content: "Tool generate_image does not exists.", name: "generate_image" }),
+  ].join("");
+
+  it("waits until Qwen closes the reply before the chat is used again", async () => {
+    const order: string[] = [];
+    let polls = 0;
+    const env = makeFakeBrowserEnv(async (url) => {
+      const u = String(url);
+      if (u.includes("/completions/stop")) { order.push("stop"); return json({ success: true, data: {} }); }
+      if (u.includes("/api/v2/chats/c1?")) {
+        polls++;
+        order.push(`poll${polls}`);
+        return json({ success: true, data: { chat: { history: { messages: { r1: { id: "r1", done: polls >= 3 } } } } } });
+      }
+      if (u.includes("/users/user/settings")) return json({ success: true, data: {} });
+      order.push("completion");
+      return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+    });
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+    const backend = new BrowserQwenBackend();
+    backend.responseClosePollMs = 1;
+    const res = await backend.streamTurn(
+      { chatId: "c1", parentId: "p0", model: "qwen3.7-plus", content: "draw", thinking: "disabled", autoSearch: false },
+      {},
+    );
+    expect(res.responseId).toBe("r1");
+    expect(order).toEqual(["completion", "stop", "poll1", "poll2", "poll3"]);
+  });
+});

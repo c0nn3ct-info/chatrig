@@ -1681,6 +1681,10 @@ export class BrowserQwenBackend implements QwenBackend {
           signal: AbortSignal.timeout(3_000),
         },
       ).catch(() => {});
+      // Qwen keeps closing the rejected call for a moment. A text request sent in that
+      // window gets CHAT_IN_PROGRESS, but an image or video request is accepted and
+      // stored with no parent, which breaks every later turn in the chat.
+      await this.waitForResponseClosed(page, params.chatId, acc.responseId);
     }
     if (wasAborted || signal?.aborted) {
       if (acc.responseId && !acc.done) {
@@ -1710,6 +1714,26 @@ export class BrowserQwenBackend implements QwenBackend {
     }
     return result;
   }
+
+  /** Polls the chat until Qwen marks `responseId` as finished (or the timeout passes). */
+  private async waitForResponseClosed(page: Page, chatId: string, responseId: string, timeoutMs = this.responseCloseTimeoutMs): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const res = await this.fetchJsonInPage(
+        page,
+        `/api/v2/chats/${encodeURIComponent(chatId)}?limit=2&direction=up`,
+        { signal: AbortSignal.timeout(5_000) },
+      ).catch(() => undefined);
+      const messages = (res?.json as { data?: { chat?: { history?: { messages?: Record<string, { done?: unknown }> } } } } | undefined)
+        ?.data?.chat?.history?.messages;
+      if (messages?.[responseId]?.done === true) return;
+      await delay(this.responseClosePollMs);
+    }
+  }
+
+  /** How long to wait for Qwen to close a reply after a rejected native call. */
+  responseCloseTimeoutMs = 8_000;
+  responseClosePollMs = 400;
 
   async close(): Promise<void> {
     await this.connecting?.catch(() => undefined);
