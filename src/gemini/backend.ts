@@ -12,25 +12,28 @@ import {
   runBrowserAction,
   type BrowserActionResult,
 } from "../qwen/browser-tool.js";
-import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, isHeadlessMode, type QwenModelInfo } from "../config.js";
-import { AuthRequiredError, QWEN_LIMIT_REACHED_PREFIX, QwenApiError } from "../errors.js";
-import { saveLimitsCache, type QwenUsageLimits } from "../qwen/limits.js";
+import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, isHeadlessMode } from "../config.js";
+import { AuthRequiredError } from "../errors.js";
+import { LIMIT_REACHED_PREFIX, WebChatError } from "../backend/types.js";
+import { saveLimitsCache } from "../qwen/limits.js";
 import { UsageLedger, type UsageRecord } from "../qwen/usage-ledger.js";
 import { geminiLimitReached, parseGeminiUsage, usageQueryPath } from "./limits.js";
 import type {
+  AuthStatus,
   BackendProjects,
-  QwenAuthStatus,
-  QwenBackend,
-  QwenChatHistory,
-  QwenChatHistoryOptions,
-  QwenChatSummary,
-  QwenChatType,
-  QwenStreamCallbacks,
-  QwenStreamTurnParams,
-  QwenTurnResult,
-  QwenUploadedFile,
-  QwenUsage,
-} from "../qwen/protocol.js";
+  ChatBackend,
+  ChatHistory,
+  ChatHistoryOptions,
+  ChatSummary,
+  ChatType,
+  ModelInfo,
+  TurnCallbacks,
+  TurnParams,
+  TurnResult,
+  TurnUsage,
+  UploadedFile,
+  UsageLimits,
+} from "../backend/types.js";
 import { cleanReplyText, GeminiReplyStream, isCannedReply, stripImagePlaceholders, type GeminiReplyFrame } from "./frames.js";
 import { GEMINI_DEFAULT_MODEL, GEMINI_MODELS, geminiModelId, geminiModelInfos } from "./models.js";
 import {
@@ -118,7 +121,7 @@ const TOOL_CHIPS = `[...document.querySelectorAll('button')].filter(b => /^(dese
 const NO_START_MS = 45_000;
 
 /** Gemini stopped sending a reply it had started (or never started one). */
-class GeminiStallError extends QwenApiError {
+class GeminiStallError extends WebChatError {
   constructor(message: string, readonly conversationId?: string, readonly canned = false) {
     super(message);
   }
@@ -140,7 +143,7 @@ export function geminiChatUrl(chatId: string): string {
 }
 
 /** A turn's parameters inside the backend. */
-type GeminiTurnParams = QwenStreamTurnParams & { retriedCanned?: boolean };
+type GeminiTurnParams = TurnParams & { retriedCanned?: boolean };
 
 interface TurnState {
   startedAt: number;
@@ -195,7 +198,7 @@ function processAlive(pid: number): boolean {
  * passively from the network (Network.streamResourceContent), so nothing is
  * injected into the page.
  */
-export class GeminiBackend implements QwenBackend {
+export class GeminiBackend implements ChatBackend {
   readonly kind = "browser" as const;
   readonly provider = "gemini" as const;
   readonly account: string;
@@ -378,7 +381,7 @@ export class GeminiBackend implements QwenBackend {
   /** The lane a page belongs to (for its pointer position and current turn). */
   private laneOf(page: Page): Lane {
     const lane = this.laneByPage.get(page);
-    if (!lane) throw new QwenApiError("Gemini Web: internal error (no tab state).");
+    if (!lane) throw new WebChatError("Gemini Web: internal error (no tab state).");
     return lane;
   }
 
@@ -460,7 +463,7 @@ export class GeminiBackend implements QwenBackend {
    */
   private async moveTo(cdp: CDPSession, page: Page, finder: string, what: string, opts?: { sideways?: boolean }): Promise<{ x: number; y: number }> {
     const r = await this.rect(page, finder);
-    if (!r || r.w === 0) throw new QwenApiError(`Gemini Web: ${what} is not on the page.`);
+    if (!r || r.w === 0) throw new WebChatError(`Gemini Web: ${what} is not on the page.`);
     const tx = r.x + r.w * (0.3 + Math.random() * 0.4);
     const ty = r.y + r.h * (0.3 + Math.random() * 0.4);
     const lane = this.laneOf(page);
@@ -516,7 +519,7 @@ export class GeminiBackend implements QwenBackend {
       if (await this.waitFor(page, sent, 4_000)) return;
       await this.dismissDialogs(page);
     }
-    throw new QwenApiError("Gemini Web did not take the message (it stayed in the prompt box).");
+    throw new WebChatError("Gemini Web did not take the message (it stayed in the prompt box).");
   }
 
   private async composerText(page: Page): Promise<string> {
@@ -530,7 +533,7 @@ export class GeminiBackend implements QwenBackend {
    */
   private async useTaskMode(cdp: CDPSession, page: Page): Promise<void> {
     const task = `[...document.querySelectorAll('button')].find(b => /^(task|задача)$/i.test((b.innerText || '').trim()) && b.offsetWidth > 0)`;
-    if (!(await this.waitFor(page, task, 3_000))) throw new QwenApiError("Gemini Web: Task mode is not available on this account.");
+    if (!(await this.waitFor(page, task, 3_000))) throw new WebChatError("Gemini Web: Task mode is not available on this account.");
     if (!(await page.evaluate(`(${task}).getAttribute('aria-pressed') === 'true'`).catch(() => false))) {
       await this.click(cdp, page, task, "Task");
       await sleep(1_000);
@@ -540,7 +543,7 @@ export class GeminiBackend implements QwenBackend {
     if (await needsSetup()) {
       await page.evaluate(`(() => { const d = ${consent}; const b = d && [...d.querySelectorAll('button')].find(x => /no thanks|cancel|нет/i.test(x.innerText || '')); b && b.click(); })()`).catch(() => {});
       if (/\/login/.test(new URL(page.url()).pathname)) await page.goto(`${GEMINI_ORIGIN}/app`).catch(() => {});
-      throw new QwenApiError(
+      throw new WebChatError(
         "Gemini Tasks needs a one-time consent: tasks use the account's connected apps, Personal Intelligence and signed-in sites, and may share details with third parties. " +
           "Open the harness Chrome (gemini-web login), switch the composer to Task and accept there if you want this; the harness does not accept it for you.",
       );
@@ -584,7 +587,7 @@ export class GeminiBackend implements QwenBackend {
     const composer = `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`;
     if (!(await this.waitFor(page, composer, 20_000))) {
       if (/accounts\.google\.com/.test(page.url())) throw new AuthRequiredError(signInMessage());
-      throw new QwenApiError(`Gemini Web: the chat page did not load (${page.url()}).`);
+      throw new WebChatError(`Gemini Web: the chat page did not load (${page.url()}).`);
     }
     // The model picker renders after the composer; wait for the app to settle.
     await this.waitFor(page, FIND.picker, 10_000);
@@ -601,11 +604,11 @@ export class GeminiBackend implements QwenBackend {
   private async selectModel(cdp: CDPSession, page: Page, modelId: string): Promise<void> {
     // Ids of other services (a session moved from Qwen) or display names fall back sensibly.
     const model = GEMINI_MODELS.find((m) => m.id === geminiModelId(modelId));
-    if (!model) throw new QwenApiError(`Unknown Gemini model "${modelId}". Available: ${GEMINI_MODELS.map((m) => m.id).join(", ")}.`);
+    if (!model) throw new WebChatError(`Unknown Gemini model "${modelId}". Available: ${GEMINI_MODELS.map((m) => m.id).join(", ")}.`);
     if (!(await this.waitFor(page, `(() => { const b = ${FIND.picker}; return b && b.getBoundingClientRect().width > 0; })()`, 8_000))) {
       // Auto is what a new chat starts with; only another model needs the picker.
       if (model.id === GEMINI_DEFAULT_MODEL) return;
-      throw new QwenApiError("Gemini Web: the model picker did not appear.");
+      throw new WebChatError("Gemini Web: the model picker did not appear.");
     }
     const current = await this.currentModelLabel(page);
     if (current && showsModel(current, model.label)) return;
@@ -613,13 +616,13 @@ export class GeminiBackend implements QwenBackend {
     const item = `[...document.querySelectorAll('[role="menuitemradio"]')].find(el => new RegExp('\\\\b${model.label}\\\\b', 'i').test(el.innerText || ''))`;
     if (!(await this.waitFor(page, item, 4_000))) {
       await page.keyboard.press("Escape").catch(() => {});
-      throw new QwenApiError(`Gemini Web: the model picker has no "${model.label}".`);
+      throw new WebChatError(`Gemini Web: the model picker has no "${model.label}".`);
     }
     const disabled = await page.evaluate(`(${item}).getAttribute('aria-disabled') === 'true'`).catch(() => false);
     if (disabled) {
       await page.keyboard.press("Escape").catch(() => {});
       const signedIn = (await this.checkAuthStatus().catch(() => undefined))?.reason === undefined;
-      throw new QwenApiError(signedIn
+      throw new WebChatError(signedIn
         ? `${model.name} is not available on this Google account (it needs a Google AI plan). Use ${GEMINI_DEFAULT_MODEL}.`
         : `${model.name} needs a signed-in Google account: run \`gemini-web login\`, or use ${GEMINI_DEFAULT_MODEL}.`);
     }
@@ -630,19 +633,19 @@ export class GeminiBackend implements QwenBackend {
       if (showsModel(await this.currentModelLabel(page), model.label)) return;
       if (await page.evaluate(`!!(${FIND.upsell})`).catch(() => false)) {
         await this.dismissDialogs(page);
-        throw new QwenApiError(`${model.name} is not included in this account's plan (Gemini offers an upgrade instead). Use another model, or ${GEMINI_DEFAULT_MODEL}, which picks one itself.`);
+        throw new WebChatError(`${model.name} is not included in this account's plan (Gemini offers an upgrade instead). Use another model, or ${GEMINI_DEFAULT_MODEL}, which picks one itself.`);
       }
     }
     await this.dismissDialogs(page);
     await page.keyboard.press("Escape").catch(() => {});
-    throw new QwenApiError(`Gemini Web: could not switch the model to ${model.name}.`);
+    throw new WebChatError(`Gemini Web: could not switch the model to ${model.name}.`);
   }
 
   /**
    * Sets the picker's thinking level: "disabled" is Low, "enabled" is High and
    * "auto" keeps the account's own setting. Applied once per backend.
    */
-  private async selectThinking(cdp: CDPSession, page: Page, thinking: QwenStreamTurnParams["thinking"]): Promise<void> {
+  private async selectThinking(cdp: CDPSession, page: Page, thinking: TurnParams["thinking"]): Promise<void> {
     const level = thinking === "disabled" ? "Low" : thinking === "enabled" ? "High" : undefined;
     if (!level || this.thinkingLevel === level) return;
     await this.click(cdp, page, FIND.picker, "the model picker");
@@ -668,9 +671,9 @@ export class GeminiBackend implements QwenBackend {
     this.thinkingLevel = level;
   }
 
-  // ---------- QwenBackend ----------
+  // ---------- ChatBackend ----------
 
-  async checkAuthStatus(): Promise<QwenAuthStatus> {
+  async checkAuthStatus(): Promise<AuthStatus> {
     // While Google's sign-in is open (gemini-web login), do not open Gemini next to it.
     const acquired = await this.ensureBrowser();
     const pages = acquired.browser.contexts()[0]?.pages().filter((p) => !p.isClosed()) ?? [];
@@ -720,7 +723,7 @@ export class GeminiBackend implements QwenBackend {
     this.laneByPage.set(page, lane);
     const typeInto = async (selector: string, value: string, what: string) => {
       const finder = `document.querySelector(${JSON.stringify(selector)})`;
-      if (!(await this.waitFor(page, `(() => { const e = ${finder}; return e && e.offsetWidth > 0; })()`, 15_000))) throw new QwenApiError(`Google sign-in: the ${what} field did not appear (${new URL(page.url()).pathname}).`);
+      if (!(await this.waitFor(page, `(() => { const e = ${finder}; return e && e.offsetWidth > 0; })()`, 15_000))) throw new WebChatError(`Google sign-in: the ${what} field did not appear (${new URL(page.url()).pathname}).`);
       await this.click(cdp, page, finder, what);
       for (const ch of value) {
         await cdp.send("Input.insertText", { text: ch });
@@ -743,30 +746,30 @@ export class GeminiBackend implements QwenBackend {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
       await typeInto("#identifierId, input[type=email]", creds.email, "email");
       for (let step = 0; step < 8 && !page.url().startsWith(GEMINI_ORIGIN); step++) {
-        if (await captcha()) throw new QwenApiError("Google asks for a captcha: finish the sign-in yourself with `gemini-web login`.");
+        if (await captcha()) throw new WebChatError("Google asks for a captcha: finish the sign-in yourself with `gemini-web login`.");
         if (at(/challenge\/pk/)) {
           // A passkey prompt: use the password instead.
-          if (!(await clickText(/^try another way$/i, "Try another way"))) throw new QwenApiError("Google sign-in: could not leave the passkey prompt.");
+          if (!(await clickText(/^try another way$/i, "Try another way"))) throw new WebChatError("Google sign-in: could not leave the passkey prompt.");
           continue;
         }
         if (at(/challenge\/selection/)) {
           if (await clickText(/^enter your password$/i, "Enter your password")) continue;
           if (await clickText(/google authenticator/i, "Authenticator code")) continue;
-          throw new QwenApiError("Google sign-in asks for a verification method the harness does not use: finish it with `gemini-web login`.");
+          throw new WebChatError("Google sign-in asks for a verification method the harness does not use: finish it with `gemini-web login`.");
         }
         if (at(/challenge\/pwd/)) {
           await typeInto('input[name="Passwd"]', creds.password, "password");
           continue;
         }
         if (at(/challenge\/totp/)) {
-          if (!creds.code) throw new QwenApiError("Google asks for an authenticator code: run again with --code-file.");
+          if (!creds.code) throw new WebChatError("Google asks for an authenticator code: run again with --code-file.");
           await typeInto('input[type="tel"], input[name="totpPin"], #totpPin', creds.code, "code");
           continue;
         }
         await sleep(2_000);
       }
       if (!page.url().startsWith(GEMINI_ORIGIN)) {
-        throw new QwenApiError(`Google sign-in did not finish (${new URL(page.url()).pathname}): finish it with \`gemini-web login\`.`);
+        throw new WebChatError(`Google sign-in did not finish (${new URL(page.url()).pathname}): finish it with \`gemini-web login\`.`);
       }
     } finally {
       await cdp.detach().catch(() => {});
@@ -798,12 +801,12 @@ export class GeminiBackend implements QwenBackend {
     return false;
   }
 
-  async listModels(): Promise<QwenModelInfo[]> {
+  async listModels(): Promise<ModelInfo[]> {
     return geminiModelInfos();
   }
 
-  async createChat(_modelId: string, chatType: QwenChatType = "t2t", projectId?: string): Promise<string> {
-    if (!["t2t", "t2i", "image_edit"].includes(chatType)) throw new QwenApiError(`Gemini Web: ${chatType} chats are not supported.`);
+  async createChat(_modelId: string, chatType: ChatType = "t2t", projectId?: string): Promise<string> {
+    if (!["t2t", "t2i", "image_edit"].includes(chatType)) throw new WebChatError(`Gemini Web: ${chatType} chats are not supported.`);
     // Gemini creates the conversation with its first message; a project's chat
     // starts on the notebook's page.
     const notebook = projectId?.replace(/^notebooks\//, "").trim();
@@ -815,13 +818,13 @@ export class GeminiBackend implements QwenBackend {
     list: async (signal) => (await this.notebooks(signal)).map((n) => ({ id: n.id, name: n.name, icon: "", instruction: n.instruction })),
     get: async (id, signal) => {
       const n = parseNotebook(await this.rpc(RPC.readNotebook, [`notebooks/${id}`], signal));
-      if (!n) throw new QwenApiError(`Gemini notebook ${id} was not found.`);
+      if (!n) throw new WebChatError(`Gemini notebook ${id} was not found.`);
       return { id: n.id, name: n.name, icon: "", instruction: n.instruction };
     },
     create: async ({ name, instruction }, signal) => {
       const res = arrOf(await this.rpc(RPC.createNotebook, notebookCreateRequest(name, instruction), signal));
       const ref = typeof res[0] === "string" ? res[0] : "";
-      if (!ref.startsWith("notebooks/")) throw new QwenApiError("Gemini Web did not create the notebook.");
+      if (!ref.startsWith("notebooks/")) throw new WebChatError("Gemini Web did not create the notebook.");
       return ref.slice("notebooks/".length);
     },
     update: async (id, changes, signal) => {
@@ -842,7 +845,7 @@ export class GeminiBackend implements QwenBackend {
     return parseNotebookList(await this.rpc(RPC.listNotebooks, notebookListRequest(), signal));
   }
 
-  async streamTurn(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {
+  async streamTurn(params: TurnParams, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
     // Each turn works in a tab of its own, so parallel sessions and sub-agents
     // run side by side (up to MAX_LANES tabs per process).
     const lane = await this.acquireLane();
@@ -877,7 +880,7 @@ export class GeminiBackend implements QwenBackend {
    * agent) and reported as an estimate of about four characters per token,
    * which drives context-usage display and automatic compaction.
    */
-  private estimateUsage(chatId: string, sent: string, answer: string, previousChatId?: string): QwenUsage {
+  private estimateUsage(chatId: string, sent: string, answer: string, previousChatId?: string): TurnUsage {
     const file = path.join(getHarnessPaths(this.account).accountHome, "gemini-chat-sizes.json");
     let sizes: Record<string, number> = {};
     try {
@@ -909,10 +912,10 @@ export class GeminiBackend implements QwenBackend {
       .filter((r) => (r.account ?? DEFAULT_ACCOUNT) === this.account);
   }
 
-  private async streamTurnOnce(lane: Lane, params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {
+  private async streamTurnOnce(lane: Lane, params: TurnParams, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
     signal?.throwIfAborted();
     if (params.chatType && !["t2t", "t2i", "image_edit"].includes(params.chatType)) {
-      throw new QwenApiError(`Gemini Web: ${params.chatType} is not supported.`);
+      throw new WebChatError(`Gemini Web: ${params.chatType} is not supported.`);
     }
     const { page, cdp } = lane;
     let chatId = params.chatId;
@@ -937,9 +940,9 @@ export class GeminiBackend implements QwenBackend {
     page: Page,
     cdp: CDPSession,
     params: GeminiTurnParams,
-    callbacks: QwenStreamCallbacks,
+    callbacks: TurnCallbacks,
     signal?: AbortSignal,
-  ): Promise<QwenTurnResult> {
+  ): Promise<TurnResult> {
     // Task mode is offered only on a new chat: a task runs in a chat of its own.
     await this.openChat(page, params.webTool === "task" ? `${NEW_CHAT_PREFIX}task` : params.chatId);
     if (params.temporary && params.chatId.startsWith(NEW_CHAT_PREFIX)) await this.useTemporaryChat(cdp, page);
@@ -961,7 +964,7 @@ export class GeminiBackend implements QwenBackend {
     const imageTurn = params.chatType === "t2i" || params.chatType === "image_edit";
     const taskMode = params.webTool === "task";
     const tool = params.webTool && !taskMode ? WEB_TOOLS[params.webTool] : imageTurn ? IMAGE_TOOL : undefined;
-    if (params.webTool && !taskMode && !tool) throw new QwenApiError(`Unknown Gemini web tool "${params.webTool}".`);
+    if (params.webTool && !taskMode && !tool) throw new WebChatError(`Unknown Gemini web tool "${params.webTool}".`);
     if (taskMode) await this.useTaskMode(cdp, page);
     // A tool left on from an earlier turn would change this one.
     await this.disableTools(cdp, page, tool);
@@ -975,9 +978,9 @@ export class GeminiBackend implements QwenBackend {
     await sleep(150);
     await cdp.send("Input.insertText", { text: content });
     if (!(await this.composerText(page)).trim()) {
-      throw new QwenApiError("Gemini Web: the prompt did not reach the composer.");
+      throw new WebChatError("Gemini Web: the prompt did not reach the composer.");
     }
-    if (!(await this.waitFor(page, FIND.send, 5_000))) throw new QwenApiError("Gemini Web: the send button did not appear.");
+    if (!(await this.waitFor(page, FIND.send, 5_000))) throw new WebChatError("Gemini Web: the send button did not appear.");
     await sleep(250 + Math.random() * 350);
     const stallMs = params.webTool && ["deep_research", "video", "music", "task"].includes(params.webTool) ? LONG_STALL_MS : STALL_MS;
     const lane = this.laneOf(page);
@@ -985,7 +988,7 @@ export class GeminiBackend implements QwenBackend {
     try {
       if (taskMode && /\/login/.test(new URL(page.url()).pathname)) {
         await page.goto(`${GEMINI_ORIGIN}/app`).catch(() => {});
-        throw new QwenApiError("Gemini Tasks asks for a separate sign-in or setup on this account. Open the harness Chrome (gemini-web login), switch the composer to Task and finish it there; the harness does not do that for you.");
+        throw new WebChatError("Gemini Tasks asks for a separate sign-in or setup on this account. Open the harness Chrome (gemini-web login), switch the composer to Task and finish it there; the harness does not do that for you.");
       }
       try {
         await this.send(cdp, page);
@@ -994,7 +997,7 @@ export class GeminiBackend implements QwenBackend {
           // Without its one-time setup, Tasks sends the page to a sign-in step instead.
           await sleep(2_000);
           await page.goto(`${GEMINI_ORIGIN}/app`).catch(() => {});
-          throw new QwenApiError("Gemini did not start the task: Tasks needs a one-time sign-in or consent on this account. Open the harness Chrome (gemini-web login), switch the composer to Task and finish it there; the harness does not do that for you.");
+          throw new WebChatError("Gemini did not start the task: Tasks needs a one-time sign-in or consent on this account. Open the harness Chrome (gemini-web login), switch the composer to Task and finish it there; the harness does not do that for you.");
         }
         throw err;
       }
@@ -1044,7 +1047,7 @@ export class GeminiBackend implements QwenBackend {
     everyMs: number,
     ready: (payload: unknown) => T | undefined,
     progress: (payload: unknown) => string | undefined,
-    callbacks: QwenStreamCallbacks,
+    callbacks: TurnCallbacks,
     signal?: AbortSignal,
   ): Promise<T | undefined> {
     const deadline = Date.now() + limitMs;
@@ -1074,11 +1077,11 @@ export class GeminiBackend implements QwenBackend {
   private async startResearch(
     page: Page,
     cdp: CDPSession,
-    params: QwenStreamTurnParams,
-    callbacks: QwenStreamCallbacks,
+    params: TurnParams,
+    callbacks: TurnCallbacks,
     signal: AbortSignal | undefined,
-    plan: QwenTurnResult,
-  ): Promise<QwenTurnResult> {
+    plan: TurnResult,
+  ): Promise<TurnResult> {
     const start = `[...document.querySelectorAll('button')].filter(b => /start research|начать исследование/i.test(b.innerText || b.getAttribute('aria-label') || '')).pop()`;
     if (!(await this.waitFor(page, start, 15_000))) return plan;
     let wake: () => void = () => {};
@@ -1125,10 +1128,10 @@ export class GeminiBackend implements QwenBackend {
   private async followVideo(
     turn: TurnState,
     setWake: (fn: () => void) => void,
-    params: QwenStreamTurnParams,
-    callbacks: QwenStreamCallbacks,
+    params: TurnParams,
+    callbacks: TurnCallbacks,
     signal?: AbortSignal,
-  ): Promise<QwenTurnResult> {
+  ): Promise<TurnResult> {
     const { chatId, responseId, ack } = await this.waitForAck(turn, setWake, params.chatId, signal);
     callbacks.onResponseCreated?.({ chatId, responseId });
     callbacks.onNotice?.("Gemini is generating the video; this takes a few minutes.");
@@ -1153,11 +1156,11 @@ export class GeminiBackend implements QwenBackend {
     page: Page,
     turn: TurnState,
     params: GeminiTurnParams,
-    callbacks: QwenStreamCallbacks,
+    callbacks: TurnCallbacks,
     signal: AbortSignal | undefined,
     setWake: (fn: () => void) => void,
     stallMs = STALL_MS,
-  ): Promise<QwenTurnResult> {
+  ): Promise<TurnResult> {
     let conversationId: string | undefined;
     let responseId: string | undefined;
     let text = "";
@@ -1226,7 +1229,7 @@ export class GeminiBackend implements QwenBackend {
         if (turn.started && quiet > stallMs) {
           throw new GeminiStallError(`Gemini Web stopped sending the reply (no data for ${stallMs / 1000}s).`, conversationId);
         }
-        if (Date.now() > hardDeadline) throw new QwenApiError("Gemini Web reply took longer than 15 minutes.");
+        if (Date.now() > hardDeadline) throw new WebChatError("Gemini Web reply took longer than 15 minutes.");
       }
     } finally {
       signal?.removeEventListener("abort", onAbort);
@@ -1259,19 +1262,19 @@ export class GeminiBackend implements QwenBackend {
   // ---------- limits ----------
 
   /** The 5-hour and weekly usage windows (also cached for T3 Code's usage bars). */
-  async getUsageLimits(signal?: AbortSignal): Promise<QwenUsageLimits> {
+  async getUsageLimits(signal?: AbortSignal): Promise<UsageLimits> {
     signal?.throwIfAborted();
     const { page } = await this.ensurePage();
     const res = await page.evaluate(async (url) => {
       const r = await fetch(url, { credentials: "include", headers: { "x-same-domain": "1" } });
       return { status: r.status, text: await r.text() };
     }, usageQueryPath());
-    if (res.status !== 200) throw new QwenApiError(`Gemini Web usage query failed: HTTP ${res.status}.`, { status: res.status });
+    if (res.status !== 200) throw new WebChatError(`Gemini Web usage query failed: HTTP ${res.status}.`, { status: res.status });
     let json: unknown;
     try {
       json = JSON.parse(res.text.replace(/^\)\]\}'\s*/, ""));
     } catch {
-      throw new QwenApiError("Gemini Web usage query returned something other than JSON.");
+      throw new WebChatError("Gemini Web usage query returned something other than JSON.");
     }
     const limits = parseGeminiUsage(json);
     if (limits.pools.length) {
@@ -1285,10 +1288,10 @@ export class GeminiBackend implements QwenBackend {
   }
 
   /** After a reply without content, tells a used-up limit apart from a refusal. */
-  private async limitError(): Promise<QwenApiError | undefined> {
+  private async limitError(): Promise<WebChatError | undefined> {
     const limits = await this.getUsageLimits().catch(() => undefined);
     const reason = limits && geminiLimitReached(limits);
-    return reason ? new QwenApiError(`${QWEN_LIMIT_REACHED_PREFIX} ${reason}`) : undefined;
+    return reason ? new WebChatError(`${LIMIT_REACHED_PREFIX} ${reason}`) : undefined;
   }
 
   // ---------- chats (batchexecute) ----------
@@ -1320,14 +1323,14 @@ export class GeminiBackend implements QwenBackend {
       return { status: r.status, text: await r.text() };
     }, { rpcId, body: batchRequestBody(rpcId, payload) });
     if (res.status === 401) throw new AuthRequiredError(signInMessage());
-    if (res.status !== 200) throw new QwenApiError(`Gemini Web ${rpcId} failed: HTTP ${res.status}.`, { status: res.status });
+    if (res.status !== 200) throw new WebChatError(`Gemini Web ${rpcId} failed: HTTP ${res.status}.`, { status: res.status });
     return parseBatchResponse(res.text, rpcId);
   }
 
-  async listChats(opts?: { page?: number; signal?: AbortSignal }): Promise<QwenChatSummary[]> {
+  async listChats(opts?: { page?: number; signal?: AbortSignal }): Promise<ChatSummary[]> {
     const page = Math.max(1, Math.floor(opts?.page ?? 1));
     const pageSize = 30;
-    let chats: QwenChatSummary[] = [];
+    let chats: ChatSummary[] = [];
     // Pages are reached through the cursors of the pages before them.
     for (let p = 1; p <= page; p++) {
       const cursor = p === 1 ? undefined : this.listCursors.get(p);
@@ -1341,21 +1344,21 @@ export class GeminiBackend implements QwenBackend {
     return chats;
   }
 
-  async getChatHistory(chatId: string, opts?: QwenChatHistoryOptions): Promise<QwenChatHistory> {
-    if (!chatId.startsWith("c_")) throw new QwenApiError(`Not a Gemini chat id: ${chatId} (Gemini chat ids start with c_).`);
+  async getChatHistory(chatId: string, opts?: ChatHistoryOptions): Promise<ChatHistory> {
+    if (!chatId.startsWith("c_")) throw new WebChatError(`Not a Gemini chat id: ${chatId} (Gemini chat ids start with c_).`);
     const turns = Math.max(1, Math.min(50, opts?.turns ?? 10));
     const payload = await this.rpc(RPC.readChat, chatReadRequest(chatId, turns, opts?.olderCursor));
     if (!this.chatTitles.has(chatId)) await this.listChats().catch(() => []);
     const parsed = parseChatHistory(chatId, payload, this.chatTitles.get(chatId) ?? "");
     // Sessions continue with a harness model id, not the name Gemini shows.
     const history = { ...parsed, models: [...new Set(parsed.models.map(geminiModelId))] };
-    if (history.messages.length === 0 && !opts?.olderCursor) throw new QwenApiError(`Gemini chat ${chatId} was not found.`);
+    if (history.messages.length === 0 && !opts?.olderCursor) throw new WebChatError(`Gemini chat ${chatId} was not found.`);
     return history;
   }
 
   /** Renames a chat, or pins or unpins it (keeping its title). */
   async updateChat(chatId: string, change: { title?: string; pinned?: boolean }, signal?: AbortSignal): Promise<void> {
-    if (!chatId.startsWith("c_")) throw new QwenApiError(`Not a Gemini chat id: ${chatId}.`);
+    if (!chatId.startsWith("c_")) throw new WebChatError(`Not a Gemini chat id: ${chatId}.`);
     let title = change.title ?? this.chatTitles.get(chatId);
     if (title === undefined) {
       for (let page = 1; page <= 5 && title === undefined; page++) {
@@ -1364,7 +1367,7 @@ export class GeminiBackend implements QwenBackend {
         title = this.chatTitles.get(chatId);
       }
     }
-    if (title === undefined) throw new QwenApiError(`Gemini chat ${chatId} was not found in the chat list.`);
+    if (title === undefined) throw new WebChatError(`Gemini chat ${chatId} was not found in the chat list.`);
     await this.rpc(RPC.updateChat, chatUpdateRequest(chatId, title, change.pinned), signal);
     this.chatTitles.set(chatId, title);
   }
@@ -1374,7 +1377,7 @@ export class GeminiBackend implements QwenBackend {
    * the chat's menu does. Anyone with the link can read the chat.
    */
   async shareChat(chatId: string, signal?: AbortSignal): Promise<string> {
-    if (!chatId.startsWith("c_")) throw new QwenApiError(`Not a Gemini chat id: ${chatId}.`);
+    if (!chatId.startsWith("c_")) throw new WebChatError(`Not a Gemini chat id: ${chatId}.`);
     const lane = await this.acquireLane();
     try {
       const { page, cdp } = lane;
@@ -1382,10 +1385,10 @@ export class GeminiBackend implements QwenBackend {
       signal?.throwIfAborted();
       await this.click(cdp, page, `[...document.querySelectorAll('button')].find(b => /conversation actions|действия с чатом/i.test(b.getAttribute('aria-label') || ''))`, "the chat menu");
       const share = `[...document.querySelectorAll('[role="menuitem"]')].find(el => /share conversation|поделиться/i.test(el.innerText || ''))`;
-      if (!(await this.waitFor(page, share, 3_000))) throw new QwenApiError("Gemini Web: this chat cannot be shared.");
+      if (!(await this.waitFor(page, share, 3_000))) throw new WebChatError("Gemini Web: this chat cannot be shared.");
       await this.click(cdp, page, share, "Share conversation");
       const link = `(() => { const d = [...document.querySelectorAll('mat-dialog-container, [role="dialog"]')].find(x => /share\\.gemini\\.google\\/\\S+/.test(x.innerText || '')); return d ? d.innerText.match(/share\\.gemini\\.google\\/[A-Za-z0-9_-]+/)[0] : null; })()`;
-      if (!(await this.waitFor(page, link, 10_000))) throw new QwenApiError("Gemini Web did not create the public link.");
+      if (!(await this.waitFor(page, link, 10_000))) throw new WebChatError("Gemini Web did not create the public link.");
       const url = await page.evaluate(link) as string;
       await this.dismissDialogs(page);
       return `https://${url}`;
@@ -1398,7 +1401,7 @@ export class GeminiBackend implements QwenBackend {
   async unshareChat(chatId: string, signal?: AbortSignal): Promise<boolean> {
     if (!this.chatTitles.has(chatId)) await this.listChats({ signal }).catch(() => []);
     const title = this.chatTitles.get(chatId);
-    if (!title) throw new QwenApiError(`Gemini chat ${chatId} was not found in the chat list.`);
+    if (!title) throw new WebChatError(`Gemini chat ${chatId} was not found in the chat list.`);
     const lane = await this.acquireLane();
     try {
       const { page, cdp } = lane;
@@ -1407,7 +1410,7 @@ export class GeminiBackend implements QwenBackend {
       if (!(await this.waitFor(page, button, 8_000))) return false;
       await this.click(cdp, page, button, "Delete public link");
       const confirm = `[...document.querySelectorAll('mat-dialog-container button, [role="dialog"] button')].find(b => /^(delete|удалить)$/i.test((b.innerText || '').trim()))`;
-      if (!(await this.waitFor(page, confirm, 4_000))) throw new QwenApiError("Gemini Web did not ask to confirm deleting the link.");
+      if (!(await this.waitFor(page, confirm, 4_000))) throw new WebChatError("Gemini Web did not ask to confirm deleting the link.");
       await this.click(cdp, page, confirm, "Delete");
       await sleep(1_500);
       return true;
@@ -1433,7 +1436,7 @@ export class GeminiBackend implements QwenBackend {
       }
       if (!(await this.waitFor(page, toggle, 3_000))) {
         await page.keyboard.press("Escape").catch(() => {});
-        throw new QwenApiError("Gemini Web: this account has no Personal Intelligence switch.");
+        throw new WebChatError("Gemini Web: this account has no Personal Intelligence switch.");
       }
       const state = () => page.evaluate(`(${toggle}).getAttribute('aria-checked') === 'true'`) as Promise<boolean>;
       let current = await state();
@@ -1453,7 +1456,7 @@ export class GeminiBackend implements QwenBackend {
 
   /** The media (video, music, image originals) of a chat's latest reply, with its text. */
   async chatMedia(chatId: string, signal?: AbortSignal): Promise<{ text: string; media: string[]; previews: string[] }> {
-    if (!chatId.startsWith("c_")) throw new QwenApiError(`Not a Gemini chat id: ${chatId}.`);
+    if (!chatId.startsWith("c_")) throw new WebChatError(`Not a Gemini chat id: ${chatId}.`);
     const payload = await this.rpc(RPC.readChat, chatReadRequest(chatId, 6), signal);
     // The newest reply with media (later turns may be plain text about it).
     for (const turn of arrOf(arrOf(payload)[0])) {
@@ -1523,18 +1526,18 @@ export class GeminiBackend implements QwenBackend {
    * Keeps a file for the next turn that lists it: Gemini Web uploads files from
    * the composer, so the upload happens when the turn is sent.
    */
-  async uploadFile(file: { name: string; mime: string; data: Buffer; signal?: AbortSignal }): Promise<QwenUploadedFile> {
+  async uploadFile(file: { name: string; mime: string; data: Buffer; signal?: AbortSignal }): Promise<UploadedFile> {
     const id = `gemini-file:${randomUUID()}`;
     this.pendingFiles.set(id, { name: file.name, mime: file.mime, data: file.data });
     return { id, url: id, name: file.name, fileType: file.mime, size: file.data.length };
   }
 
-  private takeFiles(params: QwenStreamTurnParams): Array<{ name: string; mime: string; data: Buffer }> {
+  private takeFiles(params: TurnParams): Array<{ name: string; mime: string; data: Buffer }> {
     const out: Array<{ name: string; mime: string; data: Buffer }> = [];
     for (const f of params.files ?? []) {
       const key = f.id && this.pendingFiles.has(f.id) ? f.id : f.url;
       const file = this.pendingFiles.get(key);
-      if (!file) throw new QwenApiError(`Gemini Web: the file ${f.name} was not prepared in this process; attach it again.`);
+      if (!file) throw new WebChatError(`Gemini Web: the file ${f.name} was not prepared in this process; attach it again.`);
       out.push(file);
     }
     return out;
@@ -1553,7 +1556,7 @@ export class GeminiBackend implements QwenBackend {
       const found = await this.waitFor(page, present, 4_000);
       await page.keyboard.press("Escape").catch(() => {});
       await sleep(300);
-      if (!found) throw new QwenApiError("Gemini Web: this account cannot upload files here (no upload input).");
+      if (!found) throw new WebChatError("Gemini Web: this account cannot upload files here (no upload input).");
     }
     const previews = `document.querySelectorAll('uploader-file-preview, .file-preview-container, [data-test-id*="file-preview"], .attachment-preview, img[src^="blob:"]').length`;
     const before = Number(await page.evaluate(previews).catch(() => 0));
@@ -1563,7 +1566,7 @@ export class GeminiBackend implements QwenBackend {
     await page.evaluate(`(() => { const b = [...document.querySelectorAll('[role="dialog"] button, mat-dialog-container button')].find(x => /^(agree|i agree|got it|continue|accept|ok)$/i.test(x.innerText.trim())); b && b.click(); })()`).catch(() => {});
     // Wait for the previews, then for the uploads to finish (no progress shown).
     const shown = `${previews} >= ${before + files.length}`;
-    if (!(await this.waitFor(page, shown, 20_000))) throw new QwenApiError("Gemini Web: the attachment did not appear in the prompt box.");
+    if (!(await this.waitFor(page, shown, 20_000))) throw new WebChatError("Gemini Web: the attachment did not appear in the prompt box.");
     const busy = `!!document.querySelector('uploader-file-preview [role="progressbar"], uploader-file-preview mat-progress-spinner, .file-preview-container [role="progressbar"], [data-test-id="file-upload-progress"]')`;
     const deadline = Date.now() + 120_000;
     await sleep(500);
@@ -1600,7 +1603,7 @@ export class GeminiBackend implements QwenBackend {
     }
     if (!found) {
       await page.keyboard.press("Escape").catch(() => {});
-      throw new QwenApiError(`Gemini Web: the tool ${tool.menu.source} is not available on this account.`);
+      throw new WebChatError(`Gemini Web: the tool ${tool.menu.source} is not available on this account.`);
     }
     // The menu slides in: let it settle before aiming at the item.
     await sleep(350);
@@ -1622,7 +1625,7 @@ export class GeminiBackend implements QwenBackend {
     }
     // The chosen tool shows as a chip next to the prompt box.
     if (!(await this.waitFor(page, chip, 2_500))) {
-      throw new QwenApiError(`Gemini Web: could not switch on the tool ${tool.menu.source}.`);
+      throw new WebChatError(`Gemini Web: could not switch on the tool ${tool.menu.source}.`);
     }
   }
 
@@ -1645,7 +1648,7 @@ export class GeminiBackend implements QwenBackend {
         return body;
       }
     }
-    throw new QwenApiError(`Could not download the image ${url.slice(0, 80)}...`);
+    throw new WebChatError(`Could not download the image ${url.slice(0, 80)}...`);
   }
 
   async renderPage(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number }> {

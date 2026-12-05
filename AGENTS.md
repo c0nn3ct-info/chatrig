@@ -4,7 +4,7 @@ Guidance for AI coding agents (and humans) working in this repository. User docu
 
 ## What this is
 
-`qwen-web` is a coding agent harness for Qwen Web (chat.qwen.ai). It drives a real Chrome tab over CDP (Playwright `connectOverCDP`), runs an agent loop with local tools on top of Qwen Web chats, and serves it as a CLI (Toad), an ACP server (T3 Code) and an OpenAI-compatible proxy.
+`qwen-web` is a coding agent harness for web chat services: Qwen Web (chat.qwen.ai) by default and Gemini Web (gemini.google.com, `gemini-web`). It drives a real Chrome tab over CDP (Playwright `connectOverCDP`), runs an agent loop with local tools on top of the service's chats, and serves it as a CLI (Toad), an ACP server (T3 Code) and an OpenAI-compatible proxy. See `docs/providers.md` for how providers fit in.
 
 ## Commands
 
@@ -30,6 +30,7 @@ Run all three checks before you finish; build before testing, since some tests r
 | `src/qwen/browser-backend.ts` | Real backend: in-page `fetch` through the Qwen tab, streaming, retries, uploads |
 | `src/gemini/` | Gemini Web backend (`--provider gemini`, `gemini-web`): composer input over CDP, reply decoded from the `processSession` downstream |
 | `src/backends.ts` | Picks the backend of the provider this process runs |
+| `src/backend/types.ts` | Provider-neutral names of the backend interface (`ChatBackend`, `TurnParams`, ...); new provider code uses these |
 | `src/qwen/direct-client.ts` | Requests from Node with the saved session (token refresh, account services, read-only chat API) |
 | `src/qwen/limits.ts`, `usage-ledger.ts`, `quota-server.ts` | Limits, usage statistics, the helper daemon (T3 usage bars, idle Chrome shutdown) |
 | `src/browser/` | Chrome launch and CDP broker, activity tracking, daemon launcher |
@@ -42,6 +43,7 @@ Run all three checks before you finish; build before testing, since some tests r
 - **Generation stays in the browser.** Requests that Qwen's anti-bot script signs must go through the Qwen tab. Do not add code that forges signatures or bypasses captchas or sign-in; verification is always completed by the user.
 - **Optional features are best effort.** Statistics, caches, the session snapshot and the helper daemon must never fail or block a turn.
 - **Secrets.** Never log or commit cookies, tokens or prompt text. Files with session data are written with mode `0600`.
+- **Gemini Web is driven through its page.** Turns are typed and sent with CDP input in a tab that one process claims at a time (window.name plus a lock file); replies are read from the network. Do not inject scripts into Gemini's page or call its generation endpoint directly; reads (chat list, history, limits) may use its batchexecute and GraphQL calls from the page.
 - **Several processes share one Chrome and one Qwen tab per account** (Toad, T3 Code, the proxy, the daemon). Avoid per-client CDP state such as `exposeBinding` or request interception on the shared tab.
 - **Accounts.** Everything tied to a Qwen sign-in (Chrome profile, `session.json`, caches, ACP sessions) takes an account and lives in `accountHome(account)`; logs, jobs, checkpoints and the usage log stay in the shared home. Code that runs for another account than the process's own (failover, the helper daemon) passes the account explicitly.
 - **T3 Code restarts `qwen-web acp`** around turns and reconnects with `session/load`; keep session state in `~/.qwen-browser-harness/sessions/`, not in memory only.

@@ -3,7 +3,7 @@
 // Limits are compute based: a 5-hour window and a weekly cap, each with a
 // share used, credits left and the time the window refreshes.
 
-import type { QwenLimitPool, QwenUsageLimits } from "../qwen/limits.js";
+import type { LimitPool, UsageLimits } from "../backend/types.js";
 
 /** The persisted GraphQL query behind gemini.google.com/usage. */
 const USAGE_QUERY_SIGNATURE = "2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=";
@@ -36,11 +36,11 @@ const PLAN_NAMES: Record<string, string> = {
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 /** The usage limits in a GraphQL response of the usage query. */
-export function parseGeminiUsage(response: unknown): QwenUsageLimits {
+export function parseGeminiUsage(response: unknown): UsageLimits {
   const parts = Array.isArray(response) ? response : [response];
   const viewer = obj(obj(obj(parts[0]).data).viewer);
   const info = obj(obj(obj(viewer.if_can_see_usage_limits).rpcs).getUsageInfo);
-  const pools: QwenLimitPool[] = [];
+  const pools: LimitPool[] = [];
   for (const raw of Array.isArray(info.pools) ? info.pools : []) {
     const p = obj(raw);
     const type = String(p.poolType ?? "");
@@ -72,7 +72,7 @@ export function parseGeminiUsage(response: unknown): QwenUsageLimits {
 }
 
 /** Why the account cannot send more now, when a usage pool is used up. */
-export function geminiLimitReached(limits: QwenUsageLimits, now = Date.now()): string | undefined {
+export function geminiLimitReached(limits: UsageLimits, now = Date.now()): string | undefined {
   for (const pool of limits.pools) {
     if (!pool.code.startsWith("gemini_") || pool.balance > 0) continue;
     if (pool.resetAt && pool.resetAt <= now) continue;

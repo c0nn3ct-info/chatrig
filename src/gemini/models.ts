@@ -1,8 +1,8 @@
-import type { QwenModelInfo } from "../config.js";
+import type { ModelInfo } from "../backend/types.js";
 
 export const GEMINI_DEFAULT_MODEL = "gemini-auto";
 
-export interface GeminiModel extends QwenModelInfo {
+export interface GeminiModel extends ModelInfo {
   /** The name in the web app's model picker. */
   label: string;
 }
@@ -32,7 +32,7 @@ export const GEMINI_MODELS: GeminiModel[] = [
 ];
 
 /** The models as the harness lists them (without the picker labels). */
-export function geminiModelInfos(): QwenModelInfo[] {
+export function geminiModelInfos(): ModelInfo[] {
   return GEMINI_MODELS.map(({ label: _label, ...info }) => info);
 }
 

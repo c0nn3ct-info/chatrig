@@ -2,8 +2,8 @@
 // Request and response shapes were read from the web app's traffic; the
 // field positions are not documented by Google.
 
-import { QwenApiError } from "../errors.js";
-import type { QwenChatHistory, QwenChatMessage, QwenChatSummary } from "../qwen/protocol.js";
+import { WebChatError } from "../backend/types.js";
+import type { ChatHistory, ChatMessage, ChatSummary } from "../backend/types.js";
 
 export const RPC = {
   listNotebooks: "CNgdBe",
@@ -54,14 +54,14 @@ export function parseBatchResponse(text: string, rpcId: string): unknown {
       if (row[0] === "wrb.fr" && row[1] === rpcId) {
         if (typeof row[2] !== "string") {
           // A failed call carries an error code instead of a payload.
-          throw new QwenApiError(`Gemini Web ${rpcId} failed${row[5] ? `: ${JSON.stringify(row[5])}` : ""}.`);
+          throw new WebChatError(`Gemini Web ${rpcId} failed${row[5] ? `: ${JSON.stringify(row[5])}` : ""}.`);
         }
         return JSON.parse(row[2]);
       }
-      if (row[0] === "er") throw new QwenApiError(`Gemini Web ${rpcId} failed: ${JSON.stringify(row).slice(0, 200)}`);
+      if (row[0] === "er") throw new WebChatError(`Gemini Web ${rpcId} failed: ${JSON.stringify(row).slice(0, 200)}`);
     }
   }
-  throw new QwenApiError(`Gemini Web ${rpcId} returned no result.`);
+  throw new WebChatError(`Gemini Web ${rpcId} returned no result.`);
 }
 
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -74,9 +74,9 @@ function seconds(v: unknown): number | undefined {
 }
 
 /** One page of the chat list and the cursor of the next page. */
-export function parseChatList(payload: unknown): { chats: QwenChatSummary[]; next?: string } {
+export function parseChatList(payload: unknown): { chats: ChatSummary[]; next?: string } {
   const root = arr(payload);
-  const chats: QwenChatSummary[] = [];
+  const chats: ChatSummary[] = [];
   for (const row of arr(root[2])) {
     const r = arr(row);
     const id = str(r[0]);
@@ -128,12 +128,12 @@ function parseTurn(row: unknown): ChatTurn | undefined {
  * A chat's turns as harness messages: each turn is a user message and the
  * reply to it, chained by parent ids (Gemini has no ids for user messages).
  */
-export function parseChatHistory(chatId: string, payload: unknown, title = ""): QwenChatHistory & { olderCursor?: string } {
+export function parseChatHistory(chatId: string, payload: unknown, title = ""): ChatHistory & { olderCursor?: string } {
   const root = arr(payload);
   const turns = arr(root[0]).map(parseTurn).filter((t): t is ChatTurn => Boolean(t));
   // The newest turn comes first.
   turns.reverse();
-  const messages: QwenChatMessage[] = [];
+  const messages: ChatMessage[] = [];
   let parent: string | null = null;
   for (const turn of turns) {
     const userId = `u_${turn.responseId}`;
