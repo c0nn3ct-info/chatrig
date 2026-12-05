@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getDefaultModelId } from "../config.js";
+import { currentProvider, getDefaultModelId } from "../config.js";
+import { executeGeminiAccountTool, GEMINI_ACCOUNT_TOOL_SPECS } from "./gemini-account-tools.js";
 import {
   asCompletionFile,
   DEFAULT_IMAGE_MODEL,
@@ -416,8 +417,85 @@ const MAX_READ_LINES = 500;
 const MAX_GREP_BYTES = 30 * 1024;
 const MAX_BASH_BYTES = 40 * 1024;
 
+/** Qwen Web tools that a Gemini session replaces with its own. */
+const QWEN_ONLY_TOOLS = new Set(["qwen_web", "ask_qwen", "qwen_projects", "qwen_chats", "qwen_account"]);
+
+/** Tools of the Gemini web app that gemini_web can switch on. */
+export const GEMINI_WEB_TOOLS = ["search", "deep_research", "canvas", "video", "music", "learning"] as const;
+
+const GEMINI_TOOL_SPECS: ToolSpec[] = [
+  {
+    name: "gemini_web",
+    kind: "execute",
+    description:
+      "Run a Gemini web app tool inside this chat: search (Google Search grounding), deep_research (multi-step web research report, takes minutes), canvas (a document or code canvas), video (Veo video generation), music (music generation), learning (Guided Learning). Generated media are downloaded to local files. For local workspace actions use the local tools.",
+    parameters: {
+      type: "object",
+      properties: {
+        tool: { enum: [...GEMINI_WEB_TOOLS] },
+        prompt: { type: "string" },
+        images: { type: "array", items: { type: "string" }, description: "Local input image paths to attach." },
+        path: { type: "string", description: "Local directory for generated media (defaults to gemini-media/ inside cwd)." },
+      },
+      required: ["tool", "prompt"],
+    },
+  },
+  {
+    name: "ask_gemini",
+    kind: "execute",
+    description:
+      "Ask another Gemini instance in a fresh separate chat and get its text answer. Use for a second opinion, translation, summarization, or any sub-task that does not need local tools. The sub-chat has no access to your workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Full question or task for the other Gemini instance." },
+        prompts: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 8,
+          description: "Several independent questions; each runs in its own sub-chat. Use instead of repeated ask_gemini calls.",
+        },
+        model: { type: "string", description: "Gemini model id (defaults to the current session model)." },
+        thinking: { type: "string", description: "enabled (High) | auto (account setting) | disabled (Low); default auto." },
+      },
+      required: [],
+    },
+  },
+];
+
+const GEMINI_IMAGE_SPEC: ToolSpec = {
+  name: "generate_image",
+  kind: "execute",
+  description:
+    "Create a NEW image or an edited copy with Gemini's image generation (never use it just to view an image; use read_file) inside the current chat, then download it to a local file. Use for pictures, illustrations, diagrams, mockups, and for editing existing images (pass them via images). Returns local file paths. Takes up to a minute or two.",
+  parameters: {
+    type: "object",
+    properties: {
+      prompt: { type: "string", description: "Detailed image description or edit instruction (any language)." },
+      size: { type: "string", description: "Aspect ratio such as 1:1, 3:4, 4:3, 16:9, 9:16 (optional)." },
+      images: { type: "array", items: { type: "string" }, description: "Input images to edit: local file paths or http(s) URLs." },
+      path: { type: "string", description: "Local directory or .png file path to save into (defaults to gemini-images/ inside cwd)." },
+    },
+    required: ["prompt"],
+  },
+};
+
+/** The built-in tools of the provider this process runs. */
+export function builtinToolSpecs(): ToolSpec[] {
+  if (currentProvider() !== "gemini") return BUILTIN_TOOL_SPECS;
+  const tools = BUILTIN_TOOL_SPECS
+    .filter((t) => !QWEN_ONLY_TOOLS.has(t.name))
+    .map((t) => (t.name === "generate_image" ? GEMINI_IMAGE_SPEC : t));
+  return [...tools, ...GEMINI_TOOL_SPECS, ...GEMINI_ACCOUNT_TOOL_SPECS];
+}
+
 export function getToolSpec(name: string): ToolSpec | undefined {
-  return BUILTIN_TOOL_SPECS.find((t) => t.name === name);
+  return builtinToolSpecs().find((t) => t.name === name);
+}
+
+/** The web address of a chat on the backend's service. */
+function chatLink(backend: QwenBackend, chatId: string): string {
+  return backend.chatUrl?.(chatId) ?? `https://chat.qwen.ai/c/${chatId}`;
 }
 
 export function resolvePathInCwd(cwd: string, targetPath?: string): string {
@@ -1302,11 +1380,11 @@ async function generateImageTool(
 
   try {
     const files = await collectInputImages(cwd, args.images, backend, combined);
-    const imageSize = resolveImageSize(
-      imageModel,
-      typeof args.size === "string" && args.size.trim() ? args.size.trim() : undefined,
-      files.length > 0,
-    );
+    const requestedSize = typeof args.size === "string" && args.size.trim() ? args.size.trim() : undefined;
+    // Gemini takes the aspect ratio as part of the prompt, and only when asked for.
+    const imageSize = backend.provider === "gemini"
+      ? requestedSize ?? ""
+      : resolveImageSize(imageModel, requestedSize, files.length > 0);
     const chatType = files.length > 0 ? "image_edit" : "t2i";
     const reuseSessionChat = Boolean(context?.chatId);
     let chatId = context?.chatId;
@@ -1353,12 +1431,15 @@ async function generateImageTool(
 
     const rawPath = typeof args.path === "string" ? args.path.trim() : "";
     const looksLikeFile = /\.(png|jpe?g|webp)$/i.test(rawPath);
-    const targetDir = rawPath && !looksLikeFile ? resolvePathInCwd(cwd, rawPath) : path.join(cwd, "qwen-images");
+    const defaultDir = backend.provider === "gemini" ? "gemini-images" : "qwen-images";
+    const targetDir = rawPath && !looksLikeFile ? resolvePathInCwd(cwd, rawPath) : path.join(cwd, defaultDir);
     const stamp = Date.now();
     const locations: ToolLocation[] = [];
     const lines: string[] = [
-      `${files.length > 0 ? "Edited" : "Generated"} ${urls.length} image(s) with ${imageModel} (size ${imageSize}${files.length > 0 ? `, ${files.length} input image(s)` : ""}).`,
-      `Chat: https://chat.qwen.ai/c/${chatId}`,
+      backend.provider === "gemini"
+        ? `${files.length > 0 ? "Edited" : "Generated"} ${urls.length} image(s) with Gemini${files.length > 0 ? ` from ${files.length} input image(s)` : ""}.`
+        : `${files.length > 0 ? "Edited" : "Generated"} ${urls.length} image(s) with ${imageModel} (size ${imageSize}${files.length > 0 ? `, ${files.length} input image(s)` : ""}).`,
+      `Chat: ${chatLink(backend, res.chatId || chatId)}`,
     ];
 
     for (let i = 0; i < urls.length; i += 1) {
@@ -1431,11 +1512,13 @@ async function askQwenTool(
         {},
         combined,
       );
+      // Some services name the chat only with its first reply.
+      if (res.chatId && res.chatId !== chatId) context?.onChatCreated?.(res.chatId);
       if (res.aborted || combined.aborted) {
-        return { ok: false, output: "ask_qwen cancelled or timed out (180s)." };
+        return { ok: false, output: "The sub-chat was cancelled or timed out (180s)." };
       }
       const answer = res.answer.trim() || "(empty response)";
-      return { ok: true, output: `${answer}\n\n[sub-chat: https://chat.qwen.ai/c/${chatId}, model: ${model}]` };
+      return { ok: true, output: `${answer}\n\n[sub-chat: ${chatLink(backend, res.chatId || chatId)}, model: ${model}]` };
     } catch (err) {
       return { ok: false, output: `ask_qwen failed: ${(err as Error).message}` };
     }
@@ -1459,6 +1542,86 @@ async function askQwenTool(
 
 const ASK_QWEN_MAX_PROMPTS = 8;
 const ASK_QWEN_CONCURRENCY = 3;
+
+/** The file extension of downloaded media, from its first bytes. */
+function mediaExtension(buf: Buffer): string {
+  const head = buf.subarray(0, 12);
+  if (head[0] === 0x89 && head.toString("latin1", 1, 4) === "PNG") return ".png";
+  if (head[0] === 0xff && head[1] === 0xd8) return ".jpg";
+  if (head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WEBP") return ".webp";
+  if (head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WAVE") return ".wav";
+  if (head.toString("latin1", 4, 8) === "ftyp") return ".mp4";
+  if (head.toString("latin1", 0, 3) === "ID3" || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) return ".mp3";
+  return ".bin";
+}
+
+/** gemini_web: one of the Gemini web app's tools for a turn of the current chat. */
+async function geminiWebTool(
+  cwd: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  context?: ToolExecutionContext,
+): Promise<ToolExecutionResult> {
+  const tool = String(args.tool ?? "");
+  if (!(GEMINI_WEB_TOOLS as readonly string[]).includes(tool)) {
+    return { ok: false, output: `Error: tool must be one of ${GEMINI_WEB_TOOLS.join(", ")}.` };
+  }
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (!prompt) return { ok: false, output: "Error: 'prompt' is required." };
+  const backend = context?.backend;
+  if (!backend || backend.provider !== "gemini" || !context.chatId) {
+    return { ok: false, output: "gemini_web needs an active Gemini Web chat." };
+  }
+  const long = tool === "deep_research" || tool === "video" || tool === "music";
+  const combined = combineWithTimeout(signal, long ? 30 * 60_000 : 300_000);
+  try {
+    const files = await collectInputImages(cwd, args.images, backend, combined);
+    let advanced: string | undefined;
+    const res = await backend.streamTurn({
+      chatId: context.chatId,
+      parentId: context.parentId ?? null,
+      model: context.model ?? getDefaultModelId(),
+      content: prompt,
+      thinking: "auto",
+      autoSearch: tool === "search",
+      webTool: tool,
+      files: files.length ? files : undefined,
+    }, {
+      onResponseCreated: ({ responseId }) => {
+        advanced = responseId;
+        context.onWebTurn?.(responseId);
+      },
+    }, combined);
+    if (res.responseId && res.responseId !== advanced) context.onWebTurn?.(res.responseId);
+    if (res.aborted || combined.aborted) {
+      return { ok: false, output: `gemini_web ${tool} was cancelled or timed out.` };
+    }
+    const lines = [res.answer.trim() || "(no text in the reply)"];
+    const locations: ToolLocation[] = [];
+    const media = res.images ?? [];
+    if (media.length && backend.downloadImage) {
+      const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+      const dir = rawPath ? resolvePathInCwd(cwd, rawPath) : path.join(cwd, "gemini-media");
+      lines.push("", "Generated media:");
+      for (const [i, url] of media.entries()) {
+        try {
+          const buf = await backend.downloadImage(url);
+          const file = path.join(dir, `${tool}-${Date.now()}-${i + 1}${mediaExtension(buf)}`);
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(file, buf);
+          locations.push({ path: file });
+          lines.push(`${i + 1}. ${file}`);
+        } catch {
+          lines.push(`${i + 1}. ${url} (download failed)`);
+        }
+      }
+    }
+    lines.push("", `[chat: ${chatLink(backend, res.chatId || context.chatId)}]`);
+    return { ok: true, output: lines.join("\n"), locations: locations.length ? locations : undefined };
+  } catch (err) {
+    return { ok: false, output: `gemini_web ${tool} failed: ${(err as Error).message}` };
+  }
+}
 
 async function runWebTool(
   cwd: string,
@@ -1560,7 +1723,13 @@ export async function executeBuiltinTool(
       case "generate_image":
         return await generateImageTool(cwd, args, signal, context);
       case "ask_qwen":
+      case "ask_gemini":
         return await askQwenTool(args, signal, context);
+      case "gemini_web":
+        return await geminiWebTool(cwd, args, signal, context);
+      case "gemini_chats":
+      case "gemini_account":
+        return await executeGeminiAccountTool(name, args, signal, context);
       case "web_fetch":
         return await webFetchTool(args, context?.backend, signal);
       case "browser":
@@ -1574,7 +1743,7 @@ export async function executeBuiltinTool(
       default:
         return {
           ok: false,
-          output: `Error: unknown tool '${name}'. Available tools: ${BUILTIN_TOOL_SPECS.map((t) => t.name).join(", ")}.`,
+          output: `Error: unknown tool '${name}'. Available tools: ${builtinToolSpecs().map((t) => t.name).join(", ")}.`,
         };
     }
   } catch (err) {

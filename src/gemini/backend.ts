@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { acquireBrowser, type AcquiredBrowser } from "../browser/broker.js";
+import { touchBrowserActivity } from "../browser/activity.js";
+import { ensureHelperDaemon } from "../browser/daemon.js";
 import {
   BrowserTabRegistry,
   findSessionTab,
@@ -11,17 +13,33 @@ import {
   type BrowserActionResult,
 } from "../qwen/browser-tool.js";
 import { currentAccount, getHarnessPaths, type QwenModelInfo } from "../config.js";
-import { AuthRequiredError, QwenApiError } from "../errors.js";
+import { AuthRequiredError, QWEN_LIMIT_REACHED_PREFIX, QwenApiError } from "../errors.js";
+import { saveLimitsCache, type QwenUsageLimits } from "../qwen/limits.js";
+import { geminiLimitReached, parseGeminiUsage, usageQueryPath } from "./limits.js";
 import type {
   QwenAuthStatus,
   QwenBackend,
+  QwenChatHistory,
+  QwenChatHistoryOptions,
+  QwenChatSummary,
   QwenChatType,
   QwenStreamCallbacks,
   QwenStreamTurnParams,
   QwenTurnResult,
+  QwenUploadedFile,
 } from "../qwen/protocol.js";
-import { GeminiReplyStream, isCannedReply, type GeminiReplyFrame } from "./frames.js";
+import { GeminiReplyStream, isCannedReply, stripImagePlaceholders, type GeminiReplyFrame } from "./frames.js";
 import { GEMINI_DEFAULT_MODEL, GEMINI_MODELS, geminiModelInfos } from "./models.js";
+import {
+  batchRequestBody,
+  chatListRequest,
+  chatReadRequest,
+  chatUpdateRequest,
+  parseBatchResponse,
+  parseChatHistory,
+  parseChatList,
+  RPC,
+} from "./rpc.js";
 
 export { GEMINI_DEFAULT_MODEL, GEMINI_MODELS } from "./models.js";
 
@@ -31,7 +49,7 @@ export const GEMINI_ORIGIN = "https://gemini.google.com";
 const NEW_CHAT_PREFIX = "new:";
 
 /** Tools that need a Qwen Web account; a Gemini session does not offer them. */
-const QWEN_ONLY_TOOLS = ["qwen_web", "generate_image", "ask_qwen", "qwen_account", "qwen_projects"];
+const QWEN_ONLY_TOOLS = ["qwen_web", "ask_qwen", "qwen_account", "qwen_projects", "qwen_chats"];
 
 /** The harness marks its own gemini.google.com tab with this window.name. */
 const HARNESS_TAB_NAME = "gemini-web-harness";
@@ -46,12 +64,26 @@ const FIND = {
   stop: `[...document.querySelectorAll('button')].find(b => /^(stop response|остановить)/i.test(b.getAttribute('aria-label') || ''))`,
   picker: `[...document.querySelectorAll('button')].find(b => /mode picker|выбор режима/i.test(b.getAttribute('aria-label') || ''))`,
   upsell: `[...document.querySelectorAll('[role="dialog"], mat-dialog-container')].find(d => /unlock more models|upgrade/i.test(d.innerText || ''))`,
+  tools: `[...document.querySelectorAll('button')].find(b => /^upload (&|and) tools|^загрузка/i.test(b.getAttribute('aria-label') || ''))`,
+  uploadItem: `[...document.querySelectorAll('[role="menuitem"]')].find(el => /^(upload files|загрузить файлы)/i.test((el.innerText || el.getAttribute('aria-label') || '').trim()))`,
 } as const;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** No reply data for this long while the page still shows the reply as running. */
 const STALL_MS = 90_000;
+/** Deep Research, video and music work quietly for minutes. */
+const LONG_STALL_MS = 15 * 60_000;
+
+/** The composer tools gemini_web switches on, by their menu labels. */
+const WEB_TOOLS: Record<string, RegExp> = {
+  search: /search google|поиск в google/i,
+  deep_research: /deep research/i,
+  canvas: /\bcanvas\b/i,
+  video: /create video|создать видео/i,
+  music: /create music|создать музыку/i,
+  learning: /guided learning/i,
+};
 /** No reply at all for this long after sending. */
 const NO_START_MS = 45_000;
 
@@ -100,6 +132,10 @@ export class GeminiBackend implements QwenBackend {
   readonly provider = "gemini" as const;
   readonly account: string;
   readonly excludedTools: ReadonlySet<string> = new Set(QWEN_ONLY_TOOLS);
+  /** A Gemini chat only continues from its last reply. */
+  readonly canBranch = false;
+  /** Gemini Web has no chat cloning. */
+  readonly canFork = false;
 
   private readonly cdpUrl?: string;
   private acquired: AcquiredBrowser | null = null;
@@ -114,8 +150,15 @@ export class GeminiBackend implements QwenBackend {
   private queue: Promise<unknown> = Promise.resolve();
   private mouse = { x: 420 + Math.random() * 200, y: 320 + Math.random() * 120 };
   private readonly sessionTabs = new Map<string, Page>();
+  /** The thinking level last set in the picker. */
+  private thinkingLevel?: "Low" | "High";
   /** The model Gemini last reported, to mention it only when it changes. */
   private lastModel?: string;
+  /** Files handed to uploadFile, attached in the composer when their turn is sent. */
+  private readonly pendingFiles = new Map<string, { name: string; mime: string; data: Buffer }>();
+  /** Chat list cursors by page (page 1 has none) and the titles seen. */
+  private readonly listCursors = new Map<number, string>();
+  private readonly chatTitles = new Map<string, string>();
 
   constructor(opts?: { cdpUrl?: string; account?: string }) {
     this.cdpUrl = opts?.cdpUrl;
@@ -129,6 +172,8 @@ export class GeminiBackend implements QwenBackend {
   // ---------- browser and tab ----------
 
   private async ensureBrowser(opts?: { visible?: boolean; initialUrl?: string }): Promise<AcquiredBrowser> {
+    // The helper daemon closes the harness Chrome after it has been idle.
+    touchBrowserActivity(Date.now(), this.account);
     if (this.acquired?.browser.isConnected()) return this.acquired;
     this.connecting ??= acquireBrowser({
       cdpUrl: this.cdpUrl,
@@ -143,8 +188,9 @@ export class GeminiBackend implements QwenBackend {
         this.cdp = undefined;
       });
       if (acquired.launchedNew && !opts?.visible && !showWindow()) {
-        await this.minimizeWindow(acquired).catch(() => {});
+        await this.setWindowState(acquired, "minimized").catch(() => {});
       }
+      if (acquired.launchedNew && !this.cdpUrl) void ensureHelperDaemon().catch(() => {});
       return acquired;
     }).finally(() => {
       this.connecting = undefined;
@@ -152,8 +198,8 @@ export class GeminiBackend implements QwenBackend {
     return this.connecting;
   }
 
-  /** Keeps the harness Chrome off the screen; the page still renders and gets input. */
-  private async minimizeWindow(acquired: AcquiredBrowser): Promise<void> {
+  /** Minimized keeps the harness Chrome off the screen; the page still renders and gets input. */
+  private async setWindowState(acquired: AcquiredBrowser, state: "minimized" | "normal"): Promise<void> {
     const context = acquired.browser.contexts()[0];
     const page = context?.pages()[0];
     if (!page) return;
@@ -162,7 +208,7 @@ export class GeminiBackend implements QwenBackend {
     await pageSession.detach().catch(() => {});
     const browserSession = await acquired.browser.newBrowserCDPSession();
     const { windowId } = await browserSession.send("Browser.getWindowForTarget", { targetId: targetInfo.targetId });
-    await browserSession.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
+    await browserSession.send("Browser.setWindowBounds", { windowId, bounds: { windowState: state } });
     await browserSession.detach().catch(() => {});
   }
 
@@ -177,6 +223,7 @@ export class GeminiBackend implements QwenBackend {
 
   /** The harness's gemini.google.com tab, with focus emulation and network observation. */
   private async ensurePage(): Promise<{ page: Page; cdp: CDPSession }> {
+    touchBrowserActivity(Date.now(), this.account);
     if (this.page && !this.page.isClosed() && this.cdp) return { page: this.page, cdp: this.cdp };
     const acquired = await this.ensureBrowser();
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
@@ -343,6 +390,37 @@ export class GeminiBackend implements QwenBackend {
     throw new QwenApiError(`Gemini Web: could not switch the model to ${model.name}.`);
   }
 
+  /**
+   * Sets the picker's thinking level: "disabled" is Low, "enabled" is High and
+   * "auto" keeps the account's own setting. Applied once per backend.
+   */
+  private async selectThinking(cdp: CDPSession, page: Page, thinking: QwenStreamTurnParams["thinking"]): Promise<void> {
+    const level = thinking === "disabled" ? "Low" : thinking === "enabled" ? "High" : undefined;
+    if (!level || this.thinkingLevel === level) return;
+    await this.click(cdp, page, FIND.picker, "the model picker");
+    const submenu = `[...document.querySelectorAll('[role="menuitem"]')].find(el => /thinking level|уровень/i.test(el.innerText || ''))`;
+    if (!(await this.waitFor(page, submenu, 3_000))) {
+      // This model or account has no thinking levels.
+      await page.keyboard.press("Escape").catch(() => {});
+      this.thinkingLevel = level;
+      return;
+    }
+    await this.click(cdp, page, submenu, "the thinking level menu");
+    const item = `[...document.querySelectorAll('[role="menuitemradio"]')].find(el => /\\b${level}\\b/i.test(el.innerText || ''))`;
+    if (await this.waitFor(page, item, 3_000)) {
+      const state = await page.evaluate(`(() => { const el = ${item}; return { checked: el.getAttribute('aria-checked') === 'true', disabled: el.getAttribute('aria-disabled') === 'true' }; })()`) as { checked: boolean; disabled: boolean };
+      if (!state.checked && !state.disabled) await this.click(cdp, page, item, `thinking level ${level}`);
+    }
+    await sleep(300);
+    // The picker stays open after a submenu choice.
+    if (await page.evaluate(`!!document.querySelector('[role="menuitemradio"]')`).catch(() => false)) {
+      await page.keyboard.press("Escape").catch(() => {});
+      await sleep(150);
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+    this.thinkingLevel = level;
+  }
+
   // ---------- QwenBackend ----------
 
   async checkAuthStatus(): Promise<QwenAuthStatus> {
@@ -365,9 +443,34 @@ export class GeminiBackend implements QwenBackend {
     const acquired = await this.ensureBrowser({ visible: true, initialUrl: url });
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
     const page = context.pages().find((p) => !p.isClosed()) ?? await context.newPage();
-    if (!/accounts\.google\.com|gemini\.google\.com/.test(page.url())) await page.goto(url).catch(() => {});
+    if (!/accounts\.google\.com/.test(page.url())) await page.goto(url).catch(() => {});
+    // A Chrome the harness started earlier is minimized: bring its window back.
+    await this.setWindowState(acquired, "normal").catch(() => {});
     await page.bringToFront().catch(() => {});
     return { url };
+  }
+
+  /**
+   * Waits until a gemini.google.com tab shows a signed-in account (the sign-in
+   * page continues there), then minimizes the window again. Opens no tabs.
+   */
+  async waitForSignIn(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await sleep(2000);
+      const acquired = this.acquired;
+      if (!acquired?.browser.isConnected()) continue;
+      for (const page of acquired.browser.contexts()[0]?.pages() ?? []) {
+        if (page.isClosed() || !page.url().startsWith(GEMINI_ORIGIN)) continue;
+        const signedIn = await page.evaluate(() =>
+          Boolean(document.querySelector('a[aria-label^="Google Account"], a[aria-label^="Аккаунт Google"]'))).catch(() => false);
+        if (signedIn) {
+          if (!showWindow()) await this.setWindowState(acquired, "minimized").catch(() => {});
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   async listModels(): Promise<QwenModelInfo[]> {
@@ -375,7 +478,7 @@ export class GeminiBackend implements QwenBackend {
   }
 
   async createChat(_modelId: string, chatType: QwenChatType = "t2t"): Promise<string> {
-    if (chatType !== "t2t") throw new QwenApiError(`Gemini Web: ${chatType} chats are not supported yet.`);
+    if (!["t2t", "t2i", "image_edit"].includes(chatType)) throw new QwenApiError(`Gemini Web: ${chatType} chats are not supported.`);
     // Gemini creates the conversation with its first message.
     return `${NEW_CHAT_PREFIX}${randomUUID()}`;
   }
@@ -389,8 +492,9 @@ export class GeminiBackend implements QwenBackend {
 
   private async streamTurnOnce(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {
     signal?.throwIfAborted();
-    if (params.files?.length) throw new QwenApiError("Gemini Web: file attachments are not supported yet.");
-    if (params.chatType && params.chatType !== "t2t") throw new QwenApiError(`Gemini Web: ${params.chatType} is not supported yet.`);
+    if (params.chatType && !["t2t", "t2i", "image_edit"].includes(params.chatType)) {
+      throw new QwenApiError(`Gemini Web: ${params.chatType} is not supported.`);
+    }
     const { page, cdp } = await this.ensurePage();
     let chatId = params.chatId;
     // Gemini Web sometimes stalls on a reply, which its own page recovers from
@@ -417,6 +521,7 @@ export class GeminiBackend implements QwenBackend {
   ): Promise<QwenTurnResult> {
     await this.openChat(page, params.chatId);
     await this.selectModel(cdp, page, params.model);
+    await this.selectThinking(cdp, page, params.thinking);
     signal?.throwIfAborted();
 
     let wake: () => void = () => {};
@@ -428,22 +533,61 @@ export class GeminiBackend implements QwenBackend {
       onFrames: () => wake(),
     };
 
+    const attachments = this.takeFiles(params);
+    if (attachments.length) await this.attachFiles(cdp, page, attachments);
+    const imageTurn = params.chatType === "t2i" || params.chatType === "image_edit";
+    if (imageTurn) await this.enableTool(cdp, page, /create image|создать изображение/i);
+    if (params.webTool) {
+      const tool = WEB_TOOLS[params.webTool];
+      if (!tool) throw new QwenApiError(`Unknown Gemini web tool "${params.webTool}".`);
+      await this.enableTool(cdp, page, tool);
+    }
+    const content = imageTurn && params.imageSize && /^\d+:\d+$/.test(params.imageSize)
+      ? `${params.content}\n\nAspect ratio: ${params.imageSize}.`
+      : params.content;
+
     // Type the prompt: click into the composer, insert the text, click send.
     await this.click(cdp, page, `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`, "the prompt box");
     await sleep(150);
-    await cdp.send("Input.insertText", { text: params.content });
+    await cdp.send("Input.insertText", { text: content });
     if (!(await this.composerText(page)).trim()) {
       throw new QwenApiError("Gemini Web: the prompt did not reach the composer.");
     }
     if (!(await this.waitFor(page, FIND.send, 5_000))) throw new QwenApiError("Gemini Web: the send button did not appear.");
     await sleep(250 + Math.random() * 350);
+    const stallMs = params.webTool && ["deep_research", "video", "music"].includes(params.webTool) ? LONG_STALL_MS : STALL_MS;
     this.turn = turn;
     try {
       await this.click(cdp, page, FIND.send, "the send button");
-      return await this.collectReply(page, turn, params, callbacks, signal, (fn) => { wake = fn; });
+      const first = await this.collectReply(page, turn, params, callbacks, signal, (fn) => { wake = fn; }, stallMs);
+      if (params.webTool !== "deep_research" || first.aborted) return first;
+      return await this.startResearch(page, cdp, params, callbacks, signal, first);
     } finally {
       this.turn = undefined;
     }
+  }
+
+  /**
+   * Deep Research first replies with a plan and waits for "Start research";
+   * this starts it and collects the report.
+   */
+  private async startResearch(
+    page: Page,
+    cdp: CDPSession,
+    params: QwenStreamTurnParams,
+    callbacks: QwenStreamCallbacks,
+    signal: AbortSignal | undefined,
+    plan: QwenTurnResult,
+  ): Promise<QwenTurnResult> {
+    const start = `[...document.querySelectorAll('button')].filter(b => /start research|начать исследование/i.test(b.innerText || b.getAttribute('aria-label') || '')).pop()`;
+    if (!(await this.waitFor(page, start, 15_000))) return plan;
+    callbacks.onNotice?.("Deep Research plan ready; starting the research (this takes several minutes).");
+    let wake: () => void = () => {};
+    const turn: TurnState = { startedAt: Date.now(), lastDataAt: Date.now(), started: false, frames: [], onFrames: () => wake() };
+    this.turn = turn;
+    await this.click(cdp, page, start, "Start research");
+    const report = await this.collectReply(page, turn, { ...params, chatId: plan.chatId }, callbacks, signal, (fn) => { wake = fn; }, LONG_STALL_MS);
+    return { ...report, thought: `${plan.thought}${report.thought}`, answer: report.answer || plan.answer };
   }
 
   private async collectReply(
@@ -453,12 +597,14 @@ export class GeminiBackend implements QwenBackend {
     callbacks: QwenStreamCallbacks,
     signal: AbortSignal | undefined,
     setWake: (fn: () => void) => void,
+    stallMs = STALL_MS,
   ): Promise<QwenTurnResult> {
     let conversationId: string | undefined;
     let responseId: string | undefined;
     let text = "";
     let thought = "";
     let model: string | undefined;
+    let images: string[] = [];
     let done = false;
     let announced = false;
     let lastTitle: string | undefined;
@@ -483,6 +629,7 @@ export class GeminiBackend implements QwenBackend {
           if (frame.text.startsWith(text)) callbacks.onTextDelta?.(frame.text.slice(text.length));
           text = frame.text;
         }
+        if (frame.images?.length) images = frame.images;
         if (frame.done) done = true;
       }
     };
@@ -505,6 +652,8 @@ export class GeminiBackend implements QwenBackend {
         if (done) break;
         const quiet = Date.now() - turn.lastDataAt;
         if (!turn.started && quiet > NO_START_MS) {
+          const limit = await this.limitError();
+          if (limit) throw limit;
           throw new GeminiStallError(`Gemini Web did not start a reply within ${NO_START_MS / 1000}s. If it keeps happening, look at the page: run \`gemini-web login\`.`);
         }
         if (turn.started && quiet > 3_000 && text) {
@@ -512,8 +661,8 @@ export class GeminiBackend implements QwenBackend {
           const busy = await page.evaluate(`!!(${FIND.stop})`).catch(() => true);
           if (!busy) break;
         }
-        if (turn.started && quiet > STALL_MS) {
-          throw new GeminiStallError(`Gemini Web stopped sending the reply (no data for ${STALL_MS / 1000}s).`, conversationId);
+        if (turn.started && quiet > stallMs) {
+          throw new GeminiStallError(`Gemini Web stopped sending the reply (no data for ${stallMs / 1000}s).`, conversationId);
         }
         if (Date.now() > hardDeadline) throw new QwenApiError("Gemini Web reply took longer than 15 minutes.");
       }
@@ -522,6 +671,10 @@ export class GeminiBackend implements QwenBackend {
     }
     // The chat title and other trailing frames follow the reply; they are not needed.
     if (responseId) this.finishedResponses.add(responseId);
+    if (!text.trim() || isCannedReply(text)) {
+      const limit = await this.limitError();
+      if (limit) throw limit;
+    }
     if (isCannedReply(text)) {
       callbacks.onNotice?.(
         `Gemini answered with a stock refusal (${JSON.stringify(text.trim().slice(0, 80))}). ` +
@@ -530,7 +683,211 @@ export class GeminiBackend implements QwenBackend {
     }
     if (model && model !== this.lastModel) callbacks.onNotice?.(`Gemini model: ${model}`);
     this.lastModel = model ?? this.lastModel;
-    return { chatId: conversationId ?? params.chatId, responseId, thought, answer: text };
+    const answer = images.length ? stripImagePlaceholders(text) : text;
+    return { chatId: conversationId ?? params.chatId, responseId, thought, answer, ...(images.length ? { images } : {}) };
+  }
+
+  // ---------- limits ----------
+
+  /** The 5-hour and weekly usage windows (also cached for T3 Code's usage bars). */
+  async getUsageLimits(signal?: AbortSignal): Promise<QwenUsageLimits> {
+    signal?.throwIfAborted();
+    const { page } = await this.ensurePage();
+    const res = await page.evaluate(async (url) => {
+      const r = await fetch(url, { credentials: "include", headers: { "x-same-domain": "1" } });
+      return { status: r.status, text: await r.text() };
+    }, usageQueryPath());
+    if (res.status !== 200) throw new QwenApiError(`Gemini Web usage query failed: HTTP ${res.status}.`, { status: res.status });
+    let json: unknown;
+    try {
+      json = JSON.parse(res.text.replace(/^\)\]\}'\s*/, ""));
+    } catch {
+      throw new QwenApiError("Gemini Web usage query returned something other than JSON.");
+    }
+    const limits = parseGeminiUsage(json);
+    if (limits.pools.length) {
+      try {
+        saveLimitsCache(limits, Date.now(), this.account);
+      } catch {
+        // the cache is best effort
+      }
+    }
+    return limits;
+  }
+
+  /** After a reply without content, tells a used-up limit apart from a refusal. */
+  private async limitError(): Promise<QwenApiError | undefined> {
+    const limits = await this.getUsageLimits().catch(() => undefined);
+    const reason = limits && geminiLimitReached(limits);
+    return reason ? new QwenApiError(`${QWEN_LIMIT_REACHED_PREFIX} ${reason}`) : undefined;
+  }
+
+  // ---------- chats (batchexecute) ----------
+
+  /** Calls one of the web app's batchexecute RPCs from the Gemini tab. */
+  private async rpc(rpcId: string, payload: unknown, signal?: AbortSignal): Promise<unknown> {
+    signal?.throwIfAborted();
+    const { page } = await this.ensurePage();
+    if (!page.url().startsWith(GEMINI_ORIGIN)) throw new AuthRequiredError(signInMessage());
+    const res = await page.evaluate(async ({ rpcId: id, body }) => {
+      const w = (window as unknown as { WIZ_global_data?: Record<string, string> }).WIZ_global_data ?? {};
+      if (!w.SNlM0e) return { status: 401, text: "" };
+      const query = new URLSearchParams({
+        rpcids: id,
+        "source-path": location.pathname,
+        bl: w.cfb2h ?? "",
+        "f.sid": w.FdrFJe ?? "",
+        hl: document.documentElement.lang || "en",
+        _reqid: String(100000 + Math.floor(Math.random() * 900000)),
+        rt: "c",
+      });
+      const form = new URLSearchParams({ "f.req": body, at: w.SNlM0e });
+      const r = await fetch(`/_/BardChatUi/data/batchexecute?${query}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8", "x-same-domain": "1" },
+        body: form.toString(),
+      });
+      return { status: r.status, text: await r.text() };
+    }, { rpcId, body: batchRequestBody(rpcId, payload) });
+    if (res.status === 401) throw new AuthRequiredError(signInMessage());
+    if (res.status !== 200) throw new QwenApiError(`Gemini Web ${rpcId} failed: HTTP ${res.status}.`, { status: res.status });
+    return parseBatchResponse(res.text, rpcId);
+  }
+
+  async listChats(opts?: { page?: number; signal?: AbortSignal }): Promise<QwenChatSummary[]> {
+    const page = Math.max(1, Math.floor(opts?.page ?? 1));
+    const pageSize = 30;
+    let chats: QwenChatSummary[] = [];
+    // Pages are reached through the cursors of the pages before them.
+    for (let p = 1; p <= page; p++) {
+      const cursor = p === 1 ? undefined : this.listCursors.get(p);
+      if (p > 1 && !cursor) return [];
+      if (p < page && this.listCursors.has(p + 1)) continue;
+      const result = parseChatList(await this.rpc(RPC.listChats, chatListRequest(pageSize, cursor), opts?.signal));
+      if (result.next) this.listCursors.set(p + 1, result.next);
+      chats = result.chats;
+    }
+    for (const chat of chats) this.chatTitles.set(chat.id, chat.title);
+    return chats;
+  }
+
+  async getChatHistory(chatId: string, opts?: QwenChatHistoryOptions): Promise<QwenChatHistory> {
+    if (!chatId.startsWith("c_")) throw new QwenApiError(`Not a Gemini chat id: ${chatId} (Gemini chat ids start with c_).`);
+    const turns = Math.max(1, Math.min(50, opts?.turns ?? 10));
+    const payload = await this.rpc(RPC.readChat, chatReadRequest(chatId, turns, opts?.olderCursor));
+    if (!this.chatTitles.has(chatId)) await this.listChats().catch(() => []);
+    const history = parseChatHistory(chatId, payload, this.chatTitles.get(chatId) ?? "");
+    if (history.messages.length === 0 && !opts?.olderCursor) throw new QwenApiError(`Gemini chat ${chatId} was not found.`);
+    return history;
+  }
+
+  /** Renames a chat, or pins or unpins it (keeping its title). */
+  async updateChat(chatId: string, change: { title?: string; pinned?: boolean }, signal?: AbortSignal): Promise<void> {
+    if (!chatId.startsWith("c_")) throw new QwenApiError(`Not a Gemini chat id: ${chatId}.`);
+    let title = change.title ?? this.chatTitles.get(chatId);
+    if (title === undefined) {
+      for (let page = 1; page <= 5 && title === undefined; page++) {
+        const chats = await this.listChats({ page, signal });
+        if (chats.length === 0) break;
+        title = this.chatTitles.get(chatId);
+      }
+    }
+    if (title === undefined) throw new QwenApiError(`Gemini chat ${chatId} was not found in the chat list.`);
+    await this.rpc(RPC.updateChat, chatUpdateRequest(chatId, title, change.pinned), signal);
+    this.chatTitles.set(chatId, title);
+  }
+
+  async deleteChat(chatId: string, signal?: AbortSignal): Promise<void> {
+    // A chat that never got its first reply does not exist on Gemini.
+    if (!chatId.startsWith("c_")) return;
+    await this.rpc(RPC.deleteChat, [chatId], signal);
+    await this.rpc(RPC.deleteChatActivity, [chatId, [1, null, 0, 1]], signal).catch(() => {});
+    this.chatTitles.delete(chatId);
+  }
+
+  // ---------- files and images ----------
+
+  /**
+   * Keeps a file for the next turn that lists it: Gemini Web uploads files from
+   * the composer, so the upload happens when the turn is sent.
+   */
+  async uploadFile(file: { name: string; mime: string; data: Buffer; signal?: AbortSignal }): Promise<QwenUploadedFile> {
+    const id = `gemini-file:${randomUUID()}`;
+    this.pendingFiles.set(id, { name: file.name, mime: file.mime, data: file.data });
+    return { id, url: id, name: file.name, fileType: file.mime, size: file.data.length };
+  }
+
+  private takeFiles(params: QwenStreamTurnParams): Array<{ name: string; mime: string; data: Buffer }> {
+    const out: Array<{ name: string; mime: string; data: Buffer }> = [];
+    for (const f of params.files ?? []) {
+      const key = f.id && this.pendingFiles.has(f.id) ? f.id : f.url;
+      const file = this.pendingFiles.get(key);
+      if (!file) throw new QwenApiError(`Gemini Web: the file ${f.name} was not prepared in this process; attach it again.`);
+      out.push(file);
+    }
+    return out;
+  }
+
+  /** Attaches files through the composer's upload menu and waits for the uploads. */
+  private async attachFiles(cdp: CDPSession, page: Page, files: Array<{ name: string; mime: string; data: Buffer }>): Promise<void> {
+    const chooser = page.waitForEvent("filechooser", { timeout: 10_000 });
+    await this.click(cdp, page, FIND.tools, "the upload menu");
+    if (!(await this.waitFor(page, FIND.uploadItem, 4_000))) {
+      await page.keyboard.press("Escape").catch(() => {});
+      throw new QwenApiError("Gemini Web: this account cannot upload files here (no Upload files item).");
+    }
+    await this.click(cdp, page, FIND.uploadItem, "Upload files");
+    const fileChooser = await chooser.catch(() => undefined);
+    if (!fileChooser) throw new QwenApiError("Gemini Web: the file picker did not open.");
+    await fileChooser.setFiles(files.map((f) => ({ name: f.name, mimeType: f.mime, buffer: f.data })));
+    // A one-time notice about uploads may ask for consent.
+    await sleep(800);
+    await page.evaluate(`(() => { const b = [...document.querySelectorAll('[role="dialog"] button, mat-dialog-container button')].find(x => /^(agree|i agree|got it|continue|accept|ok)$/i.test(x.innerText.trim())); b && b.click(); })()`).catch(() => {});
+    // Uploads show progress in the composer; sending waits until they are done.
+    const busy = `!!document.querySelector('input-area-v2 [role="progressbar"], .input-area [role="progressbar"], uploader-file-preview mat-progress-spinner, [data-test-id="file-upload-progress"]')`;
+    const deadline = Date.now() + 120_000;
+    await sleep(500);
+    while (Date.now() < deadline && await page.evaluate(busy).catch(() => false)) await sleep(400);
+  }
+
+  /** Turns on one of the composer's tools (Create image, Deep Research, ...). */
+  private async enableTool(cdp: CDPSession, page: Page, name: RegExp): Promise<void> {
+    const pattern = name.source.replace(/'/g, "\\'");
+    const item = `[...document.querySelectorAll('[role="menuitemcheckbox"]')].find(el => new RegExp('${pattern}', 'i').test(el.innerText || el.getAttribute('aria-label') || ''))`;
+    const chip = `[...document.querySelectorAll('button')].find(b => new RegExp('${pattern}', 'i').test(b.innerText || '') && /deselect|remove|отключ/i.test(b.getAttribute('aria-label') || ''))`;
+    if (await page.evaluate(`!!(${chip})`).catch(() => false)) return;
+    await this.click(cdp, page, FIND.tools, "the tools menu");
+    let found = await this.waitFor(page, item, 3_000);
+    if (!found) {
+      // Less common tools sit under "More tools".
+      const more = `[...document.querySelectorAll('[role="menuitem"]')].find(el => /more tools|другие инструменты/i.test(el.innerText || ''))`;
+      if (await this.waitFor(page, more, 1_500)) {
+        await this.click(cdp, page, more, "More tools");
+        found = await this.waitFor(page, item, 3_000);
+      }
+    }
+    if (!found) {
+      await page.keyboard.press("Escape").catch(() => {});
+      throw new QwenApiError(`Gemini Web: the tool ${name.source} is not available on this account.`);
+    }
+    const checked = await page.evaluate(`(${item}).getAttribute('aria-checked') === 'true'`).catch(() => false);
+    if (!checked) await this.click(cdp, page, item, name.source);
+    await sleep(400);
+    if (await page.evaluate(`!!document.querySelector('[role="menu"]')`).catch(() => false)) {
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+  }
+
+  /** Downloads a generated image with the browser's cookies (the links need the account). */
+  async downloadImage(url: string): Promise<Buffer> {
+    const acquired = await this.ensureBrowser();
+    const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
+    for (const candidate of [url, `${url}${url.includes("?") ? "&" : "?"}alr=yes`]) {
+      const res = await context.request.get(candidate, { timeout: 60_000, maxRedirects: 10 });
+      if (res.ok()) return Buffer.from(await res.body());
+    }
+    throw new QwenApiError(`Could not download the image ${url.slice(0, 80)}...`);
   }
 
   async renderPage(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number }> {

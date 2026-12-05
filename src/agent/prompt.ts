@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import type { AgentPermissionMode } from "../config.js";
-import { BUILTIN_TOOL_SPECS, type ToolSpec } from "./tools.js";
+import { builtinToolSpecs, type ToolSpec } from "./tools.js";
 import { formatInstructionFiles, loadInstructionFiles } from "./instructions.js";
 import { formatSkillsIndex, loadSkills } from "./extensions.js";
 
@@ -47,7 +47,7 @@ export function toolsForMode(
   externalTools: ToolSpec[] = [],
   excludedTools: ReadonlySet<string> = new Set(),
 ): ToolSpec[] {
-  const builtin = BUILTIN_TOOL_SPECS.filter((t) => !excludedTools.has(t.name));
+  const builtin = builtinToolSpecs().filter((t) => !excludedTools.has(t.name));
   return mode === "plan"
     ? builtin.filter((t) => t.kind === "read" || t.kind === "search" || t.kind === "think" || t.kind === "fetch")
     : [...builtin, ...externalTools];

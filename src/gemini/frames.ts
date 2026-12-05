@@ -108,6 +108,17 @@ export interface GeminiReplyFrame {
   title?: string;
   /** Set on the frame that completes the reply text. */
   done?: boolean;
+  /** Download links of images the reply generated, in order. */
+  images?: string[];
+}
+
+/** Where the reply text shows a generated image (the web app swaps in the picture). */
+const IMAGE_PLACEHOLDER = /\n?https?:\/\/googleusercontent\.com\/image_generation_content\/\d+[^\s]*\n?/g;
+const IMAGE_LINK = /https:\/\/lh3\.googleusercontent\.com\/gg(?:-dl)?\/[A-Za-z0-9_\-=]+/g;
+
+/** Reply text without the placeholders of generated images. */
+export function stripImagePlaceholders(text: string): string {
+  return text.replace(IMAGE_PLACEHOLDER, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** Decodes one base64 reply payload, or returns undefined for other messages. */
@@ -129,6 +140,9 @@ export function decodeReplyPayload(seq: number, base64: string): GeminiReplyFram
     frame.candidateId = text(at(candidate, 1)) || undefined;
     const body = at(candidate, 2);
     if (body instanceof Uint8Array) frame.text = text(at(body, 1)) ?? "";
+    // Generated images sit deep in the candidate; their download links are unique enough to find.
+    const links = [...new Set(Buffer.from(candidate).toString("latin1").match(IMAGE_LINK) ?? [])];
+    if (links.length) frame.images = links;
   }
   frame.thoughtTitle = text(at(response, 7, 6, 1)) || undefined;
   frame.model = text(fields.get(43)?.[0]) || undefined;

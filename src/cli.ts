@@ -407,14 +407,9 @@ async function loginGemini(cmdOpts: { cdp?: string; timeout: string }): Promise<
   try {
     await backend.openLoginWindow();
     console.log("Sign in to your Google account in the Chrome window. It is a separate Chrome profile used only by gemini-web.");
-    const deadline = Date.now() + Math.max(10, Number(cmdOpts.timeout) || 300) * 1000;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 3000));
-      const status = await backend.checkAuthStatus().catch(() => undefined);
-      if (status?.authenticated && !status.reason) {
-        console.log(pc.green("Signed in to Gemini Web."));
-        return;
-      }
+    if (await backend.waitForSignIn(Math.max(10, Number(cmdOpts.timeout) || 300) * 1000)) {
+      console.log(pc.green("Signed in to Gemini Web. The Chrome window is minimized again."));
+      return;
     }
     console.error(pc.red("Timed out waiting for the Google sign-in."));
     process.exitCode = 1;
@@ -432,7 +427,7 @@ async function main(): Promise<void> {
     .version("0.1.0")
     .option("-p, --print <prompt>", "Run one-shot prompt non-interactively and exit")
     .option("-m, --model <model>", "Qwen Web model id", getDefaultModelId())
-    .option("--thinking <mode>", "Thinking mode: enabled | auto | disabled", "enabled")
+    .option("--thinking <mode>", "Thinking mode: enabled | auto | disabled (Gemini: High | the account's setting | Low)", currentProvider() === "gemini" ? "auto" : "enabled")
     .option("--search", "Enable Qwen Web auto_search", false)
     .option(
       "--mode <mode>",

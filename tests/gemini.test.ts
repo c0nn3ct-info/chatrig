@@ -175,3 +175,79 @@ it("owns the chat under its real id and leaves out the tools the backend cannot 
   // ...and a call to one is refused without running it.
   expect(backend.prompts[1]).toContain("is not available with this web chat service");
 });
+
+// ---------- batchexecute RPCs, limits and tools ----------
+
+import { chatListRequest, chatUpdateRequest, parseBatchResponse, parseChatHistory, parseChatList } from "../src/gemini/rpc.js";
+import { geminiLimitReached, parseGeminiUsage } from "../src/gemini/limits.js";
+import { toT3Quota } from "../src/qwen/limits.js";
+import { builtinToolSpecs } from "../src/agent/tools.js";
+
+function batch(rpc: string, payload: unknown): string {
+  const line = JSON.stringify([["wrb.fr", rpc, JSON.stringify(payload), null, null, null, "generic"], ["di", 120]]);
+  return `)]}'\n\n${line.length}\n${line}\n25\n[["e",4,null,null,140]]\n`;
+}
+
+it("reads the chat list and a chat's turns from batchexecute responses", () => {
+  const list = parseChatList(parseBatchResponse(batch("MaZiqc", [null, "cursor-2", [
+    ["c_aaa", "First chat", true, null, null, [1796484742, 595797000], null, null, null, 1, null, null, null, null, null, null, null, null, null, null, null, "rc_1", null, null, 1],
+    ["c_bbb", "Second chat", null, null, null, [1796467662, 0]],
+  ]]), "MaZiqc"));
+  expect(list.next).toBe("cursor-2");
+  expect(list.chats).toEqual([
+    { id: "c_aaa", title: "First chat", chatType: "t2t", updatedAt: 1796484742595, pinned: true },
+    { id: "c_bbb", title: "Second chat", chatType: "t2t", updatedAt: 1796467662000, pinned: undefined },
+  ]);
+  expect(chatListRequest(30)).toEqual([30, null, [null, null, 1, null, null, null, null, null, null, 1]]);
+
+  const turn = (r: string, prompt: string, answer: string, ts: number) => [
+    ["c_aaa", r], null, [[prompt], 1, null, 1, "cf41b0e0dd7d53e5"],
+    [[["rc_" + r, [answer]]], null, null, "rc_" + r, null, null, null, null, "US", true, null, null, null, null, "cf41", null, null, "cf41", null, null, null, "4 Hydrogen"],
+    [ts, 0],
+  ];
+  // Newest turn first, as Gemini returns them.
+  const history = parseChatHistory("c_aaa", [[turn("r_2", "second?", "two", 20), turn("r_1", "first?", "one", 10)], null, null, []], "First chat");
+  expect(history.messages.map((m) => [m.role, m.content])).toEqual([["user", "first?"], ["assistant", "one"], ["user", "second?"], ["assistant", "two"]]);
+  expect(history.currentId).toBe("r_2");
+  expect(history.messages[2].parentId).toBe("r_1");
+  expect(history.models).toEqual(["4 Hydrogen"]);
+  expect(chatUpdateRequest("c_aaa", "New", true)).toEqual([null, [["title", "pinned"]], ["c_aaa", "New", 1]]);
+  expect(() => parseBatchResponse(")]}'\n\n[[\"wrb.fr\",\"GzXR5e\",null,null,null,[3],\"generic\"]]", "GzXR5e")).toThrow(/GzXR5e failed/);
+});
+
+it("maps Gemini's usage windows to limits and T3 Code usage bars", () => {
+  const usage = [{
+    data: { viewer: { if_can_see_usage_limits: { rpcs: { getUsageInfo: {
+      subscriptionTier: "TIER0",
+      pools: [
+        { poolType: "GXU_WEEKLY", percentageUsed: 0.5, remainingCredits: "6000", gxu: { windowRefreshesAt: "2026-12-12T08:47:27Z" } },
+        { poolType: "GXU_FIVE_HOURLY", percentageUsed: 0.25, remainingCredits: "450", gxu: { windowRefreshesAt: "2026-12-05T14:47:27Z" } },
+      ],
+    } } } } },
+  }];
+  const limits = parseGeminiUsage(usage);
+  expect(limits.plan?.name).toBe("Free");
+  expect(limits.pools.map((p) => [p.code, p.balance, p.total])).toEqual([["gemini_5h", 450, 600], ["gemini_weekly", 6000, 12000]]);
+  expect(geminiLimitReached(limits)).toBeUndefined();
+  const t3 = toT3Quota(limits, { service: { id: "gemini-web", name: "Gemini Web" }, now: Date.parse("2026-12-05T12:00:00Z") });
+  expect(t3.accounts[0].id).toBe("gemini-web");
+  expect(t3.accounts[0].label).toBe("Free plan");
+  expect(t3.accounts[0].windows.map((w) => [w.kind, w.label, w.usedPercent])).toEqual([
+    ["session", "5-hour window 450/600", 25],
+    ["weekly", "This week 6000/12k", 50],
+  ]);
+  const spent = parseGeminiUsage([{ data: { viewer: { if_can_see_usage_limits: { rpcs: { getUsageInfo: {
+    pools: [{ poolType: "GXU_FIVE_HOURLY", percentageUsed: 1, remainingCredits: "0", gxu: { windowRefreshesAt: "2099-01-01T00:00:00Z" } }],
+  } } } } } }]);
+  expect(geminiLimitReached(spent)).toMatch(/5-hour usage is used up/);
+});
+
+it("offers Gemini's own tools instead of Qwen Web's in a Gemini process", () => {
+  process.env.QWEN_WEB_PROVIDER = "gemini";
+  const names = builtinToolSpecs().map((t) => t.name);
+  expect(names).toEqual(expect.arrayContaining(["gemini_web", "ask_gemini", "gemini_chats", "gemini_account", "generate_image", "read_file"]));
+  expect(names).not.toEqual(expect.arrayContaining(["qwen_web"]));
+  expect(names.filter((n) => n.startsWith("qwen_") || n === "ask_qwen")).toEqual([]);
+  delete process.env.QWEN_WEB_PROVIDER;
+  expect(builtinToolSpecs().map((t) => t.name)).toContain("qwen_web");
+});

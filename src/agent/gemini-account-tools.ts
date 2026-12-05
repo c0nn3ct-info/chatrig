@@ -1,0 +1,100 @@
+import { GeminiBackend } from "../gemini/backend.js";
+import { formatLimits } from "../qwen/limits.js";
+import type { ToolExecutionContext, ToolExecutionResult, ToolSpec } from "./tools.js";
+
+// Agent tools for the user's Gemini Web account: chats and limits.
+
+export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
+  {
+    name: "gemini_chats",
+    kind: "execute",
+    description:
+      "Manage the Gemini Web chat list. Read actions: list (optionally filtered by query in titles; paginate with page), read (latest turns of a chat). " +
+      "Changes: rename, pin, unpin, delete. Use chat_id \"current\" for this chat.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { enum: ["list", "read", "rename", "pin", "unpin", "delete"] },
+        chat_id: { type: "string" },
+        query: { type: "string", description: "Text to look for in chat titles (list)." },
+        title: { type: "string", description: "New title for rename." },
+        page: { type: "integer", minimum: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "Turns to return for read (default 10)." },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "gemini_account",
+    kind: "read",
+    description:
+      "Read the Gemini Web account: limits (plan and the 5-hour and weekly usage windows; check before long or expensive work such as Deep Research or video) and models (the models this harness can pick).",
+    parameters: {
+      type: "object",
+      properties: { action: { enum: ["limits", "models"] } },
+      required: ["action"],
+    },
+  },
+];
+
+function chatIdArg(args: Record<string, unknown>, context?: ToolExecutionContext): string {
+  const raw = typeof args.chat_id === "string" ? args.chat_id.trim() : "";
+  const id = raw === "current" || !raw ? context?.chatId ?? "" : raw;
+  if (!id) throw new Error("chat_id is required.");
+  return id.startsWith("c_") ? id : `c_${id}`;
+}
+
+export async function executeGeminiAccountTool(
+  name: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  context?: ToolExecutionContext,
+): Promise<ToolExecutionResult> {
+  const backend = context?.backend;
+  if (!(backend instanceof GeminiBackend)) return { ok: false, output: `${name} requires the Gemini Web backend.` };
+  try {
+    if (name === "gemini_account") {
+      if (args.action === "models") {
+        const models = await backend.listModels();
+        return { ok: true, output: models.map((m) => `${m.id}: ${m.name}${m.description ? ` (${m.description})` : ""}`).join("\n") };
+      }
+      return { ok: true, output: formatLimits(await backend.getUsageLimits(signal)) };
+    }
+    const action = String(args.action ?? "");
+    if (action === "list") {
+      const page = typeof args.page === "number" ? args.page : 1;
+      const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+      const chats = (await backend.listChats({ page, signal })).filter((c) => !query || c.title.toLowerCase().includes(query));
+      if (chats.length === 0) return { ok: true, output: query ? `No chats on page ${page} match "${query}".` : `No chats on page ${page}.` };
+      return {
+        ok: true,
+        output: chats.map((c) => `${c.id}  ${c.pinned ? "[pinned] " : ""}${c.title}${c.updatedAt ? `  (${new Date(c.updatedAt).toISOString().slice(0, 16).replace("T", " ")})` : ""}`).join("\n"),
+      };
+    }
+    const chatId = chatIdArg(args, context);
+    if (action === "read") {
+      const limit = typeof args.limit === "number" ? args.limit : 10;
+      const history = await backend.getChatHistory(chatId, { turns: limit });
+      const body = history.messages.map((m) => `## ${m.role === "user" ? "User" : `Gemini${m.model ? ` (${m.model})` : ""}`}\n${m.content}`).join("\n\n");
+      return { ok: true, output: `${history.title || chatId} (${backend.chatUrl(chatId)})\n\n${body}` };
+    }
+    if (action === "rename") {
+      const title = typeof args.title === "string" ? args.title.trim() : "";
+      if (!title) return { ok: false, output: "title is required for rename." };
+      await backend.updateChat(chatId, { title }, signal);
+      return { ok: true, output: `Renamed ${chatId} to "${title}".` };
+    }
+    if (action === "pin" || action === "unpin") {
+      await backend.updateChat(chatId, { pinned: action === "pin" }, signal);
+      return { ok: true, output: `${action === "pin" ? "Pinned" : "Unpinned"} ${chatId}.` };
+    }
+    if (action === "delete") {
+      if (chatId === context?.chatId) return { ok: false, output: "Refusing to delete the chat this session is using." };
+      await backend.deleteChat(chatId, signal);
+      return { ok: true, output: `Deleted ${chatId}.` };
+    }
+    return { ok: false, output: `Unknown action "${action}".` };
+  } catch (err) {
+    return { ok: false, output: `${name} failed: ${(err as Error).message}` };
+  }
+}
