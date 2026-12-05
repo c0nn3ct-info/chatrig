@@ -31,7 +31,7 @@ export function formatToolsBlock(tools: ToolSpec[]): string {
 
 /** What a sub-agent's system section contains; the lead agent chooses each part. */
 export interface PreambleOptions {
-  /** AGENTS.md / CLAUDE.md and other instruction files (default true). */
+  /** AGENTS.md / QWEN.md instruction files (default true). */
   instructions?: boolean;
   /** Index of custom skills (default true). */
   skills?: boolean;

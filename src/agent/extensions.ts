@@ -3,9 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// User extensions compatible with Claude Code layouts:
-// - slash commands: Markdown prompt templates in .qwen-web/commands or .claude/commands
-// - skills: <name>/SKILL.md folders in .qwen-web/skills or .claude/skills
+// User extensions in the shared agent layouts:
+// - slash commands: Markdown prompt templates in .qwen-web/commands or .agents/commands
+// - skills: <name>/SKILL.md folders in .qwen-web/skills or .agents/skills
 // Project folders take precedence over the user's global ones.
 
 export interface CustomCommand {
@@ -29,9 +29,9 @@ function configHome(): string {
 function extensionDirs(cwd: string, kind: "commands" | "skills"): string[] {
   return [
     path.join(cwd, ".qwen-web", kind),
-    path.join(cwd, ".claude", kind),
+    path.join(cwd, ".agents", kind),
     path.join(configHome(), "qwen-web", kind),
-    path.join(os.homedir(), ".claude", kind),
+    path.join(os.homedir(), ".agents", kind),
   ];
 }
 
@@ -79,7 +79,7 @@ export function loadCustomCommands(cwd: string): CustomCommand[] {
   return [...byName.values()];
 }
 
-/** Fills $ARGUMENTS and $1..$9 the way Claude Code commands do. */
+/** Fills $ARGUMENTS (everything after the command) and $1..$9 (single arguments). */
 export function expandCustomCommand(command: CustomCommand, args: string): string {
   const parts = args.trim() ? args.trim().split(/\s+/) : [];
   let text = command.body.replace(/\$ARGUMENTS/g, args.trim()).replace(/\$([1-9])/g, (_m, n: string) => parts[Number(n) - 1] ?? "");

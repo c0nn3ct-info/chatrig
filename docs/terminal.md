@@ -56,7 +56,7 @@ Available in Toad and T3 Code.
 | `/review [branch]` | Read-only review of uncommitted changes or a branch diff |
 | `/limits`, `/usage [days]` | [Limits, usage and cost](./qwen-account.md#limits) |
 
-Custom commands from `.qwen-web/commands/` and `.claude/commands/` appear in the same list.
+Custom commands from `.qwen-web/commands/` and `.agents/commands/` appear in the same list.
 
 ## Permission modes
 

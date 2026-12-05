@@ -23,10 +23,10 @@ User-wide files live in `~/.config/qwen-web/`, project files in `.qwen-web/` at 
 
 | File | Purpose |
 | --- | --- |
-| `AGENTS.md` (also `QWEN.md`, `CLAUDE.md` in projects) | Instructions for the agent ([details](./tools-and-permissions.md#project-instructions)) |
+| `AGENTS.md` (also `QWEN.md` in projects) | Instructions for the agent ([details](./tools-and-permissions.md#project-instructions)) |
 | `settings.json` | Hooks ([details](./tools-and-permissions.md#hooks)) |
 | `permissions.json` | Saved allow and deny rules ([details](./tools-and-permissions.md#saved-rules)) |
-| `commands/*.md`, `skills/<name>/SKILL.md` | Custom slash commands and skills; `.claude/` layouts work too |
+| `commands/*.md`, `skills/<name>/SKILL.md` | Custom slash commands and skills; the shared `.agents/` layout works too |
 | `mcp.json` | MCP servers when passed with `--mcp-config` |
 
 ## MCP servers

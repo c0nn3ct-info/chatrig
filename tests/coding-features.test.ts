@@ -23,7 +23,7 @@ describe("instruction files", () => {
     const repo = tmp("qwen-instr-");
     fs.mkdirSync(path.join(repo, ".git"));
     fs.writeFileSync(path.join(repo, "AGENTS.md"), "Root rule: use pnpm.");
-    fs.symlinkSync(path.join(repo, "AGENTS.md"), path.join(repo, "CLAUDE.md"));
+    fs.symlinkSync(path.join(repo, "AGENTS.md"), path.join(repo, "QWEN.md"));
     const pkg = path.join(repo, "packages", "web");
     fs.mkdirSync(pkg, { recursive: true });
     fs.writeFileSync(path.join(pkg, "QWEN.md"), "Package rule: no default exports.");

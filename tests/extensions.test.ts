@@ -18,8 +18,8 @@ let cwd = "";
 beforeEach(() => {
   process.env.XDG_CONFIG_HOME = tmp("qwen-ext-config-");
   cwd = tmp("qwen-ext-");
-  fs.mkdirSync(path.join(cwd, ".claude", "commands"), { recursive: true });
-  fs.writeFileSync(path.join(cwd, ".claude", "commands", "fix-issue.md"),
+  fs.mkdirSync(path.join(cwd, ".agents", "commands"), { recursive: true });
+  fs.writeFileSync(path.join(cwd, ".agents", "commands", "fix-issue.md"),
     "---\ndescription: Fix a GitHub issue\nargument-hint: issue number\n---\nFix issue #$1 and explain: $ARGUMENTS");
   fs.mkdirSync(path.join(cwd, ".qwen-web", "skills", "release"), { recursive: true });
   fs.writeFileSync(path.join(cwd, ".qwen-web", "skills", "release", "SKILL.md"),
@@ -27,7 +27,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(cwd, ".qwen-web", "skills", "release", "checklist.md"), "- changelog");
 });
 
-it("expands custom commands with Claude Code placeholders", () => {
+it("expands custom commands with $ARGUMENTS and positional placeholders", () => {
   expect(expandUserCommand(cwd, "/fix-issue 42 urgent")).toEqual({
     kind: "prompt", prompt: "Fix issue #42 and explain: 42 urgent", readOnly: false, name: "fix-issue",
   });

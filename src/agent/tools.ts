@@ -213,7 +213,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
                   files: { type: "array", items: { type: "string" }, description: "Workspace files inlined verbatim: 'path' or 'path:start-end'." },
                   conversation: { enum: ["none", "summary", "recent", "full", "fork"], description: "Default none." },
                   recent_entries: { type: "integer", minimum: 1, description: "Messages for conversation recent (default 6)." },
-                  instructions: { type: "boolean", description: "Include AGENTS.md/CLAUDE.md instructions (default false)." },
+                  instructions: { type: "boolean", description: "Include the project's AGENTS.md / QWEN.md instructions (default false)." },
                   skills: { type: "boolean", description: "Include the skills index (default false)." },
                   tools: { type: "array", items: { type: "string" }, description: "Only these tools (default: all tools of the access level)." },
                   system: { type: "string", description: "Extra instructions placed in the sub-agent's system section." },

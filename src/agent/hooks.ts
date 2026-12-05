@@ -4,11 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { defaultShell } from "./sandbox.js";
 
-// Hooks in Claude Code's settings format, read from
+// Hooks in the common agent settings format, read from
 //   ~/.config/qwen-web/settings.json and <project>/.qwen-web/settings.json
 // { "hooks": { "PreToolUse": [{ "matcher": "Bash|edit_file", "hooks": [{ "type": "command", "command": "..." }] }] } }
 // A hook receives the event as JSON on stdin. Exit code 2 blocks (its stderr is
-// the reason); JSON on stdout may carry a decision the way Claude Code hooks do.
+// the reason); JSON on stdout may carry a decision ({"decision": "block", "reason": "..."}).
 
 export type HookEvent = "PreToolUse" | "PostToolUse" | "UserPromptSubmit" | "Stop";
 
@@ -25,8 +25,8 @@ interface HookMatcher {
 
 type HookConfig = Partial<Record<HookEvent, HookMatcher[]>>;
 
-/** Claude Code tool names, so hooks written for it match the same tools here. */
-const CLAUDE_TOOL_NAMES: Record<string, string> = {
+/** Common names of the same tools in other agents, so existing hook matchers keep working. */
+const TOOL_NAME_ALIASES: Record<string, string> = {
   bash: "Bash", edit_file: "Edit", write_file: "Write", read_file: "Read", glob: "Glob", grep: "Grep",
   list_dir: "LS", web_fetch: "WebFetch", agent: "Task", update_plan: "TodoWrite",
 };
@@ -55,7 +55,7 @@ function matches(matcher: string | undefined, toolName: string | undefined): boo
   if (!matcher || matcher === "*" || toolName === undefined) return true;
   try {
     const re = new RegExp(`^(?:${matcher})$`);
-    return re.test(toolName) || re.test(CLAUDE_TOOL_NAMES[toolName] ?? "");
+    return re.test(toolName) || re.test(TOOL_NAME_ALIASES[toolName] ?? "");
   } catch {
     return matcher === toolName;
   }
@@ -71,7 +71,7 @@ function runHookCommand(command: HookCommand, input: Record<string, unknown>, cw
   return new Promise((resolve) => {
     const child = spawn(defaultShell(), ["-lc", command.command], {
       cwd,
-      env: { ...process.env, QWEN_WEB_PROJECT_DIR: cwd, CLAUDE_PROJECT_DIR: cwd },
+      env: { ...process.env, QWEN_WEB_PROJECT_DIR: cwd },
       stdio: ["pipe", "pipe", "pipe"],
       signal,
     });

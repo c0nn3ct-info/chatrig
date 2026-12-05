@@ -2,11 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// Project instruction files, the way Claude Code reads CLAUDE.md and Codex
-// reads AGENTS.md: a global file, then files from the repository root down to
-// the working directory, so the nearest file comes last and wins on conflicts.
+// Project instruction files (AGENTS.md, QWEN.md): a global file, then files
+// from the repository root down to the working directory, so the nearest file
+// comes last and wins on conflicts.
 
-export const INSTRUCTION_FILE_NAMES = ["AGENTS.md", "QWEN.md", "CLAUDE.md"];
+export const INSTRUCTION_FILE_NAMES = ["AGENTS.md", "QWEN.md"];
 const MAX_FILE_BYTES = 20 * 1024;
 const MAX_TOTAL_BYTES = 48 * 1024;
 
@@ -55,7 +55,7 @@ export function loadInstructionFiles(cwd: string): InstructionFile[] {
     } catch {
       continue;
     }
-    // CLAUDE.md is often a symlink to AGENTS.md.
+    // QWEN.md is often a symlink to AGENTS.md.
     if (seen.has(real)) continue;
     seen.add(real);
     let content = fs.readFileSync(real, "utf8").trim();

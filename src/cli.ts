@@ -154,7 +154,7 @@ async function runSingleTurnCli(
   rawPrompt: string,
   format: OutputFormat = "text",
 ): Promise<void> {
-  // /review and custom commands from .qwen-web/commands or .claude/commands.
+  // /review and custom commands from .qwen-web/commands or .agents/commands.
   const expanded = expandUserCommand(session.cwd, rawPrompt);
   if (expanded?.kind === "error") {
     process.stderr.write(`${pc.red(expanded.message)}\n`);

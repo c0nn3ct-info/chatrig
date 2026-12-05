@@ -21,7 +21,7 @@ beforeEach(() => {
 const call = (name: string, args: Record<string, unknown>) =>
   `<local_tool_call>${JSON.stringify({ name, arguments: args })}</local_tool_call>`;
 
-it("runs prompt, tool and stop hooks in Claude Code's format", async () => {
+it("runs prompt, tool and stop hooks", async () => {
   const backend = new MockQwenBackend([
     { answer: call("bash", { command: "rm -rf build" }) },
     { answer: call("write_file", { path: "a.txt", content: "x" }) },
