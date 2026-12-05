@@ -54,9 +54,6 @@ const NEW_CHAT_PREFIX = "new:";
 /** Tools that need a Qwen Web account; a Gemini session does not offer them. */
 const QWEN_ONLY_TOOLS = ["qwen_web", "ask_qwen", "qwen_account", "qwen_projects", "qwen_chats"];
 
-/** The harness marks its own gemini.google.com tab with this window.name. */
-const HARNESS_TAB_NAME = "gemini-web-harness";
-
 const SELECTORS = {
   composer: 'rich-textarea [contenteditable="true"], [role="textbox"][contenteditable="true"]',
 } as const;
@@ -143,6 +140,34 @@ interface Downstream {
 }
 
 /**
+ * A gemini.google.com tab that one turn at a time works in. Each process
+ * claims its own tabs (window.name), so Toad, T3 Code and the proxy can use
+ * one account at once without typing into each other's tab.
+ */
+interface Lane {
+  page: Page;
+  cdp: CDPSession;
+  busy: boolean;
+  turn?: TurnState;
+  mouse: { x: number; y: number };
+  /** Open downstreams. The page opens the next one before the next turn starts. */
+  downstreams: Map<string, Downstream>;
+}
+
+/** Tabs a process may use at once (parallel sub-agents). */
+const MAX_LANES = Math.max(1, Number(process.env.GEMINI_MAX_TABS) || 3);
+const LANE_NAME = /^gemini-lane:(\d+):/;
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
  * Gemini Web (gemini.google.com) through the harness's own Chrome profile.
  *
  * Requests go in the way a person sends them: the prompt is inserted into the
@@ -164,15 +189,12 @@ export class GeminiBackend implements QwenBackend {
   private readonly cdpUrl?: string;
   private acquired: AcquiredBrowser | null = null;
   private connecting?: Promise<AcquiredBrowser>;
-  private page?: Page;
-  private cdp?: CDPSession;
-  private turn?: TurnState;
-  /** Open downstreams. The page opens the next one before the next turn starts. */
-  private readonly downstreams = new Map<string, Downstream>();
+  private readonly lanes: Lane[] = [];
+  private readonly laneByPage = new WeakMap<Page, Lane>();
+  private readonly laneWaiters: Array<(lane: Lane) => void> = [];
+  private laneSeq = 0;
   /** Responses already returned; their late frames (title and so on) are ignored. */
   private readonly finishedResponses = new Set<string>();
-  private queue: Promise<unknown> = Promise.resolve();
-  private mouse = { x: 420 + Math.random() * 200, y: 320 + Math.random() * 120 };
   private readonly sessionTabs = new Map<string, Page>();
   /** The thinking level last set in the picker. */
   private thinkingLevel?: "Low" | "High";
@@ -208,8 +230,7 @@ export class GeminiBackend implements QwenBackend {
       this.acquired = acquired;
       acquired.browser.on("disconnected", () => {
         this.acquired = null;
-        this.page = undefined;
-        this.cdp = undefined;
+        this.lanes.length = 0;
       });
       if (acquired.launchedNew && !opts?.visible && !showWindow()) {
         await this.setWindowState(acquired, "minimized").catch(() => {});
@@ -236,71 +257,151 @@ export class GeminiBackend implements QwenBackend {
     await browserSession.detach().catch(() => {});
   }
 
-  private async findTab(context: BrowserContext): Promise<Page | undefined> {
-    const candidates = context.pages().filter((p) => !p.isClosed() && p.url().startsWith(GEMINI_ORIGIN));
-    for (const page of candidates) {
-      const name = await page.evaluate(() => window.name).catch(() => "");
-      if (name === HARNESS_TAB_NAME) return page;
+  /** Runs `fn` while holding the account's tab-claim lock (shared by all processes). */
+  private async withClaimLock<T>(fn: () => Promise<T>): Promise<T> {
+    const file = path.join(getHarnessPaths(this.account).accountHome, "gemini-tabs.lock");
+    const deadline = Date.now() + 10_000;
+    let fd: number | undefined;
+    while (fd === undefined) {
+      try {
+        fd = fs.openSync(file, "wx", 0o600);
+      } catch {
+        // A lock left by a crashed process is dropped after a few seconds.
+        try {
+          if (Date.now() - fs.statSync(file).mtimeMs > 8_000) fs.rmSync(file, { force: true });
+        } catch {
+          // gone already
+        }
+        if (Date.now() > deadline) break;
+        await sleep(50 + Math.random() * 50);
+      }
     }
-    return candidates[0];
+    try {
+      return await fn();
+    } finally {
+      if (fd !== undefined) {
+        fs.closeSync(fd);
+        fs.rmSync(file, { force: true });
+      }
+    }
   }
 
-  /** The harness's gemini.google.com tab, with focus emulation and network observation. */
-  private async ensurePage(): Promise<{ page: Page; cdp: CDPSession }> {
-    touchBrowserActivity(Date.now(), this.account);
-    if (this.page && !this.page.isClosed() && this.cdp) return { page: this.page, cdp: this.cdp };
+  /** Claims a free gemini.google.com tab for this process, or opens a new one. */
+  private async openLane(): Promise<Lane> {
     const acquired = await this.ensureBrowser();
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
-    let page = await this.findTab(context);
-    if (!page) {
-      page = await context.newPage();
-      await page.goto(`${GEMINI_ORIGIN}/app`, { waitUntil: "domcontentloaded", timeout: 30_000 });
-    }
-    await page.evaluate((name) => { window.name = name; }, HARNESS_TAB_NAME).catch(() => {});
+    const name = `gemini-lane:${process.pid}:${++this.laneSeq}`;
+    const page = await this.withClaimLock(async () => {
+      for (const candidate of context.pages()) {
+        if (candidate.isClosed() || !candidate.url().startsWith(GEMINI_ORIGIN) || this.laneByPage.has(candidate)) continue;
+        const current = await candidate.evaluate(() => window.name).catch(() => "");
+        const owner = Number(current.match(LANE_NAME)?.[1] ?? 0);
+        // Tabs of live processes (and this one) are taken; tabs of ended ones are free.
+        if (owner && (owner === process.pid || processAlive(owner))) continue;
+        await candidate.evaluate((n) => { window.name = n; }, name);
+        return candidate;
+      }
+      const fresh = await context.newPage();
+      await fresh.goto(`${GEMINI_ORIGIN}/app`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      await fresh.evaluate((n) => { window.name = n; }, name);
+      return fresh;
+    });
     const cdp = await context.newCDPSession(page);
     // A minimized window is hidden and unfocused; the composer only takes
     // input while the page believes it has focus.
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     await cdp.send("Network.enable", { maxTotalBufferSize: 64_000_000, maxResourceBufferSize: 32_000_000 });
-    cdp.on("Network.requestWillBeSent", (event) => this.onRequest(event));
-    cdp.on("Network.responseReceived", (event) => void this.onResponse(event));
-    cdp.on("Network.dataReceived", (event) => this.onData(event));
-    cdp.on("Network.loadingFinished", (event) => this.downstreams.delete(event.requestId));
-    cdp.on("Network.loadingFailed", (event) => this.downstreams.delete(event.requestId));
-    this.page = page;
-    this.cdp = cdp;
-    return { page, cdp };
+    const lane: Lane = {
+      page, cdp, busy: false, downstreams: new Map(),
+      mouse: { x: 420 + Math.random() * 200, y: 320 + Math.random() * 120 },
+    };
+    cdp.on("Network.requestWillBeSent", (event) => this.onRequest(lane, event));
+    cdp.on("Network.responseReceived", (event) => void this.onResponse(lane, event));
+    cdp.on("Network.dataReceived", (event) => this.onData(lane, event));
+    cdp.on("Network.loadingFinished", (event) => lane.downstreams.delete(event.requestId));
+    cdp.on("Network.loadingFailed", (event) => lane.downstreams.delete(event.requestId));
+    page.on("close", () => {
+      const i = this.lanes.indexOf(lane);
+      if (i >= 0) this.lanes.splice(i, 1);
+    });
+    this.lanes.push(lane);
+    this.laneByPage.set(page, lane);
+    return lane;
+  }
+
+  /** A tab for one turn; waits for one when this process already uses MAX_LANES. */
+  private async acquireLane(): Promise<Lane> {
+    touchBrowserActivity(Date.now(), this.account);
+    const free = this.lanes.find((l) => !l.busy && !l.page.isClosed());
+    if (free) {
+      free.busy = true;
+      return free;
+    }
+    if (this.lanes.length < MAX_LANES) {
+      const lane = await this.openLane();
+      lane.busy = true;
+      return lane;
+    }
+    return new Promise((resolve) => this.laneWaiters.push(resolve));
+  }
+
+  private releaseLane(lane: Lane): void {
+    lane.turn = undefined;
+    const next = this.laneWaiters.shift();
+    if (next && !lane.page.isClosed()) next(lane);
+    else lane.busy = false;
+  }
+
+  /** The lane a page belongs to (for its pointer position and current turn). */
+  private laneOf(page: Page): Lane {
+    const lane = this.laneByPage.get(page);
+    if (!lane) throw new QwenApiError("Gemini Web: internal error (no tab state).");
+    return lane;
+  }
+
+  /**
+   * A gemini.google.com page to read from (chat list, history, limits). Reads
+   * do not need a tab of their own; any Gemini tab of this Chrome serves.
+   */
+  private async ensurePage(): Promise<{ page: Page }> {
+    touchBrowserActivity(Date.now(), this.account);
+    const mine = this.lanes.find((l) => !l.page.isClosed());
+    if (mine) return { page: mine.page };
+    const acquired = await this.ensureBrowser();
+    const any = acquired.browser.contexts()[0]?.pages().find((p) => !p.isClosed() && p.url().startsWith(GEMINI_ORIGIN));
+    if (any) return { page: any };
+    return { page: (await this.openLane()).page };
   }
 
   // ---------- reply stream ----------
 
-  private onRequest(event: { requestId: string; request: { url: string; method: string } }): void {
+  private onRequest(lane: Lane, event: { requestId: string; request: { url: string; method: string } }): void {
     const { url, method } = event.request;
     // The downstream of the WebChannel session carries the reply.
     if (method === "GET" && url.includes("/v1/processSession") && url.includes("RID=rpc")) {
-      this.downstreams.set(event.requestId, { stream: new GeminiReplyStream(), decoder: new TextDecoder() });
+      lane.downstreams.set(event.requestId, { stream: new GeminiReplyStream(), decoder: new TextDecoder() });
     }
   }
 
-  private async onResponse(event: { requestId: string }): Promise<void> {
-    const downstream = this.downstreams.get(event.requestId);
-    if (!downstream || !this.cdp) return;
+  private async onResponse(lane: Lane, event: { requestId: string }): Promise<void> {
+    const downstream = lane.downstreams.get(event.requestId);
+    if (!downstream) return;
     try {
-      const { bufferedData } = await this.cdp.send("Network.streamResourceContent", { requestId: event.requestId });
-      if (bufferedData) this.feed(downstream, Buffer.from(bufferedData, "base64"));
+      const { bufferedData } = await lane.cdp.send("Network.streamResourceContent", { requestId: event.requestId });
+      if (bufferedData) this.feed(lane, downstream, Buffer.from(bufferedData, "base64"));
     } catch {
       // The response finished before streaming could start.
     }
   }
 
-  private onData(event: { requestId: string; data?: string }): void {
-    const downstream = this.downstreams.get(event.requestId);
-    if (downstream && event.data) this.feed(downstream, Buffer.from(event.data, "base64"));
+  private onData(lane: Lane, event: { requestId: string; data?: string }): void {
+    const downstream = lane.downstreams.get(event.requestId);
+    if (downstream && event.data) this.feed(lane, downstream, Buffer.from(event.data, "base64"));
   }
 
-  private feed(downstream: Downstream, bytes: Uint8Array): void {
+  private feed(lane: Lane, downstream: Downstream, bytes: Uint8Array): void {
     const frames = downstream.stream.push(downstream.decoder.decode(bytes, { stream: true }));
-    const turn = this.turn;
+    const turn = lane.turn;
     if (!turn) {
       debugFrames(frames, false);
       return;
@@ -339,7 +440,8 @@ export class GeminiBackend implements QwenBackend {
     if (!r || r.w === 0) throw new QwenApiError(`Gemini Web: ${what} is not on the page.`);
     const tx = r.x + r.w * (0.3 + Math.random() * 0.4);
     const ty = r.y + r.h * (0.3 + Math.random() * 0.4);
-    const from = this.mouse;
+    const lane = this.laneOf(page);
+    const from = lane.mouse;
     if (opts?.sideways) {
       const legs: Array<[number, number, number, number]> = [[from.x, from.y, tx, from.y], [tx, from.y, tx, ty]];
       for (const [x0, y0, x1, y1] of legs) {
@@ -349,7 +451,7 @@ export class GeminiBackend implements QwenBackend {
           await sleep(10 + Math.random() * 12);
         }
       }
-      this.mouse = { x: tx, y: ty };
+      lane.mouse = { x: tx, y: ty };
       return { x: tx, y: ty };
     }
     const cx = (from.x + tx) / 2 + (Math.random() - 0.5) * 120;
@@ -363,7 +465,7 @@ export class GeminiBackend implements QwenBackend {
       await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
       await sleep(8 + Math.random() * 14);
     }
-    this.mouse = { x: tx, y: ty };
+    lane.mouse = { x: tx, y: ty };
     return { x: tx, y: ty };
   }
 
@@ -577,9 +679,11 @@ export class GeminiBackend implements QwenBackend {
   }
 
   async streamTurn(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {
-    // One tab serves every turn, so turns of parallel sessions take turns.
-    const run = this.queue.then(async () => {
-      const result = await this.streamTurnOnce(params, callbacks, signal);
+    // Each turn works in a tab of its own, so parallel sessions and sub-agents
+    // run side by side (up to MAX_LANES tabs per process).
+    const lane = await this.acquireLane();
+    try {
+      const result = await this.streamTurnOnce(lane, params, callbacks, signal);
       if (!result.aborted) {
         // Gemini reports no token counts: the statistics count requests.
         const kind = params.webTool ?? params.chatType ?? "t2t";
@@ -590,9 +694,9 @@ export class GeminiBackend implements QwenBackend {
         }
       }
       return result;
-    });
-    this.queue = run.catch(() => {});
-    return run;
+    } finally {
+      this.releaseLane(lane);
+    }
   }
 
   /** Local record of this machine's Gemini Web requests, for usage statistics. */
@@ -601,12 +705,12 @@ export class GeminiBackend implements QwenBackend {
       .filter((r) => (r.account ?? DEFAULT_ACCOUNT) === this.account);
   }
 
-  private async streamTurnOnce(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {
+  private async streamTurnOnce(lane: Lane, params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {
     signal?.throwIfAborted();
     if (params.chatType && !["t2t", "t2i", "image_edit"].includes(params.chatType)) {
       throw new QwenApiError(`Gemini Web: ${params.chatType} is not supported.`);
     }
-    const { page, cdp } = await this.ensurePage();
+    const { page, cdp } = lane;
     let chatId = params.chatId;
     // Gemini Web sometimes stalls on a reply, which its own page recovers from
     // when the message is sent again; do that once.
@@ -666,7 +770,8 @@ export class GeminiBackend implements QwenBackend {
     if (!(await this.waitFor(page, FIND.send, 5_000))) throw new QwenApiError("Gemini Web: the send button did not appear.");
     await sleep(250 + Math.random() * 350);
     const stallMs = params.webTool && ["deep_research", "video", "music"].includes(params.webTool) ? LONG_STALL_MS : STALL_MS;
-    this.turn = turn;
+    const lane = this.laneOf(page);
+    lane.turn = turn;
     try {
       await this.send(cdp, page);
       if (params.webTool === "video") return await this.followVideo(turn, (fn) => { wake = fn; }, params, callbacks, signal);
@@ -674,7 +779,7 @@ export class GeminiBackend implements QwenBackend {
       if (params.webTool !== "deep_research" || first.aborted) return first;
       return await this.startResearch(page, cdp, params, callbacks, signal, first);
     } finally {
-      this.turn = undefined;
+      lane.turn = undefined;
     }
   }
 
@@ -754,13 +859,14 @@ export class GeminiBackend implements QwenBackend {
     if (!(await this.waitFor(page, start, 15_000))) return plan;
     let wake: () => void = () => {};
     const turn: TurnState = { startedAt: Date.now(), lastDataAt: Date.now(), started: false, frames: [], onFrames: () => wake() };
-    this.turn = turn;
+    const lane = this.laneOf(page);
+    lane.turn = turn;
     await this.click(cdp, page, start, "Start research");
     let started;
     try {
       started = await this.waitForAck(turn, (fn) => { wake = fn; }, plan.chatId, signal);
     } finally {
-      this.turn = undefined;
+      lane.turn = undefined;
     }
     const { chatId, responseId, ack } = started;
     callbacks.onResponseCreated?.({ chatId, responseId });
@@ -1193,9 +1299,14 @@ export class GeminiBackend implements QwenBackend {
   }
 
   async close(): Promise<void> {
-    await this.cdp?.detach().catch(() => {});
-    this.cdp = undefined;
-    this.page = undefined;
+    // Hand the tabs back: other processes may claim them; extra tabs are closed.
+    const lanes = this.lanes.splice(0);
+    for (const [i, lane] of lanes.entries()) {
+      await lane.cdp.detach().catch(() => {});
+      if (lane.page.isClosed()) continue;
+      if (i === 0) await lane.page.evaluate(() => { window.name = ""; }).catch(() => {});
+      else await lane.page.close().catch(() => {});
+    }
     const acquired = this.acquired;
     this.acquired = null;
     await acquired?.close();
