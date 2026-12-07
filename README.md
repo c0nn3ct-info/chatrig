@@ -46,7 +46,7 @@ chatrig runs a coding agent on top of a web chat: [chat.qwen.ai](https://chat.qw
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
-    <img alt="Architecture: T3 Code, Zed, JetBrains IDEs and Neovim (over ACP) and opencode or OpenAI SDK clients (over HTTP) talk to chatrig, which runs the agent loop and local tools and drives a Chrome profile you sign in to over CDP. In the Qwen tab it sends fetch() requests that Qwen's own script signs; in the Gemini tab it types the prompt and reads the reply stream. A helper daemon reads limits for T3 usage bars with the saved session, without Chrome." src="./docs/assets/architecture-light.png" width="900">
+    <img alt="Architecture: T3 Code, Zed, JetBrains IDEs and Neovim (over ACP) and opencode or OpenAI SDK clients (over HTTP) talk to chatrig, which runs the agent loop and local tools and drives a Chrome profile you sign in to over CDP. In the Qwen tab it sends fetch() requests that Qwen's own script signs; in the Gemini tab it types the prompt and reads the reply stream. A dashed row shows where another AI web chat plugs in as a new provider." src="./docs/assets/architecture-light.png" width="900">
   </picture>
 </p>
 

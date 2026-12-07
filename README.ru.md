@@ -46,7 +46,7 @@ chatrig запускает агента для разработки поверх
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
-    <img alt="Архитектура: T3 Code, Zed, IDE JetBrains и Neovim (по ACP) а также opencode и клиенты OpenAI SDK (по HTTP) подключаются к chatrig. Он запускает агента с локальными инструментами и по CDP управляет профилем Chrome, в который вы вошли сами. Во вкладке Qwen он отправляет fetch(), который подписывает скрипт Qwen, а во вкладке Gemini вводит запрос и читает поток ответа. Вспомогательный демон читает лимиты для индикаторов T3 по сохранённой сессии, без Chrome." src="./docs/assets/architecture-light.png" width="900">
+    <img alt="Архитектура: T3 Code, Zed, IDE JetBrains и Neovim (по ACP) а также opencode и клиенты OpenAI SDK (по HTTP) подключаются к chatrig. Он запускает агента с локальными инструментами и по CDP управляет профилем Chrome, в который вы вошли сами. Во вкладке Qwen он отправляет fetch(), который подписывает скрипт Qwen, а во вкладке Gemini вводит запрос и читает поток ответа. Пунктирная строка показывает, куда подключается ещё один веб-чат в виде нового провайдера." src="./docs/assets/architecture-light.png" width="900">
   </picture>
 </p>
 
