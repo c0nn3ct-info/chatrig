@@ -11,9 +11,9 @@ chatrig chat --resume <chatId>              # in Toad
 chatrig -p "continue" --continue            # the most recent chat
 ```
 
-The server-side history is kept: the next turn is sent with the right parent message, and the chat's model is picked up automatically. Image (`t2i`) chats keep image generation mode.
+The harness keeps the server-side history: it sends the next turn with the right parent message and picks up the chat's model. Image (`t2i`) chats stay in image generation mode.
 
-Only the latest turns are loaded, the way the web client does it, so long chats open quickly. `/older` shows earlier messages, 10 turns at a time.
+Like the web client, the harness loads only the latest turns, so long chats open quickly. `/older` shows earlier messages, 10 turns at a time.
 
 Inside a session, the **Chat** option and `/resume` load another web chat. `/new` (or **Chat → New chat**) starts a clean chat on the next prompt.
 
@@ -52,4 +52,4 @@ Notes:
 - A reply is saved as soon as Qwen starts streaming it. After a crash or restart the next prompt continues the same web chat instead of sending the previous prompt again.
 - Changing the model continues the current chat.
 - Qwen Web errors are shown in the reply and never end the session.
-- `quota_limit` ("high demand") usually means the model is briefly overloaded. The harness resends the same request after 3, 6, 12, 20, 30 and 30 seconds and tells you it is waiting. Before the first retry it checks your limits: if the model's daily cap or the shared pool is really used up, it stops and names the reset time. If all retries fail, the conversation continues from the last reply, so you can simply send the prompt again.
+- `quota_limit` ("high demand") usually means the model is briefly overloaded. The harness resends the same request after 3, 6, 12, 20, 30 and 30 seconds and tells you it is waiting. Before the first retry it checks your limits: if the model's daily cap or the shared pool is used up, it stops and names the reset time. If all retries fail, the conversation continues from the last reply, so you can send the prompt again.

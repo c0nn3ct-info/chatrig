@@ -21,7 +21,7 @@ CLI / ACP (T3 Code, Toad) / OpenAI proxy
    Chrome profile per account (CDP)
 ```
 
-A provider is a `ChatBackend` (`src/backend/types.ts`): it creates and continues chats, streams a turn, and optionally lists and deletes chats, reads limits, uploads files, downloads media and manages projects. `src/backends.ts` picks the backend of the running provider. Capabilities a service lacks are declared, and the session adapts:
+A provider is a `ChatBackend` (`src/backend/types.ts`): it creates and continues chats, streams a turn, and optionally lists and deletes chats, reads limits, uploads files, downloads media and manages projects. `src/backends.ts` picks the backend of the running provider. A provider declares what its service cannot do, and the session adapts:
 
 | Capability | Effect when set |
 | --- | --- |
@@ -41,4 +41,4 @@ Provider-specific tools (for example `gemini_web` or `qwen_web`) come from `buil
 2. Add the provider to `HarnessProvider` and `currentProvider()` in `src/config.ts`, a default model, and the backend to `createBrowserBackend()`, `cliName()` and `serviceName()` in `src/backends.ts`.
 3. Add its tools to `builtinToolSpecs()` if it has any, and a launcher in `bin/`.
 4. Keep generation inside the service's own page: send turns the way the page does, never forge its signatures or bypass sign-in or captchas.
-5. Tests stay offline (parsers, fixtures, `MockQwenBackend`), and docs move with the code.
+5. Keep tests offline (parsers, fixtures, `MockQwenBackend`) and update the docs in the same change.

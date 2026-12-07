@@ -40,13 +40,13 @@ Live checks against chat.qwen.ai are welcome but stay manual; mention them in th
 
 - TypeScript, ES modules, Node 22 APIs. Prefer small modules with one responsibility.
 - Comments explain why, not what. Keep error messages actionable: say what happened and what to do.
-- Nothing may block or break a turn because of optional features (statistics, caches, the helper daemon): those are best effort.
+- Optional features (statistics, caches, the helper daemon) are best effort and must never block or break a turn.
 
 ## Documentation
 
 User-facing changes need documentation in the same pull request:
 
-- `README.md` (English) and `README.ru.md` (Russian) for the overview;
+- `README.md` (English) and `README.ru.md` (Russian) for the overview. Write the Russian README in Russian with the same facts, not as a line-by-line translation;
 - `docs/` for details;
 - `CHANGELOG.md` under "Unreleased".
 

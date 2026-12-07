@@ -2,7 +2,7 @@
 
 ## Why a real browser
 
-chat.qwen.ai protects its API with an anti-bot script that runs in the page and adds cookies and signed headers to requests. Generation requests are therefore sent from inside an open chat.qwen.ai tab with `window.fetch(..., { credentials: "include" })`, so the page's own scripts handle the session and signatures. File uploads go directly to Qwen's object storage with the temporary credentials Qwen issues.
+chat.qwen.ai protects its API with an anti-bot script that runs in the page and adds cookies and signed headers to requests. The harness therefore sends generation requests from inside an open chat.qwen.ai tab with `window.fetch(..., { credentials: "include" })`, and the page's own scripts handle the session and signatures. File uploads go straight to Qwen's object storage with the temporary credentials Qwen issues.
 
 Lightweight engines (jsdom, Lightpanda and similar) and plain HTTP clients do not pass this check, so the harness uses Google Chrome. Chromium and Brave work as well.
 
@@ -13,7 +13,7 @@ Lightweight engines (jsdom, Lightpanda and similar) and plain HTTP clients do no
 - Several `chatrig` processes (Toad, T3 Code, the proxy) share one Chrome and one Qwen tab.
 - `chatrig login` opens the profile on chat.qwen.ai and waits for you to sign in.
 
-Sign-in and verification are always done by you in the Chrome window. When Qwen answers with `401`/`403` or a verification page, the harness stops and asks you to complete it.
+You always complete sign-in and verification yourself, in the Chrome window. When Qwen answers with `401`/`403` or a verification page, the harness stops and asks you to complete it.
 
 Each [account](./accounts.md) has its own profile and Chrome process; the profile of the `default` account is the one above, others are in `accounts/<name>/chrome-profile/`.
 

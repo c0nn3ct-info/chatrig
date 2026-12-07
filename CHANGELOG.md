@@ -8,12 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- Repository documentation: English README with a Russian translation, `docs/`, contributing and security guides, issue and pull request templates, CI and Dependabot.
+- Repository documentation: English and Russian READMEs, `docs/`, contributing and security guides, issue and pull request templates, CI and Dependabot.
 - Apache-2.0 license.
-- Architecture diagram (made with the diagram-design skill) and a demo GIF in the README that shows a run in the terminal next to the same chats in the chat.qwen.ai web app.
+- Architecture diagram and a demo GIF in the README that shows a run in the terminal next to the same chats in the chat.qwen.ai web app.
 - Deleting a conversation deletes its web chats: `/clear`, ACP `session/delete` and deleted T3 Code threads remove the chats the session created (its own, subagent, `ask_qwen` and image chats). Chats that were only attached are kept. Failed deletions are retried by the helper daemon.
 - Subagent context control: a task can be an object with `files`, `conversation` (`none`, `summary`, `recent`, `full`, `fork`), `instructions`, `skills`, a `tools` allowlist, `system`, and per-task `access`, `model` and `thinking`. `dry_run` shows the exact first message of each subagent.
-
 - Gemini Web provider (experimental): `gemini-web`, or `--provider gemini` / `CHATRIG_PROVIDER=gemini` with any command, runs the same harness on gemini.google.com with its own Chrome profiles and home. Turns are typed into the page and sent with CDP input (a tab per concurrent turn, claimed across processes; minimized window or headless); replies are decoded from Gemini's WebChannel stream. Models `gemini-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon` with the picker's thinking level; chat list, history, resume, rename, pin, delete and public links; notebooks as projects; the 5-hour and weekly usage windows for `limits`, T3 usage bars (helper daemon on port 8789) and account failover; estimated token usage; attachments; image, video and music generation; `gemini_web` (Search, Deep Research with sources, Canvas, video, music, Guided Learning, Task), `ask_gemini` in temporary chats, `gemini_chats`, `gemini_notebooks`, `gemini_account`, `gemini_settings` (Personal Intelligence); `GEMINI.md` instructions; sign-in from credential files. See `docs/gemini.md` and `docs/providers.md`.
 - Several Qwen accounts at once: `--account <name>` (or `CHATRIG_ACCOUNT`) gives each account its own Chrome profile, saved session, caches, sessions and Chrome process; `chatrig accounts` lists them. In T3 Code, add one provider per account; the helper daemon serves each account's usage bars with `?account=` and closes each idle Chrome. When an account runs out of Qwen Web limits, a session continues on the next signed-in account in a new chat with a summary of the conversation (off with `--no-account-failover` or `CHATRIG_ACCOUNT_FAILOVER=0`).
 
@@ -23,10 +22,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Gemini Web: tasks are followed to the end, and a question a task asks (such as permission to use a browser) is reported with its options and answered with `gemini_web` (`task`, `chat`, `answer`). `gemini_skills` manages the account's skills (which replaced Gems), `gemini_notebooks` manages notebook sources (websites and uploaded files), and `gemini_scheduled` lists, pauses, resumes, runs, edits and deletes scheduled tasks (created with a task); skills can also be added from Google's ready-made set and turned on and off, notebooks take pasted text as a source, and `gemini_account` reads connectors and the Daily brief. New tabs open in the background, so the minimized harness window no longer comes back on screen.
 - Renamed from Qwen Browser Harness to **chatrig** (repository `c0nn3ct-info/chatrig`, package and command `chatrig`) now that it drives more than one service. `qwen-web` and `gemini-web` run it with the provider set. Environment variables are `CHATRIG_*`, the data directory is `~/.chatrig`, and settings, commands and skills live in `.chatrig/` and `~/.config/chatrig/`.
 - T3 Code usage bars are shorter and ranked: one-line labels with counts ("Model requests 470/500"), model names from the catalog, only the models used today, one Agent & Deep Research line, and the plan as the account label.
-
 - Subagents no longer receive project instructions and the skills index unless the task asks for them (`instructions: true`, `skills: true`).
 - Custom commands and skills are read from `.agents/` (project) and `~/.agents/` next to `.chatrig/` and `~/.config/chatrig/`; `.claude/` and `~/.claude/` are no longer read. Project instructions come from `AGENTS.md` and `QWEN.md`; `CLAUDE.md` is no longer read, and hooks no longer get `CLAUDE_PROJECT_DIR` (use `CHATRIG_PROJECT_DIR`).
-- The repository moved to [c0nn3ct-info/chatrig](https://github.com/c0nn3ct-info/chatrig), with a README in the organisation's format, a logo and a tag-based release workflow.
+- The repository moved to [c0nn3ct-info/chatrig](https://github.com/c0nn3ct-info/chatrig), with a rewritten README, a logo, a social preview image and a tag-based release workflow.
 
 ### Fixed
 

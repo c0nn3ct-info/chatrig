@@ -18,7 +18,7 @@ chatrig run "Draw an architecture diagram with generate_image and save it to doc
 | `search` | Web search answer |
 | `deep_research`, `deep_research_webdev` | Long research reports |
 | `web_dev`, `artifacts`, `slides` | Generated web pages, artifacts and slide decks |
-| `learn`, `travel`, `agent_mode` | Qwen's specialised assistants |
+| `learn`, `travel`, `agent_mode` | Qwen's specialized assistants |
 | `image`, `image_edit` | Switch the chat to image generation or editing |
 | `video` | Video generation job (HappyHorse and Wan models) |
 | `podcast` | Podcast generation job |

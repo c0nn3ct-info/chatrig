@@ -32,7 +32,7 @@ The same provider can also be added by editing `~/.t3/userdata/settings.json`:
 - **Settings → Providers → Qwen Web → List sessions** lists your Qwen Web chats page by page (`session/list`). Importing one loads its last 10 messages, including image links.
 - The **Chat** option and `/resume` load another web chat into the current thread; T3 then shows its last 10 messages as one message.
 - T3 restarts the ACP process before turns and reconnects with `session/load`; the harness restores the saved branch, so the conversation continues in the same web chat.
-- **Deleting a thread deletes its web chats.** T3 closes the ACP session the same way as on every restart, so the harness reads the thread's `deleted_at` from T3's state database (`~/.t3/userdata/statev2.sqlite`, read-only; `CHATRIG_T3_STATE_DB` to override). It then deletes the chats the thread created, including subagent chats; an existing chat that the thread only attached to is kept. The helper daemon checks once a minute for deletions it missed. Needs Node.js with `node:sqlite` (22.13 or newer).
+- Deleting a thread deletes its web chats. T3 closes the ACP session the same way as on every restart, so the harness reads the thread's `deleted_at` from T3's state database (`~/.t3/userdata/statev2.sqlite`, read-only; `CHATRIG_T3_STATE_DB` to override). It then deletes the chats the thread created, including subagent chats; an existing chat that the thread only attached to is kept. The helper daemon checks once a minute for deletions it missed. This needs Node.js 22.13 or newer for `node:sqlite`.
 - Deleting a native session from the session list uses `session/delete`, which deletes that web chat.
 
 See [Sessions and chats](./sessions.md) for turn controls.

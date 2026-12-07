@@ -47,5 +47,5 @@ Run all three checks before you finish; build before testing, since some tests r
 - **Several processes share one Chrome and one Qwen tab per account** (Toad, T3 Code, the proxy, the daemon). Avoid per-client CDP state such as `exposeBinding` or request interception on the shared tab.
 - **Accounts.** Everything tied to a Qwen sign-in (Chrome profile, `session.json`, caches, ACP sessions) takes an account and lives in `accountHome(account)`; logs, jobs, checkpoints and the usage log stay in the shared home. Code that runs for another account than the process's own (failover, the helper daemon) passes the account explicitly.
 - **T3 Code restarts `chatrig acp`** around turns and reconnects with `session/load`; keep session state in `~/.chatrig/sessions/`, not in memory only.
-- **Docs move with behavior.** Update `README.md`, `README.ru.md`, `docs/` and `CHANGELOG.md` when options or behavior change.
+- **Docs move with behavior.** Update `README.md`, `README.ru.md`, `docs/` and `CHANGELOG.md` when options or behavior change. Write `README.ru.md` in natural Russian with the same facts as `README.md`, not as a line-by-line translation. Keep the prose plain: no em dashes, no emoji in headings, no bold labels on list items.
 - **Commits** follow Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`).

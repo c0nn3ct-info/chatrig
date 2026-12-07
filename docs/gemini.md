@@ -1,6 +1,6 @@
 # Gemini Web (experimental)
 
-The harness also runs on **Gemini Web** (gemini.google.com). The agent loop, local tools, permissions, subagents, hooks, skills, T3 Code (ACP), Toad and the OpenAI-compatible proxy are the same as with Qwen Web; the web chat behind them and the service's own tools differ. See [Providers](./providers.md) for how the two fit together.
+The harness also runs on Gemini Web (gemini.google.com). The agent loop, local tools, permissions, subagents, hooks, skills, T3 Code (ACP), Toad and the OpenAI-compatible proxy are the same as with Qwen Web; the web chat behind them and the service's own tools differ. See [Providers](./providers.md) for how the two fit together.
 
 ```bash
 gemini-web login                # sign in to Google in the harness Chrome (once)
@@ -52,7 +52,7 @@ The model lists (`gemini-web models`, the Model option in T3 Code) show what the
 ## Instructions and notebooks
 
 - Project instructions come from `AGENTS.md` and `GEMINI.md` (instead of `QWEN.md`), from the repository root down to the working directory.
-- Gemini **notebooks** are the harness's projects: they group chats and give them shared instructions. `--project <notebook id>`, the Notebook option and `/projects`, `/project`, `/project-new` in T3 Code start new chats inside a notebook. Their sources (files and websites) are managed with `gemini_notebooks`.
+- Gemini notebooks are the harness's projects: they group chats and give them shared instructions. `--project <notebook id>`, the Notebook option and `/projects`, `/project`, `/project-new` in T3 Code start new chats inside a notebook. Their sources (files and websites) are managed with `gemini_notebooks`.
 
 ## Tools
 
@@ -72,7 +72,7 @@ The local tools are the same as with Qwen Web. Instead of the Qwen Web tools a G
 
 Files and images attached to a prompt (in T3 Code or with `read_file` on an image) are uploaded into the composer.
 
-**Task mode** (`gemini_web` with `task`) hands a job to Gemini's own agent, which acts with the account's connected apps, Personal Intelligence and signed-in sites (or a remote browser) and may share details with third parties. Its first use needs your consent and a sign-in step in the web app; the harness never gives that consent. Until then, `task` reports how to set it up.
+Task mode (`gemini_web` with `task`) hands a job to Gemini's own agent, which acts with the account's connected apps, Personal Intelligence and signed-in sites (or a remote browser) and may share details with third parties. Its first use needs your consent and a sign-in step in the web app; the harness never gives that consent. Until then, `task` reports how to set it up.
 
 A task runs in a chat of its own and keeps working after its first reply; the harness follows it until it completes. When it stops to ask (for example "Let Gemini use a browser to work on your tasks?" with Don't allow, Allow once and Always allow), the result lists the question and its options, and the agent answers with `gemini_web` `task`, the task's `chat` and `answer`. In approval modes you approve that answer like any other tool call. To watch a task's remote browser or take it over by hand, open the task's chat link in the web app.
 

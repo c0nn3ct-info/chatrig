@@ -45,7 +45,7 @@ Controls a separate test tab: open a URL, list interactive elements with numbers
 
 `agent` runs up to six subtasks in separate web chats, three at a time, and returns only their reports. Subagents are read-only by default; `access: "full"` gives them the permissions of the current mode.
 
-The lead agent decides exactly what each subagent sees. The harness adds the tool-call protocol and the list of tools the subagent may call, and nothing else unless the task asks for it: no `AGENTS.md`, no skills, none of the conversation. A task is either a string (the whole message) or an object:
+The lead agent decides what each subagent sees. The harness adds the tool-call protocol and the list of tools the subagent may call, and nothing else unless the task asks for it: no `AGENTS.md`, no skills, none of the conversation. A task is either a string (the whole message) or an object:
 
 | Field | Meaning |
 | --- | --- |
