@@ -50,12 +50,10 @@ chatrig runs a coding agent on top of a web chat: [chat.qwen.ai](https://chat.qw
 ## How it works
 
 <p align="center">
-  <a href="./docs/assets/architecture.html">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
-      <img alt="Architecture: clients talk to chatrig over ACP or HTTP; generation runs as fetch() inside a chat.qwen.ai tab in Chrome, where Qwen's script signs it; limits for T3 usage bars are read from the saved session without Chrome" src="./docs/assets/architecture-light.png" width="900">
-    </picture>
-  </a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
+    <img alt="Architecture: T3 Code, Zed, JetBrains IDEs and Neovim (over ACP) and OpenAI SDK clients (over HTTP) talk to chatrig, which runs the agent loop and local tools and drives a Chrome profile you sign in to over CDP. In the Qwen tab it sends fetch() requests that Qwen's own script signs; in the Gemini tab it types the prompt and reads the reply stream. A helper daemon reads limits for T3 usage bars with the saved session, without Chrome." src="./docs/assets/architecture-light.png" width="900">
+  </picture>
 </p>
 
 - chatrig sends generation requests with `window.fetch` from its own chat.qwen.ai tab, so Qwen's web client adds the cookies and request signatures the server expects.

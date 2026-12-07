@@ -50,12 +50,10 @@ chatrig запускает агента для разработки поверх
 ## Как это устроено
 
 <p align="center">
-  <a href="./docs/assets/architecture.html">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
-      <img alt="Архитектура: клиенты подключаются к chatrig по ACP или HTTP; генерация идёт через fetch() во вкладке chat.qwen.ai в Chrome, где запрос подписывает скрипт Qwen; лимиты для индикаторов T3 читаются по сохранённой сессии без Chrome" src="./docs/assets/architecture-light.png" width="900">
-    </picture>
-  </a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
+    <img alt="Архитектура: T3 Code, Zed, IDE JetBrains и Neovim (по ACP) и клиенты OpenAI SDK (по HTTP) подключаются к chatrig. Он запускает агента с локальными инструментами и по CDP управляет профилем Chrome, в который вы вошли сами. Во вкладке Qwen он отправляет fetch(), который подписывает скрипт Qwen, а во вкладке Gemini вводит запрос и читает поток ответа. Вспомогательный демон читает лимиты для индикаторов T3 по сохранённой сессии, без Chrome." src="./docs/assets/architecture-light.png" width="900">
+  </picture>
 </p>
 
 - Запросы на генерацию chatrig отправляет через `window.fetch` из своей вкладки chat.qwen.ai. Веб-клиент Qwen сам добавляет к ним cookies и подписи, которые ожидает сервер.
