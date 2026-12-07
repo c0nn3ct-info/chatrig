@@ -1,27 +1,19 @@
 # Terminal and CLI
 
-`chatrig` has two terminal front ends: the interactive [Toad](https://github.com/batrachianai/toad) UI and one-shot runs for scripts.
-
-## Interactive: Toad
-
-```bash
-uv tool install --python 3.14 batrachian-toad   # once
-chatrig                                         # same as: chatrig chat
-chatrig chat --continue                         # open the most recent Qwen Web chat
-chatrig chat --resume <chatId>                  # open a specific chat
-```
-
-Global options such as `--cwd`, `--model`, `--mode`, `--web-mode`, `--project` and `--sandbox` go before the command: `chatrig --model qwen4-max --mode plan chat`.
-
-When a chat opens, Toad shows its last 10 messages. Use `/older` for earlier ones.
+In the terminal, `chatrig` runs one prompt at a time, which suits scripts and quick questions. For an interactive session, add `chatrig acp` to [T3 Code](./t3-code.md) or another ACP client.
 
 ## One-shot runs
 
 ```bash
 chatrig -p "Explain the structure of this repository" -m qwen3.7-plus
 chatrig run "Fix the bug in parser.ts" --model qwen4-max --mode auto-accept-edits
-chatrig -p "continue" --continue
+chatrig -p "continue" --continue                     # the most recent chat
+chatrig -p "What did we decide?" --resume <chatId>   # a specific chat
 ```
+
+Global options such as `--cwd`, `--model`, `--mode`, `--web-mode`, `--project` and `--sandbox` go before the command: `chatrig --model qwen4-max --mode plan run "Review the parser"`.
+
+`--continue` and `--resume` keep working in the same web chat, so a series of `-p` runs makes a conversation. Run without arguments, `chatrig` prints its help.
 
 In an interactive terminal, actions that need approval ask you first. Without a terminal (for example in CI) they are refused; for trusted automation pass `--mode full-access` explicitly.
 
@@ -37,7 +29,7 @@ Custom commands (see [Tools and permissions](./tools-and-permissions.md#commands
 
 ## Slash commands
 
-Available in Toad and T3 Code.
+Available in ACP clients that show agent commands, such as T3 Code.
 
 | Command | Action |
 | --- | --- |
@@ -67,4 +59,4 @@ Custom commands from `.chatrig/commands/` and `.agents/commands/` appear in the 
 | `plan` | `plan` | Reading, searching and plan updates only; everything else is refused. |
 | `full-access` | `yolo` | Runs every tool without asking. Approved shell commands run with the permissions of the process or the ACP client. |
 
-Switch modes with `Ctrl+O` or `/mode` in Toad, the **Mode** option or `/mode` in T3 Code, and `--mode` on the command line. Saved allow and deny rules are described in [Tools and permissions](./tools-and-permissions.md#saved-rules).
+Switch modes with the **Mode** option or `/mode` in an ACP client, and with `--mode` on the command line. Saved allow and deny rules are described in [Tools and permissions](./tools-and-permissions.md#saved-rules).

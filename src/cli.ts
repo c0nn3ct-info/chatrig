@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { startQuotaServer } from "./qwen/quota-server.js";
 import { quotaPort } from "./browser/daemon.js";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -348,65 +347,6 @@ async function runSingleTurnJson(session: AgentSession, prompt: string, format: 
   }
 }
 
-async function openToad(opts: {
-  cwd: string;
-  model?: string;
-  thinking?: string;
-  mode?: string;
-  search?: boolean;
-  cdp?: string;
-  headless?: boolean;
-  maxSteps?: string;
-  resume?: string;
-  continueLatest?: boolean;
-  mcpConfig?: string;
-  webMode?: string;
-  videoModel?: string;
-  imageModel?: string;
-  project?: string;
-  sandbox?: string;
-}): Promise<void> {
-  const cwd = path.resolve(opts.cwd);
-  const agentArgs = [process.execPath, path.resolve(process.argv[1])];
-  const settings: Array<[string, string | undefined]> = [
-    ["--model", opts.model],
-    ["--thinking", opts.thinking],
-    ["--mode", parseMode(opts.mode)],
-    ["--cdp", opts.cdp],
-    ["--max-steps", opts.maxSteps],
-    ["--resume", opts.resume],
-    ["--mcp-config", opts.mcpConfig && path.resolve(opts.mcpConfig)],
-    ["--web-mode", opts.webMode],
-    ["--video-model", opts.videoModel],
-    ["--image-model", opts.imageModel],
-    ["--project", opts.project],
-    ["--sandbox", opts.sandbox],
-  ];
-  for (const [flag, value] of settings) {
-    if (value) agentArgs.push(flag, value);
-  }
-  if (currentProvider() !== "qwen") agentArgs.push("--provider", currentProvider());
-  if (currentAccount() !== DEFAULT_ACCOUNT) agentArgs.push("--account", currentAccount());
-  if (!accountFailoverEnabled()) agentArgs.push("--no-account-failover");
-  if (opts.search) agentArgs.push("--search");
-  if (opts.headless) agentArgs.push("--headless");
-  if (opts.continueLatest) agentArgs.push("--continue");
-  agentArgs.push("acp");
-  const command = agentArgs.map((value) => "'" + value.replaceAll("'", "'\"'\"'") + "'").join(" ");
-  const title = currentAccount() === DEFAULT_ACCOUNT ? serviceName() : `${serviceName()} (${currentAccount()})`;
-  const args = ["acp", "--title", title, "--project-dir", cwd, command];
-  const status = await new Promise<number>((resolve, reject) => {
-    const child = spawn("toad", args, { cwd, stdio: "inherit" });
-    child.once("error", (err: NodeJS.ErrnoException) => {
-      reject(err.code === "ENOENT"
-        ? new Error("Toad is required for interactive chat. Install it with: uv tool install --python 3.14 batrachian-toad")
-        : err);
-    });
-    child.once("exit", (code, signal) => resolve(code ?? (signal === "SIGINT" ? 130 : 1)));
-  });
-  process.exitCode = status;
-}
-
 /** Opens Google's sign-in in the Gemini harness Chrome and waits until Gemini is signed in. */
 async function loginGemini(cmdOpts: { cdp?: string; timeout: string; emailFile?: string; passwordFile?: string; codeFile?: string }): Promise<void> {
   const backend = new GeminiBackend({ cdpUrl: cmdOpts.cdp });
@@ -464,7 +404,11 @@ async function main(): Promise<void> {
     .option("--continue", `Continue the most recent ${serviceName()} chat`, false)
     .option("--project <projectId>", `Create new chats inside a project (Gemini: a notebook); see \`${cliName()} projects\``)
     .option("--output-format <format>", "One-shot output: text | json | stream-json", "text")
-    .option("--sandbox <mode>", "Shell sandbox: off | workspace | workspace-offline");
+    .option("--sandbox <mode>", "Shell sandbox: off | workspace | workspace-offline")
+    .addHelpText(
+      "after",
+      `\nInteractive use: add \`${cliName()} acp\` as an agent in an ACP client such as T3 Code, Zed, JetBrains IDEs or Neovim.\nOne prompt from the shell: ${cliName()} -p "<prompt>" (add --continue to keep the conversation going).`,
+    );
 
   program
     .command("login")
@@ -786,21 +730,6 @@ async function main(): Promise<void> {
     });
 
   program
-    .command("chat")
-    .description(`Open the ${serviceName()} ACP agent in the Toad terminal UI`)
-    .option("--resume <chatId>", `Continue an existing ${serviceName()} chat by id`)
-    .option("--continue", `Continue the most recent ${serviceName()} chat`)
-    .action(async (cmdOpts: { resume?: string; continue?: boolean }) => {
-      const root = program.opts();
-      await openToad({
-        ...root,
-        cwd: root.cwd,
-        resume: cmdOpts.resume ?? root.resume,
-        continueLatest: cmdOpts.continue ?? root.continue,
-      });
-    });
-
-  program
     .command("acp")
     .description("Run Agent Client Protocol (ACP) stdio server for T3 Code")
     .option("--cdp <url>", "Existing Chrome CDP URL")
@@ -918,7 +847,7 @@ async function main(): Promise<void> {
       return;
     }
 
-    await openToad({ ...opts, cwd: opts.cwd, continueLatest: opts.continue });
+    program.outputHelp();
   });
 
   await program.parseAsync(argv);

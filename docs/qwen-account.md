@@ -10,7 +10,7 @@ chatrig run "Update the README from the project notes" --project <projectId>
 chatrig --project <projectId> chat                       # new chats are created in the project
 ```
 
-In ACP clients and Toad, choose a project with the **Project** option or `/projects` and `/project <id | number | none>`; the **Chat** menu then lists that project's chats. Changing the project opens a new web chat on the next prompt and carries recent text context over, like `/fork`. `/project-new <name>` creates a project and selects it.
+In ACP clients, choose a project with the **Project** option or `/projects` and `/project <id | number | none>`; the **Chat** menu then lists that project's chats. Changing the project opens a new web chat on the next prompt and carries recent text context over, like `/fork`. `/project-new <name>` creates a project and selects it.
 
 ## Agent tools
 

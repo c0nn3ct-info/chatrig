@@ -7,7 +7,6 @@ Every `chatrig` session is backed by a chat on chat.qwen.ai. You can start new c
 ```bash
 chatrig chats --limit 20                    # id, type, date and title of recent chats
 chatrig run "What did we decide last time?" --resume <chatId>
-chatrig chat --resume <chatId>              # in Toad
 chatrig -p "continue" --continue            # the most recent chat
 ```
 

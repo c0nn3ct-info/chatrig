@@ -11,7 +11,7 @@
 
 <p align="center"><strong>A coding agent on your web chat subscription</strong></p>
 <p align="center">Qwen Web by default, Gemini Web as an experimental provider</p>
-<p align="center"><em>In the terminal, in T3 Code, or behind an OpenAI-compatible API.</em></p>
+<p align="center"><em>In T3 Code and other ACP clients, in the terminal, or behind an OpenAI-compatible API.</em></p>
 
 <p align="center">
   <a href="https://github.com/c0nn3ct-info/chatrig/actions/workflows/ci.yml"><img src="https://github.com/c0nn3ct-info/chatrig/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -21,23 +21,17 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
 </p>
 
-<p align="center">
-  <img alt="Demo: a Qwen4-Max orchestrator in the terminal runs two Qwen3.7-Plus subagents, one generating an image and one writing and running code; the same chats appear live in the chat.qwen.ai web app, and the run ends with the page they built" src="./docs/assets/demo.gif" width="900">
-  <br>
-  <sub>A real run, sped up where marked. Left: <code>chatrig</code> in Toad. Right: the same chats in the chat.qwen.ai web app. At the end, the page the agents built.</sub>
-</p>
-
 > [!IMPORTANT]
 > chatrig is an unofficial project. It is not affiliated with, endorsed by or supported by Alibaba Cloud, the Qwen team or Google. It automates the [chat.qwen.ai](https://chat.qwen.ai) and [gemini.google.com](https://gemini.google.com) web apps in a Chrome profile you sign in to yourself, so it uses the plan you already have and needs no API key. It depends on how those sites work today and can break when they change.
 >
 > You complete sign-in and every verification step yourself. chatrig never solves or bypasses captchas, and it enters a password only when you hand it one in a file (`gemini-web login --password-file`). It collects no analytics or telemetry and connects only to the chat service and to whatever your tools call.
 
-chatrig runs a coding agent on top of a web chat: [chat.qwen.ai](https://chat.qwen.ai) by default, or [gemini.google.com](https://gemini.google.com) with `gemini-web` (see [Providers](./docs/providers.md)). The agent works with your files, the shell, MCP servers, a test browser and subagents, and each model turn goes through the service's own chats. You can use it as a terminal app, as an [Agent Client Protocol](https://agentclientprotocol.com/) provider for [T3 Code](https://t3.codes) and other ACP clients, or as a local OpenAI-compatible proxy.
+chatrig runs a coding agent on top of a web chat: [chat.qwen.ai](https://chat.qwen.ai) by default, or [gemini.google.com](https://gemini.google.com) with `gemini-web` (see [Providers](./docs/providers.md)). The agent works with your files, the shell, MCP servers, a test browser and subagents, and each model turn goes through the service's own chats. You can work with it in [T3 Code](https://t3.codes) and other [Agent Client Protocol](https://agentclientprotocol.com/) clients, run one-shot prompts from the terminal, or use it as a local OpenAI-compatible proxy.
 
 ## Features
 
 - Every Qwen request runs in a dedicated Chrome profile signed in to your chat.qwen.ai account.
-- chatrig has three front ends: the [Toad](https://github.com/batrachianai/toad) terminal UI with one-shot runs for scripts, an ACP provider for T3 Code, and an OpenAI-compatible API with streaming and tool calls.
+- chatrig works as an ACP agent for T3 Code, Zed, JetBrains IDEs and Neovim, runs one-shot prompts from the terminal for scripts, and serves an OpenAI-compatible API with streaming and tool calls.
 - The agent reads and edits files with diffs, runs shell commands (with background jobs and an optional sandbox), fetches web pages, drives a test browser tab and calls MCP servers. It supports hooks, custom commands and skills, `AGENTS.md` instructions, permission modes with saved rules, rewind with file checkpoints, compaction and `/review`.
 - The lead agent configures each subagent: its model, its tools and its context (files, a digest of the conversation or a fork of the current chat). It can show you a subagent's exact first message before running it.
 - The agent can use Qwen Web itself: continue existing chats, work inside Qwen projects, call web modes (search, deep research, web dev, artifacts, slides), generate and edit images, run video and podcast jobs, and ask other Qwen models in parallel.
@@ -52,7 +46,7 @@ chatrig runs a coding agent on top of a web chat: [chat.qwen.ai](https://chat.qw
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
-    <img alt="Architecture: T3 Code, Zed, JetBrains IDEs and Neovim (over ACP) and OpenAI SDK clients (over HTTP) talk to chatrig, which runs the agent loop and local tools and drives a Chrome profile you sign in to over CDP. In the Qwen tab it sends fetch() requests that Qwen's own script signs; in the Gemini tab it types the prompt and reads the reply stream. A helper daemon reads limits for T3 usage bars with the saved session, without Chrome." src="./docs/assets/architecture-light.png" width="900">
+    <img alt="Architecture: T3 Code, Zed, JetBrains IDEs and Neovim (over ACP) and opencode or OpenAI SDK clients (over HTTP) talk to chatrig, which runs the agent loop and local tools and drives a Chrome profile you sign in to over CDP. In the Qwen tab it sends fetch() requests that Qwen's own script signs; in the Gemini tab it types the prompt and reads the reply stream. A helper daemon reads limits for T3 usage bars with the saved session, without Chrome." src="./docs/assets/architecture-light.png" width="900">
   </picture>
 </p>
 
@@ -69,7 +63,7 @@ Gemini Web works differently: chatrig types the prompt into the page's composer 
 - macOS or Linux with Node.js 22.13 or newer.
 - Google Chrome. Chromium and Brave work too; if your browser lives somewhere unusual, set `CHATRIG_CHROME_PATH`.
 - A chat.qwen.ai account.
-- Optional: [Toad](https://github.com/batrachianai/toad) for the terminal UI (`uv tool install --python 3.14 batrachian-toad`) and [T3 Code](https://t3.codes) as a desktop app.
+- Optional: [T3 Code](https://t3.codes) or another ACP client for interactive work.
 
 ### Build
 
@@ -88,8 +82,10 @@ If you'd rather not use `npm link`, symlink the launcher yourself: `ln -s "$PWD/
 ```bash
 chatrig login              # opens chatrig's Chrome; sign in to chat.qwen.ai
 chatrig status             # checks Chrome, the session and the model list
-chatrig                    # opens the agent in Toad
+chatrig -p "Hello"         # runs one prompt and exits
 ```
+
+For interactive work, add chatrig to T3 Code or another ACP client as described under [Usage](#usage).
 
 ### Update
 
@@ -106,13 +102,19 @@ Sessions, the Chrome profile and settings live outside the repository, so an upd
 
 ## Usage
 
-### Terminal
-
-`chatrig` opens the agent in Toad. `chatrig -p "Explain this repository"` runs one prompt and exits; add `--output-format json` or `stream-json` for scripts. [Terminal and CLI](./docs/terminal.md) lists the slash commands you can use in a session: `/model`, `/mode`, `/resume`, `/new`, `/clear`, `/compact`, `/rewind`, `/review` and others.
-
 ### T3 Code
 
 Open **Settings → Providers → Add provider → Show more → Local ACP command**. Set **Executable** to the full path of `chatrig` (run `which chatrig`) and **Arguments** to `acp`, then pick **Qwen Web**, a model and, if you want, a Qwen project. Usage bars and session import are covered in [T3 Code](./docs/t3-code.md).
+
+Slash commands such as `/model`, `/mode`, `/resume`, `/new`, `/clear`, `/compact`, `/rewind` and `/review` work in the chat. [Terminal and CLI](./docs/terminal.md#slash-commands) lists them all.
+
+### Other ACP clients
+
+Zed, JetBrains IDEs, Neovim (with an ACP plugin) and other ACP clients can run chatrig as a custom agent with the command `chatrig acp`. Each client configures this in its own way; look for "custom agent" or "ACP agent" in its documentation.
+
+### Terminal
+
+`chatrig -p "Explain this repository"` runs one prompt and exits. `--continue` carries on in the most recent chat and `--resume <chatId>` in a specific one, so you can hold a conversation from the shell. Add `--output-format json` or `stream-json` for scripts. Run without arguments, `chatrig` prints its help.
 
 ### OpenAI-compatible API
 
@@ -127,7 +129,6 @@ The proxy serves `/v1/models` and `/v1/chat/completions` with streaming and `too
 
 | Command | Description |
 | --- | --- |
-| `chatrig` / `chatrig chat` | Open the agent in Toad |
 | `chatrig -p "<prompt>"` / `chatrig run "<prompt>"` | Run one prompt and exit |
 | `chatrig login` / `chatrig status` | Sign in; check Chrome, sign-in and models |
 | `chatrig models` | List Qwen Web models (`--refresh` reloads the list) |
@@ -158,7 +159,7 @@ chatrig reads project instructions from `AGENTS.md` (and `QWEN.md`). It looks fo
 
 | Topic | What it covers |
 | --- | --- |
-| [Terminal and CLI](./docs/terminal.md) | Toad, one-shot runs, JSON output, slash commands, permission modes |
+| [Terminal and CLI](./docs/terminal.md) | One-shot runs, JSON output, slash commands, permission modes |
 | [Sessions and chats](./docs/sessions.md) | Resuming chats, history, rewind, compaction, fork, deleting chats |
 | [Tools and permissions](./docs/tools-and-permissions.md) | Local tools, sandbox, background jobs, browser, subagents, hooks, commands, skills, rules |
 | [Qwen Web modes](./docs/web-modes.md) | Search, deep research, web dev, artifacts, images, video, podcasts, `ask_qwen` |
@@ -212,7 +213,7 @@ Tests never touch a real Chrome, the network or a Qwen account. [CONTRIBUTING.md
 - [Qwen](https://chat.qwen.ai) for the models and the web app chatrig drives. "Qwen" and related names are trademarks of their respective owners.
 - [Playwright](https://playwright.dev/) (Apache-2.0) for the CDP connection to Chrome.
 - The [Agent Client Protocol](https://agentclientprotocol.com/) and [Model Context Protocol](https://modelcontextprotocol.io/) SDKs (Apache-2.0, MIT) for the ACP server and the MCP clients.
-- [Toad](https://github.com/batrachianai/toad) and [T3 Code](https://t3.codes), the terminal and desktop front ends.
+- [T3 Code](https://t3.codes), the main ACP client chatrig is tested with.
 - [Commander.js](https://github.com/tj/commander.js) and [Zod](https://zod.dev/) (MIT) for the CLI and data validation.
 
 chatrig is licensed under the [Apache License 2.0](./LICENSE). The software is provided "as is", without warranty of any kind.

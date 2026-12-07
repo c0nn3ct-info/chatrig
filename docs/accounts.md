@@ -12,7 +12,7 @@ chatrig accounts                  # lists accounts, sign-in, running Chrome and 
 Account names are 1 to 32 lowercase letters, digits, `-` or `_`. `--account` can be given anywhere on the command line, or set with `CHATRIG_ACCOUNT`; every command then works in that account:
 
 ```bash
-chatrig --account work                       # Toad, titled "Qwen Web (work)"
+chatrig --account work acp                   # ACP agent in that account
 chatrig --account work -p "Explain this repo"
 chatrig --account work serve --port 8790     # one OpenAI-compatible proxy per account
 chatrig --account work limits

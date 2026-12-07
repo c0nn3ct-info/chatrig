@@ -25,7 +25,7 @@ npm link               # optional: puts your build on PATH as `chatrig`
 | `npm run build` | Production bundle with tsup |
 | `npm run dev -- <args>` | Run from source without building |
 
-`bin/chatrig` runs `dist/cli.js`, so rebuild after changes before testing a linked `chatrig`, T3 Code or Toad.
+`bin/chatrig` runs `dist/cli.js`, so rebuild after changes before testing a linked `chatrig` or T3 Code.
 
 ## Tests
 

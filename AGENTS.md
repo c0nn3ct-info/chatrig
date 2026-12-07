@@ -4,7 +4,7 @@ Guidance for AI coding agents (and humans) working in this repository. User docu
 
 ## What this is
 
-`chatrig` is a coding agent harness for web chat services: Qwen Web (chat.qwen.ai) by default and Gemini Web (gemini.google.com, `gemini-web`). It drives a real Chrome tab over CDP (Playwright `connectOverCDP`), runs an agent loop with local tools on top of the service's chats, and serves it as a CLI (Toad), an ACP server (T3 Code) and an OpenAI-compatible proxy. See `docs/providers.md` for how providers fit in.
+`chatrig` is a coding agent harness for web chat services: Qwen Web (chat.qwen.ai) by default and Gemini Web (gemini.google.com, `gemini-web`). It drives a real Chrome tab over CDP (Playwright `connectOverCDP`), runs an agent loop with local tools on top of the service's chats, and serves it as an ACP server (T3 Code and other ACP clients), a one-shot CLI and an OpenAI-compatible proxy. See `docs/providers.md` for how providers fit in.
 
 ## Commands
 
@@ -15,7 +15,7 @@ npm run build        # tsup -> dist/cli.js (bin/chatrig runs it)
 npm test             # vitest run
 ```
 
-Run all three checks before you finish; build before testing, since some tests run `dist/cli.js`. Rebuild before testing a linked `chatrig`, T3 Code or Toad: they run `dist/`, not `src/`.
+Run all three checks before you finish; build before testing, since some tests run `dist/cli.js`. Rebuild before testing a linked `chatrig` or T3 Code: they run `dist/`, not `src/`.
 
 ## Layout
 
@@ -44,7 +44,7 @@ Run all three checks before you finish; build before testing, since some tests r
 - **Optional features are best effort.** Statistics, caches, the session snapshot and the helper daemon must never fail or block a turn.
 - **Secrets.** Never log or commit cookies, tokens or prompt text. Files with session data are written with mode `0600`.
 - **Gemini Web is driven through its page.** Turns are typed and sent with CDP input in a tab that one process claims at a time (window.name plus a lock file); replies are read from the network. Do not inject scripts into Gemini's page or call its generation endpoint directly; reads (chat list, history, limits) may use its batchexecute and GraphQL calls from the page.
-- **Several processes share one Chrome and one Qwen tab per account** (Toad, T3 Code, the proxy, the daemon). Avoid per-client CDP state such as `exposeBinding` or request interception on the shared tab.
+- **Several processes share one Chrome and one Qwen tab per account** (ACP clients, the proxy, the daemon). Avoid per-client CDP state such as `exposeBinding` or request interception on the shared tab.
 - **Accounts.** Everything tied to a Qwen sign-in (Chrome profile, `session.json`, caches, ACP sessions) takes an account and lives in `accountHome(account)`; logs, jobs, checkpoints and the usage log stay in the shared home. Code that runs for another account than the process's own (failover, the helper daemon) passes the account explicitly.
 - **T3 Code restarts `chatrig acp`** around turns and reconnects with `session/load`; keep session state in `~/.chatrig/sessions/`, not in memory only.
 - **Docs move with behavior.** Update `README.md`, `README.ru.md`, `docs/` and `CHANGELOG.md` when options or behavior change. Write `README.ru.md` in natural Russian with the same facts as `README.md`, not as a line-by-line translation. Keep the prose plain: no em dashes, no emoji in headings, no bold labels on list items.

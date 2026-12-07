@@ -221,7 +221,7 @@ interface Downstream {
 
 /**
  * A gemini.google.com tab that one turn at a time works in. Each process
- * claims its own tabs (window.name), so Toad, T3 Code and the proxy can use
+ * claims its own tabs (window.name), so several ACP clients and the proxy can use
  * one account at once without typing into each other's tab.
  */
 interface Lane {

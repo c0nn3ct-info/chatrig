@@ -1,10 +1,9 @@
 # Gemini Web (experimental)
 
-The harness also runs on Gemini Web (gemini.google.com). The agent loop, local tools, permissions, subagents, hooks, skills, T3 Code (ACP), Toad and the OpenAI-compatible proxy are the same as with Qwen Web; the web chat behind them and the service's own tools differ. See [Providers](./providers.md) for how the two fit together.
+The harness also runs on Gemini Web (gemini.google.com). The agent loop, local tools, permissions, subagents, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same as with Qwen Web; the web chat behind them and the service's own tools differ. See [Providers](./providers.md) for how the two fit together.
 
 ```bash
 gemini-web login                # sign in to Google in the harness Chrome (once)
-gemini-web                      # Toad, same as chatrig --provider gemini
 gemini-web -p "Explain this repo" --mode plan
 gemini-web acp                  # T3 Code provider
 gemini-web serve                # OpenAI-compatible proxy
@@ -23,7 +22,7 @@ gemini-web status               # Chrome, sign-in and a check of the web app's p
 | Sending a turn | In-page `fetch` of the chat API | The prompt is inserted into the page's composer and the send button is clicked with CDP mouse input, so the page builds its own request with its attestation |
 | Reading the reply | The API's event stream | Read passively from the network: the WebChannel downstream of `processSession`, decoded from protobuf |
 | Chat list, history, delete, notebooks, limits | REST API | The web app's own `batchexecute` and GraphQL calls from a Gemini tab |
-| Concurrency | Requests in one tab | A tab per concurrent turn (up to `GEMINI_MAX_TABS`, default 3, per process), claimed by one process at a time, so Toad, T3 Code and the proxy can share an account and subagents run in parallel |
+| Concurrency | Requests in one tab | A tab per concurrent turn (up to `GEMINI_MAX_TABS`, default 3, per process), claimed by one process at a time, so several ACP clients and the proxy can share an account and subagents run in parallel |
 | Chrome window | Visible or headless | Headless by default, presented as the same Chrome with a window (its user agent, window and screen size), so nothing appears on screen; `CHATRIG_HEADLESS=0` uses a minimized window instead (it shows for a moment when Chrome starts). `gemini-web login` always opens a window |
 | Home directory | `~/.chatrig` | `~/.chatrig/providers/gemini` (own Chrome profiles, sessions, logs, statistics) |
 | Helper daemon | port 8788 | port 8789 |

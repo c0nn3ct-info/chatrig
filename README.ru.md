@@ -11,7 +11,7 @@
 
 <p align="center"><strong>Агент для разработки поверх вашей подписки на веб-чат</strong></p>
 <p align="center">По умолчанию работает с Qwen Web, поддержка Gemini Web пока экспериментальная</p>
-<p align="center"><em>Работает в терминале, в T3 Code и как OpenAI-совместимый API.</em></p>
+<p align="center"><em>Работает в T3 Code и других ACP-клиентах, в терминале и как OpenAI-совместимый API.</em></p>
 
 <p align="center">
   <a href="https://github.com/c0nn3ct-info/chatrig/actions/workflows/ci.yml"><img src="https://github.com/c0nn3ct-info/chatrig/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -21,23 +21,17 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Лицензия: Apache-2.0"></a>
 </p>
 
-<p align="center">
-  <img alt="Демо: в терминале оркестратор на Qwen4-Max запускает двух субагентов на Qwen3.7-Plus. Один рисует картинку, другой пишет и запускает код. Те же чаты в реальном времени появляются в веб-интерфейсе chat.qwen.ai, а в конце видна страница, которую собрали агенты" src="./docs/assets/demo.gif" width="900">
-  <br>
-  <sub>Настоящий запуск, ускоренные фрагменты отмечены. Слева <code>chatrig</code> в Toad, справа те же чаты в веб-интерфейсе chat.qwen.ai. В конце показана страница, которую собрали агенты.</sub>
-</p>
-
 > [!IMPORTANT]
 > Это неофициальный проект. Он не связан с Alibaba Cloud, командой Qwen и Google, и они его не поддерживают. chatrig управляет веб-приложениями [chat.qwen.ai](https://chat.qwen.ai) и [gemini.google.com](https://gemini.google.com) в профиле Chrome, куда вы входите сами. Поэтому он работает на вашем текущем тарифе и не требует API-ключа, но может сломаться после любого обновления этих сайтов.
 >
 > Вход и все проверки вы проходите сами. chatrig не решает и не обходит капчи, а пароль вводит, только если вы передали его в файле (`gemini-web login --password-file`). Он не собирает аналитику и телеметрию и обращается только к сервису чата и к тем адресам, которые вызывают ваши инструменты.
 
-chatrig запускает агента для разработки поверх веб-чата. По умолчанию он работает с [chat.qwen.ai](https://chat.qwen.ai), а команда `gemini-web` переключает его на [gemini.google.com](https://gemini.google.com) (подробнее в разделе [о провайдерах](./docs/providers.md)). Агент работает с файлами, shell, MCP-серверами, тестовым браузером и субагентами, а каждый ход модели проходит через обычные чаты сервиса. Пользоваться им можно в терминале, в [T3 Code](https://t3.codes) и других клиентах [Agent Client Protocol](https://agentclientprotocol.com/) или через локальный OpenAI-совместимый прокси.
+chatrig запускает агента для разработки поверх веб-чата. По умолчанию он работает с [chat.qwen.ai](https://chat.qwen.ai), а команда `gemini-web` переключает его на [gemini.google.com](https://gemini.google.com) (подробнее в разделе [о провайдерах](./docs/providers.md)). Агент работает с файлами, shell, MCP-серверами, тестовым браузером и субагентами, а каждый ход модели проходит через обычные чаты сервиса. Работать с ним можно в [T3 Code](https://t3.codes) и других клиентах [Agent Client Protocol](https://agentclientprotocol.com/), запускать разовые запросы из терминала или подключать как локальный OpenAI-совместимый прокси.
 
 ## Возможности
 
 - Запросы к Qwen выполняются в отдельном профиле Chrome под вашим аккаунтом chat.qwen.ai.
-- Интерфейсов три: терминальный [Toad](https://github.com/batrachianai/toad) с разовыми запусками для скриптов, ACP-провайдер для T3 Code и OpenAI-совместимый API со стримингом и вызовом инструментов.
+- chatrig работает как ACP-агент для T3 Code, Zed, IDE JetBrains и Neovim, выполняет разовые запросы из терминала для скриптов и отдаёт OpenAI-совместимый API со стримингом и вызовом инструментов.
 - Агент читает и правит файлы с показом diff, запускает команды в shell (в том числе фоновые и в песочнице), загружает веб-страницы, управляет тестовой вкладкой браузера и вызывает MCP-серверы. Есть хуки, свои команды и навыки, инструкции из `AGENTS.md`, режимы разрешений с сохранёнными правилами, откат вместе с изменениями в файлах, сжатие контекста и `/review`.
 - Ведущий агент сам настраивает каждого субагента: выбирает модель, инструменты и контекст (файлы, краткое содержание разговора или копию текущего чата). Перед запуском можно посмотреть, какое первое сообщение получит субагент.
 - Агенту доступны функции самого Qwen Web. Он продолжает существующие чаты, работает в проектах Qwen, вызывает веб-режимы (поиск, deep research, web dev, артефакты, слайды), создаёт и редактирует изображения, запускает генерацию видео и подкастов и параллельно задаёт вопросы другим моделям Qwen.
@@ -52,7 +46,7 @@ chatrig запускает агента для разработки поверх
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
-    <img alt="Архитектура: T3 Code, Zed, IDE JetBrains и Neovim (по ACP) и клиенты OpenAI SDK (по HTTP) подключаются к chatrig. Он запускает агента с локальными инструментами и по CDP управляет профилем Chrome, в который вы вошли сами. Во вкладке Qwen он отправляет fetch(), который подписывает скрипт Qwen, а во вкладке Gemini вводит запрос и читает поток ответа. Вспомогательный демон читает лимиты для индикаторов T3 по сохранённой сессии, без Chrome." src="./docs/assets/architecture-light.png" width="900">
+    <img alt="Архитектура: T3 Code, Zed, IDE JetBrains и Neovim (по ACP) а также opencode и клиенты OpenAI SDK (по HTTP) подключаются к chatrig. Он запускает агента с локальными инструментами и по CDP управляет профилем Chrome, в который вы вошли сами. Во вкладке Qwen он отправляет fetch(), который подписывает скрипт Qwen, а во вкладке Gemini вводит запрос и читает поток ответа. Вспомогательный демон читает лимиты для индикаторов T3 по сохранённой сессии, без Chrome." src="./docs/assets/architecture-light.png" width="900">
   </picture>
 </p>
 
@@ -69,7 +63,7 @@ chatrig запускает агента для разработки поверх
 - macOS или Linux, Node.js 22.13 или новее.
 - Google Chrome. Подойдут и Chromium с Brave; если браузер установлен в нестандартное место, укажите путь в `CHATRIG_CHROME_PATH`.
 - Аккаунт chat.qwen.ai.
-- По желанию: [Toad](https://github.com/batrachianai/toad) для работы в терминале (`uv tool install --python 3.14 batrachian-toad`) и десктопное приложение [T3 Code](https://t3.codes).
+- По желанию: [T3 Code](https://t3.codes) или другой ACP-клиент для интерактивной работы.
 
 ### Сборка
 
@@ -88,8 +82,10 @@ npm link            # добавляет `chatrig` в PATH
 ```bash
 chatrig login              # открывает Chrome для chatrig; войдите в chat.qwen.ai
 chatrig status             # проверяет Chrome, сессию и список моделей
-chatrig                    # открывает агента в Toad
+chatrig -p "Привет"        # выполняет один запрос и завершает работу
 ```
+
+Для интерактивной работы подключите chatrig к T3 Code или другому ACP-клиенту, как описано в разделе [«Как пользоваться»](#как-пользоваться).
 
 ### Обновление
 
@@ -106,13 +102,19 @@ git pull && npm install && npm run build
 
 ## Как пользоваться
 
-### В терминале
-
-`chatrig` открывает агента в Toad. `chatrig -p "Объясни структуру репозитория"` выполняет один запрос и завершает работу, а для скриптов есть `--output-format json` и `stream-json`. Команды, доступные в сессии (`/model`, `/mode`, `/resume`, `/new`, `/clear`, `/compact`, `/rewind`, `/review` и другие), перечислены в разделе [Terminal and CLI](./docs/terminal.md).
-
 ### В T3 Code
 
 Откройте **Settings → Providers → Add provider → Show more → Local ACP command**. В поле **Executable** укажите полный путь к `chatrig` (его выводит `which chatrig`), в поле **Arguments** укажите `acp`. Затем выберите **Qwen Web**, модель и, если нужно, проект Qwen. Индикаторы лимитов и импорт сессий описаны в разделе [T3 Code](./docs/t3-code.md).
+
+В чате работают slash-команды: `/model`, `/mode`, `/resume`, `/new`, `/clear`, `/compact`, `/rewind`, `/review` и другие. Полный список есть в разделе [Terminal and CLI](./docs/terminal.md#slash-commands).
+
+### В других ACP-клиентах
+
+Zed, IDE JetBrains, Neovim (с ACP-плагином) и другие ACP-клиенты могут запускать chatrig как собственного агента командой `chatrig acp`. Где это настраивается, смотрите в документации клиента: обычно нужный раздел называется «custom agent» или «ACP agent».
+
+### В терминале
+
+`chatrig -p "Объясни структуру репозитория"` выполняет один запрос и завершает работу. С `--continue` разговор продолжается в последнем чате, с `--resume <chatId>` в выбранном, так что переписываться можно прямо из shell. Для скриптов есть `--output-format json` и `stream-json`. Без аргументов `chatrig` выводит справку.
 
 ### Через OpenAI-совместимый API
 
@@ -127,7 +129,6 @@ export OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_API_KEY=chatrig OPENAI_MO
 
 | Команда | Что делает |
 | --- | --- |
-| `chatrig` / `chatrig chat` | Открывает агента в Toad |
 | `chatrig -p "<запрос>"` / `chatrig run "<запрос>"` | Выполняет один запрос и завершает работу |
 | `chatrig login` / `chatrig status` | Вход в аккаунт; проверка Chrome, входа и моделей |
 | `chatrig models` | Список моделей Qwen Web (`--refresh` загружает его заново) |
@@ -160,7 +161,7 @@ export OPENAI_BASE_URL=http://127.0.0.1:8787/v1 OPENAI_API_KEY=chatrig OPENAI_MO
 
 | Раздел | О чём |
 | --- | --- |
-| [Terminal and CLI](./docs/terminal.md) | Toad, разовые запуски, вывод в JSON, slash-команды, режимы разрешений |
+| [Terminal and CLI](./docs/terminal.md) | Разовые запуски, вывод в JSON, slash-команды, режимы разрешений |
 | [Sessions and chats](./docs/sessions.md) | Продолжение чатов, история, откат, сжатие контекста, форк, удаление чатов |
 | [Tools and permissions](./docs/tools-and-permissions.md) | Локальные инструменты, песочница, фоновые задачи, браузер, субагенты, хуки, команды, навыки, правила |
 | [Qwen Web modes](./docs/web-modes.md) | Поиск, deep research, web dev, артефакты, изображения, видео, подкасты, `ask_qwen` |
@@ -214,7 +215,7 @@ npm test
 - [Qwen](https://chat.qwen.ai): модели и веб-приложение, с которыми работает chatrig. Название «Qwen» и связанные с ним товарные знаки принадлежат их владельцам.
 - [Playwright](https://playwright.dev/) (Apache-2.0): подключение к Chrome по CDP.
 - SDK [Agent Client Protocol](https://agentclientprotocol.com/) и [Model Context Protocol](https://modelcontextprotocol.io/) (Apache-2.0, MIT): ACP-сервер и MCP-клиенты.
-- [Toad](https://github.com/batrachianai/toad) и [T3 Code](https://t3.codes): терминальный и десктопный интерфейсы.
+- [T3 Code](https://t3.codes): основной ACP-клиент, с которым проверяется chatrig.
 - [Commander.js](https://github.com/tj/commander.js) и [Zod](https://zod.dev/) (MIT): CLI и проверка данных.
 
 Проект распространяется по [лицензии Apache 2.0](./LICENSE). Программа предоставляется «как есть», без каких-либо гарантий.

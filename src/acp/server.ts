@@ -1048,11 +1048,8 @@ export function createAcpAgentApp(opts: {
     .agent({ name: cliName() })
     .onRequest(acp.methods.agent.initialize, async ({ params }) => {
       trace("initialize", params);
-      // Toad 0.6 omits process-group termination and its kill handler mismatches
-      // the ACP sessionId field. Use the local process-group runner for it.
       clientName = params.clientInfo?.name?.toLowerCase() ?? "";
-      terminalSupported = params.clientCapabilities?.terminal === true &&
-        params.clientInfo?.name?.toLowerCase() !== "toad";
+      terminalSupported = params.clientCapabilities?.terminal === true;
       return {
         protocolVersion: acp.PROTOCOL_VERSION,
         agentCapabilities: {

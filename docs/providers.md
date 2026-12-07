@@ -1,6 +1,6 @@
 # Providers
 
-The harness drives a web chat service in a real Chrome profile and puts a coding agent on top of it. The agent loop, local tools, permissions, subagents, hooks, skills, T3 Code (ACP), Toad and the OpenAI-compatible proxy do not depend on the service; a **provider** connects them to one.
+The harness drives a web chat service in a real Chrome profile and puts a coding agent on top of it. The agent loop, local tools, permissions, subagents, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy do not depend on the service; a **provider** connects them to one.
 
 | Provider | Command | Service | Docs |
 | --- | --- | --- | --- |
@@ -12,7 +12,7 @@ A process runs one provider (`--provider`, `CHATRIG_PROVIDER`). Each provider ha
 ## How a provider fits in
 
 ```
-CLI / ACP (T3 Code, Toad) / OpenAI proxy
+CLI / ACP (T3 Code, Zed, ...) / OpenAI proxy
         │
    AgentSession  ── local tools, permissions, subagents, compaction
         │

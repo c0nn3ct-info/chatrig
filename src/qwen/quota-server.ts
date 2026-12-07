@@ -157,7 +157,7 @@ function cdpClientCount(port: number, chromePid: number, profileDir: string): nu
 
 /**
  * Closes the harness Chrome once no chatrig process has used it for the idle
- * period. While some process is still connected (an open Toad session, or a
+ * period. While some process is still connected (an open ACP session, or a
  * version from before activity tracking), it waits three times as long.
  * Chrome reached through CHATRIG_CDP_URL/--cdp is never touched.
  */
