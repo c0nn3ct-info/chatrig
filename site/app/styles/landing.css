@@ -12,7 +12,7 @@
   isolation: isolate;
   background: var(--surface-canvas);
   color: var(--text);
-  overflow-x: clip;
+  /* No overflow-x clip here: the root clips (app.css), or the sticky nav jumps on iOS. */
 }
 
 /* The lockup is 124.39 by 32; its width is known, so the maker's link can stand beside it. */
@@ -1169,6 +1169,13 @@
 .scene__card,
 .scene__list {
   inline-size: 100%;
+}
+
+/* Alloy lays list rows out lazily (content-visibility: auto) and holds each at one row's height until it nears the
+   screen. On a phone these rows wrap to two or three lines, so the page grew by up to 290px as they came near, and
+   the text in view moved when the list was above it. Four rows need no lazy layout. */
+.landing .al-list .al-list__group > .al-list-item {
+  content-visibility: visible;
 }
 
 .diff {

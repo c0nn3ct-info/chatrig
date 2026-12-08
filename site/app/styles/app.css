@@ -66,6 +66,18 @@ body {
   font-family: var(--font-ui);
 }
 
+/* The guard against a sideways scroll is on the root and nowhere under it. On iOS, WebKit misplaces a sticky element
+   by a few pixels while the page scrolls if any ancestor clips one axis: the landing's nav and the docs' header
+   jumped in every iPhone browser. On the root the clip applies to the viewport, so no ancestor of a sticky bar clips.
+   Fumadocs clips its layout with overflow-x-clip (a utility, in a layer), so an unlayered rule takes that off. */
+:root {
+  overflow-x: clip;
+}
+
+#nd-docs-layout {
+  overflow-x: visible;
+}
+
 /* Fumadocs relies on Tailwind's reset for links; Alloy's link look (the accent, underlined) is for the landing's
    running text. Outside the landing, links go back to the reset, and the docs' own components style them. */
 @layer docs-reset {
