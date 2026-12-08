@@ -150,16 +150,21 @@ async function uploadLocalFiles(
   const uploads: QwenUploadedFile[] = [];
   for (const entry of paths) {
     signal?.throwIfAborted();
-    const absPath = path.isAbsolute(entry) ? path.normalize(entry) : path.resolve(cwd, entry);
-    const stat = fs.statSync(absPath, { throwIfNoEntry: false });
-    if (!stat?.isFile()) throw new Error(`File not found: ${absPath}`);
-    if (stat.size === 0 || stat.size > MAX_PROJECT_FILE_BYTES) {
-      throw new Error(`File must be between 1 byte and 50 MB: ${absPath}`);
-    }
-    const mime = MIME_BY_EXT[path.extname(absPath).toLowerCase()] ?? "text/plain";
-    uploads.push(await backend.uploadFile({ name: path.basename(absPath), mime, data: fs.readFileSync(absPath), signal }));
+    uploads.push(await backend.uploadFile({ ...readLocalFile(cwd, entry), signal }));
   }
   return uploads;
+}
+
+/** A local file to upload into a project (1 byte to 50 MB), with its type from the extension. */
+export function readLocalFile(cwd: string, entry: string): { name: string; mime: string; data: Buffer } {
+  const absPath = path.isAbsolute(entry) ? path.normalize(entry) : path.resolve(cwd, entry);
+  const stat = fs.statSync(absPath, { throwIfNoEntry: false });
+  if (!stat?.isFile()) throw new Error(`File not found: ${absPath}`);
+  if (stat.size === 0 || stat.size > MAX_PROJECT_FILE_BYTES) {
+    throw new Error(`File must be between 1 byte and 50 MB: ${absPath}`);
+  }
+  const mime = MIME_BY_EXT[path.extname(absPath).toLowerCase()] ?? "text/plain";
+  return { name: path.basename(absPath), mime, data: fs.readFileSync(absPath) };
 }
 
 async function projectsTool(

@@ -64,6 +64,8 @@ export interface ChatGptReply {
   pendingAsync: boolean;
   /** ChatGPT's own tools the model called in this turn, other than search and image generation ("functions.exec", "python"). */
   nativeTools: string[];
+  /** ChatGPT's web tools the model reached for in this turn: search and the page's widgets ("web.run", "genui.search"). */
+  webTools: string[];
   /** The stream has ended. */
   done: boolean;
 }
@@ -166,7 +168,7 @@ export function cleanReplyText(text: string, references?: unknown): string {
     out = out.split(ref.matched_text).join(replacement);
   }
   // Markers without a reference: an entity keeps its name, anything else goes.
-  out = out.replace(/\uE200entity\uE202\["[^"]*","([^"]*)"[^\uE201]*\uE201/g, "$1");
+  out = out.replace(/\uE200entity\uE202\[\s*"[^"]*"\s*,\s*"([^"]*)"[^\uE201]*\uE201/g, "$1");
   out = out.replace(/\uE200[^\uE201]*\uE201/g, "");
   out = out.replace(/[\uE200-\uE206]/g, "");
   // The model wraps literal markup (tags the page would otherwise read) in <escape>; the page shows what is inside.
@@ -177,7 +179,15 @@ export function cleanReplyText(text: string, references?: unknown): string {
   out = outsideCode(out, (part) =>
     part
       .replace(/<card\b[^>]*>([\s\S]*?)<\/card>/g, (_, body: string) => cardText(body))
-      .replace(/<badge(?:\s+[a-z-]+="[^"]*")*\s*>([^<]*)<\/badge>/g, "$1"));
+      .replace(/<(badge|caption)(?:\s+[a-z-]+="[^"]*")*\s*>([^<]*)<\/\1>/g, "$2")
+      // A component the page draws from its own data ('<CurrencyConverterWidgetWithSource from_currency="EUR" ... />',
+      // '<Cite ref="turn0search1"/>'): the reply's text carries what it shows; one with a text of its own keeps that text.
+      // Only tags with attributes: a bare '<Button />' in the text is the text's own.
+      .replace(/([ \t]*)<[A-Z][A-Za-z0-9]*(\s+[A-Za-z_][\w-]*=[^<>]*)\/>([ \t]*)/g, (_m: string, before: string, attrs: string, after: string) => {
+        const own = /(?:^|\s)(?:name|label|text|title)="([^"]+)"/.exec(attrs)?.[1];
+        return own ? `${before}${own}${after}` : "";
+      })
+      .replace(/\n{3,}/g, "\n\n"));
   return out.replace(/\?utm_source=chatgpt\.com\)/g, ")").replace(/[?&]utm_source=chatgpt\.com/g, "");
 }
 
@@ -196,8 +206,34 @@ function cardText(body: string): string {
       .split("\n")
       .map((l) => l.trim())
       .filter(Boolean);
-  const rows = body.replace(/<(row|grid-item|item|cell)\b[^>]*>([\s\S]*?)<\/\1>/g, (_, _tag: string, row: string) => `\n${lines(row).join(" · ")}\n`);
+  // A row of columns (an hourly forecast) reads as a line per column; any other row as one line.
+  const row = (inner: string) =>
+    /<col\b/.test(inner)
+      ? [...inner.matchAll(/<col\b[^>]*>([\s\S]*?)<\/col>/g)].map((m) => lines(m[1]).join(" · ")).filter(Boolean).join("\n")
+      : lines(inner).join(" · ");
+  const rows = expandEach(body).replace(/<(row|grid-item|item|cell)\b[^>]*>([\s\S]*?)<\/\1>/g, (_, _tag: string, inner: string) => `\n${row(inner)}\n`);
   return lines(rows).join("\n");
+}
+
+/**
+ * Expands the page's template loops ('{#each [{t:"6 PM",v:16}] as h}<text>{h.t}</text>{/each}') with their data; a
+ * loop whose data does not read as a list is dropped.
+ */
+function expandEach(text: string): string {
+  return text.replace(/\{#each\s+(\[[\s\S]*?\])\s+as\s+([A-Za-z_]\w*)\}([\s\S]*?)\{\/each\}/g, (_, list: string, name: string, body: string) => {
+    let items: unknown;
+    try {
+      items = JSON.parse(list.replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g, '$1"$2":'));
+    } catch {
+      return "";
+    }
+    if (!Array.isArray(items)) return "";
+    const field = new RegExp(`\\{${name}\\.(\\w+)\\}`, "g");
+    return items.map((item) => body.replace(field, (_m: string, key: string) => {
+      const value = item && typeof item === "object" ? (item as Record<string, unknown>)[key] : undefined;
+      return value === undefined || value === null ? "" : String(value);
+    })).join("\n");
+  });
 }
 
 /**
@@ -212,7 +248,12 @@ export function streamableText(text: string): string {
     const at = text.lastIndexOf(`<${tag}`);
     return at >= tail && !text.includes(`</${tag}>`, at) ? at : -1;
   };
-  const cut = [open("card"), open("badge"), text.search(/<(?:c(?:a(?:r(?:d)?)?)?|b(?:a(?:d(?:g(?:e)?)?)?)?)?$/)]
+  // A widget's tag ('<CurrencyConverter...' up to its '/>').
+  const widget = (() => {
+    const m = /<[A-Z][A-Za-z0-9]*(?:\s[^<>]*)?$/.exec(text);
+    return m ? m.index : -1;
+  })();
+  const cut = [open("card"), open("badge"), open("caption"), widget, text.search(/<(?:c(?:a(?:r(?:d)?|p(?:t(?:i(?:o(?:n)?)?)?)?)?)?|b(?:a(?:d(?:g(?:e)?)?)?)?)?$/)]
     .filter((i) => i >= tail)
     .sort((a, b) => a - b)[0];
   return cut === undefined ? text : text.slice(0, cut);
@@ -401,11 +442,13 @@ export class ChatGptReplyStream {
     let model: string | undefined;
     let pendingAsync = this.asyncPending;
     const nativeTools: string[] = [];
+    const webTools: string[] = [];
     for (const message of messages) {
       const recipient = message.recipient ?? "all";
       if (message.author?.role === "assistant" && /^(functions\.|python|container\.|computer\.|canmore\.)/.test(recipient) && !nativeTools.includes(recipient)) {
         nativeTools.push(recipient);
       }
+      if (message.author?.role === "assistant" && /^(web|genui)\./.test(recipient) && !webTools.includes(recipient)) webTools.push(recipient);
       model = modelOf(message) ?? model;
       const content = message.content;
       const type = content?.content_type;
@@ -443,6 +486,7 @@ export class ChatGptReplyStream {
       limitNotice: this.limitNotice,
       pendingAsync,
       nativeTools,
+      webTools,
       done: this.complete,
     };
   }

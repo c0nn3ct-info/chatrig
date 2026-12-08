@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { AgentSession } from "../src/agent/session.js";
-import { builtinToolSpecs, executeBuiltinTool, serviceTools } from "../src/agent/tools.js";
-import { chatgptChatId, deepResearchState, parseChatGptHistory, parseChatList, parseProjectList, parseTasks, scheduleText, turnFromEnd, userText } from "../src/chatgpt/api.js";
+import { builtinToolSpecs, describeToolCall, executeBuiltinTool, serviceTools } from "../src/agent/tools.js";
+import { chatgptChatId, customInstructionsPatch, deepResearchState, parseApps, parseChatGptHistory, parseChatList, parseCustomInstructions, parseProjectFiles, parseProjectList, parseTasks, scheduleIcs, scheduleOf, scheduleProblem, scheduleText, timingModeFor, turnFromEnd, userText } from "../src/chatgpt/api.js";
 import { branchChatId, chatgptChatUrl, isChatGptChat, parseBranchChatId, pasteChunks } from "../src/chatgpt/backend.js";
 import { chatgptLimitReached, parseChatGptUsage } from "../src/chatgpt/limits.js";
 import { chatgptModelId, expectedSlugs, parseChatGptModels, powerFor, CHATGPT_MODELS } from "../src/chatgpt/models.js";
@@ -117,12 +117,22 @@ it("reports a stream error and replaces citation markers with their links", () =
   expect(cleanReplyText(card)).toBe("Oslo · 8:40 AM\n1°C · 34°F\n**Mostly clear**\nHigh: **2°C** · Low: **−4°C**\n\nSunny today.");
   expect(cleanReplyText("<card>\n<grid columns={2}>\n<grid-item>\nToday's high\n**2°C**\n</grid-item>\n<grid-item>\nLow\n**−4°C**\n</grid-item>\n</grid>\n</card>"))
     .toBe("Today's high · **2°C**\nLow · **−4°C**");
+  // A template loop expands with its data; a row of columns reads as a line per column.
+  const hourly = '<card>\n<row justify="between">\n{#each [{t:"6 PM",v:16,i:"cloud-sun",p:39},{t:"7 PM",v:15,i:"cloud",p:56}] as h}\n<col><caption>{h.t}</caption><icon name={h.i} color={h.i==="cloud"?"#60A5FA":"#94A3B8"}/>\n**{h.v}°C**\n<text size="xs">{h.p}%</text></col>\n{/each}\n</row>\n</card>';
+  expect(cleanReplyText(hourly)).toBe("6 PM · **16°C** · 39%\n7 PM · **15°C** · 56%");
+  // Widgets the page fills from its own data go; a component with a text of its own keeps it; captions keep their text.
+  expect(cleanReplyText('The rate is:\n\n<CurrencyConverterWidgetWithSource from_currency="EUR" to_currency="USD" amount={1}/>\n\n\n\n**€1 = $1.09** <Cite ref="turn5search1"/>\n\n<caption>Updated 07:25 UTC.</caption>'))
+    .toBe("The rate is:\n\n**€1 = $1.09**\n\nUpdated 07:25 UTC.");
+  expect(cleanReplyText('**<Entity name="Max Verstappen" kind="person"/>** won.')).toBe("**Max Verstappen** won.");
+  expect(cleanReplyText('**\uE200entity\uE202[ "people", "Max Verstappen", "F1 driver" ]\uE201** won.')).toBe("**Max Verstappen** won.");
   // While it streams, an open card or badge (or the start of its tag) waits; code blocks never do.
   expect(streamableText("Weather:\n<card gap={2}>\n  <row>")).toBe("Weather:\n");
   expect(streamableText("Weather:\n<ca")).toBe("Weather:\n");
   expect(streamableText('Status <badge color="ok">Do')).toBe("Status ");
   expect(streamableText("```html\n<card>")).toBe("```html\n<card>");
   expect(streamableText("```\n<card>\n```\nDone")).toBe("```\n<card>\n```\nDone");
+  expect(streamableText('Rate:\n<CurrencyConverterWidgetWithSource from_currency="EUR"')).toBe("Rate:\n");
+  expect(streamableText("Updated: <capt")).toBe("Updated: ");
 });
 
 // ---------- history, list, projects ----------
@@ -287,6 +297,60 @@ it("reads scheduled tasks, with their iCalendar schedules in words", () => {
     schedule: "weekly on Sat at 10:00 (Europe/Moscow)", nextRun: "2026-12-12T10:00:00+03:00", chatId: CHAT,
   });
   expect(tasks[0].nextRunAt).toBe(Date.parse("2026-12-12T10:00:00+03:00"));
+});
+
+it("builds the iCalendar schedule the Scheduled page saves, and reads one back", () => {
+  const now = new Date("2026-12-08T08:00:00Z"); // 11:00 in Moscow, a Tuesday
+  const tz = "Europe/Moscow";
+  expect(scheduleIcs({ repeat: "weekly", time: "10:00", days: ["sat"] }, tz, now))
+    .toBe("BEGIN:VEVENT\nDTSTART;TZID=Europe/Moscow:20261208T100000\nRRULE:FREQ=WEEKLY;BYDAY=SA;BYHOUR=10;BYMINUTE=0\nEND:VEVENT");
+  // Without days a weekly task runs on today's weekday, a monthly one on today's date.
+  expect(scheduleIcs({ repeat: "weekly", time: "9:05" }, tz, now)).toContain("RRULE:FREQ=WEEKLY;BYDAY=TU;BYHOUR=9;BYMINUTE=5");
+  expect(scheduleIcs({ repeat: "monthly", time: "08:00", every: 2 }, tz, now)).toContain("RRULE:FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=8;BYHOUR=8;BYMINUTE=0");
+  expect(scheduleIcs({ repeat: "daily", time: "07:30" }, tz, now)).toContain("RRULE:FREQ=DAILY;BYHOUR=7;BYMINUTE=30");
+  expect(scheduleIcs({ repeat: "hourly", time: "00:15", every: 3 }, tz, now)).toContain("RRULE:FREQ=HOURLY;INTERVAL=3;BYMINUTE=15");
+  // A one-off task without a date runs today, or tomorrow once the time has passed.
+  expect(scheduleIcs({ repeat: "once", time: "12:00" }, tz, now)).toBe("BEGIN:VEVENT\nDTSTART;TZID=Europe/Moscow:20261208T120000\nEND:VEVENT");
+  expect(scheduleIcs({ repeat: "once", time: "10:00" }, tz, now)).toContain("DTSTART;TZID=Europe/Moscow:20261209T100000");
+  expect(timingModeFor("once")).toBe(0);
+  expect(timingModeFor("weekly")).toBe(1);
+
+  expect(scheduleOf("BEGIN:VEVENT\nDTSTART;TZID=Europe/Moscow:20261212T100000\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=SA,SU;BYHOUR=10;BYMINUTE=0\nEND:VEVENT"))
+    .toEqual({ repeat: "weekly", time: "10:00", days: ["sat", "sun"], date: "2026-12-12", every: 2 });
+  expect(scheduleOf("BEGIN:VEVENT\nDTSTART;TZID=Europe/Moscow:20261220T071500\nEND:VEVENT")).toEqual({ repeat: "once", date: "2026-12-20", time: "07:15" });
+  expect(scheduleText("BEGIN:VEVENT\nDTSTART;TZID=Europe/Moscow:20261220T071500\nEND:VEVENT")).toBe("once on 2026-12-20 at 07:15 (Europe/Moscow)");
+
+  expect(scheduleProblem({ repeat: "daily", time: "25:00" }, tz)).toMatch(/HH:MM/);
+  expect(scheduleProblem({ repeat: "weekly", time: "10:00", days: ["sunday"] }, tz)).toMatch(/days/);
+  expect(scheduleProblem({ repeat: "daily", time: "10:00" }, "Mars/Olympus")).toMatch(/time zone/);
+  expect(scheduleProblem({ repeat: "monthly", time: "10:00", day: 31 }, tz)).toBeUndefined();
+});
+
+it("reads project files, linked apps and custom instructions, and changes only the instructions given", () => {
+  expect(parseProjectFiles({ files: [{ id: "6b17", file_id: "file_1", name: "notes.md", type: "text/markdown", size: 45, created_at: "2026-12-08T08:13:22+00:00" }] }))
+    .toEqual([{ id: "file_1", name: "notes.md", type: "text/markdown", size: 45, createdAt: Date.parse("2026-12-08T08:13:22+00:00") }]);
+  const apps = parseApps({ links: [
+    { id: "implicit_link::connector_openai_pdf", connector_id: "connector_openai_pdf", name: "PDF", labels: { implicit_link: "true" }, auth_status: "ACTIVE" },
+    { id: "link_1", connector_id: "connector_gmail", connector_name: "Gmail", connector_description: "Mail", auth_status: "EXPIRED", labels: {} },
+  ] });
+  expect(apps).toEqual([
+    { id: "connector_openai_pdf", name: "PDF", description: "", builtIn: true, status: "ACTIVE" },
+    { id: "connector_gmail", name: "Gmail", description: "Mail", builtIn: false, status: "EXPIRED" },
+  ]);
+  const ci = parseCustomInstructions({ enabled: true, name_user_message: "Ivan", role_user_message: "dev", about_user_message: "", other_user_message: "likes Rust", traits_model_message: "be brief", about_model_message: "" });
+  expect(ci).toEqual({ enabled: true, name: "Ivan", occupation: "dev", aboutUser: "likes Rust", traits: "be brief", aboutModel: "" });
+  expect(customInstructionsPatch({ name: "", traits: "plain" })).toEqual({ name_user_message: "", traits_model_message: "plain" });
+});
+
+it("treats reading ChatGPT's account as a read and changing it as an action", () => {
+  const kind = (name: string, args: Record<string, unknown>) => describeToolCall(name, args, home).kind;
+  expect(kind("chatgpt_account", { action: "apps" })).toBe("read");
+  expect(kind("chatgpt_projects", { action: "get" })).toBe("read");
+  expect(kind("chatgpt_projects", { action: "add_files" })).toBe("execute");
+  expect(kind("chatgpt_scheduled", { action: "list" })).toBe("read");
+  expect(kind("chatgpt_scheduled", { action: "create" })).toBe("execute");
+  expect(kind("chatgpt_personalization", { action: "forget" })).toBe("execute");
+  expect([...serviceTools("chatgpt")]).toContain("chatgpt_personalization");
 });
 
 // ---------- limits and models ----------

@@ -883,6 +883,7 @@ async function main(): Promise<void> {
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .option("--headless", "Launch Chrome in headless mode", false)
     .option("-m, --model <model>", "Default model")
+    .option("--keep-chats", "Keep Qwen Web's chats of the requests (Qwen Web has no temporary chats; they are deleted otherwise)", false)
     .action(
       async (cmdOpts: {
         port: string;
@@ -890,6 +891,7 @@ async function main(): Promise<void> {
         cdp?: string;
         headless: boolean;
         model?: string;
+        keepChats: boolean;
       }) => {
         // `-m` before or after `serve` (the root command has an option of the same name).
         const model = runModel(cmdOpts.model ?? program.opts().model);
@@ -906,6 +908,7 @@ async function main(): Promise<void> {
           host: cmdOpts.host,
           port: Number(cmdOpts.port) || 8787,
           defaultModel: model,
+          keepChats: cmdOpts.keepChats,
         });
         const info = await server.start();
         console.log(pc.green(`OpenAI-compatible proxy listening at ${info.baseUrl}`));

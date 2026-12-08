@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { currentProvider, getDefaultModelId, defaultModelFor, serviceName, type HarnessProvider } from "../config.js";
 import { executeGeminiAccountTool, GEMINI_ACCOUNT_TOOL_SPECS } from "./gemini-account-tools.js";
-import { CHATGPT_ACCOUNT_TOOL_SPECS, executeChatGptAccountTool } from "./chatgpt-account-tools.js";
+import { CHATGPT_ACCOUNT_TOOL_SPECS, executeChatGptAccountTool, isChatGptAccountReadCall } from "./chatgpt-account-tools.js";
 import {
   CLAUDE_ACCOUNT_TOOL_SPECS,
   executeClaudeAccountTool,
@@ -31,6 +31,7 @@ import {
   executeQwenAccountTool,
   isQwenAccountTool,
   QWEN_ACCOUNT_TOOL_SPECS,
+  readLocalFile,
 } from "./qwen-account-tools.js";
 
 export type ToolKind = "read" | "edit" | "search" | "execute" | "think" | "fetch";
@@ -477,7 +478,7 @@ const GEMINI_TOOL_SPECS: ToolSpec[] = [
 ];
 
 /** Tools of the ChatGPT web app that chatgpt_web can switch on. */
-export const CHATGPT_WEB_TOOL_NAMES = ["search", "deep_research", "study", "work"] as const;
+export const CHATGPT_WEB_TOOL_NAMES = ["search", "deep_research", "study", "work", "documents", "spreadsheets", "presentations", "pdf"] as const;
 
 const CHATGPT_TOOL_SPECS: ToolSpec[] = [
   {
@@ -485,14 +486,16 @@ const CHATGPT_TOOL_SPECS: ToolSpec[] = [
     kind: "execute",
     description:
       "Run a ChatGPT web app tool: search (web search with sources), deep_research (a multi-step web research report with sources; takes minutes, up to an hour; ChatGPT may first ask what to focus on: answer with the same tool, its chat and your answer as prompt), study (step-by-step tutoring), " +
-      "work (ChatGPT's Work agent in a chat of its own: multi-step jobs on the web and the account's apps, and scheduled tasks, e.g. \"every Saturday at 9:00 send me ...\"; set those up only when the user asks; when it asks something back, answer with tool work, its chat and your answer as prompt). " +
+      "work (ChatGPT's Work agent in a chat of its own: multi-step jobs on the web and in the account's apps; when it asks something back, answer with tool work, its chat and your answer as prompt; for scheduled tasks use chatgpt_scheduled), " +
+        "documents, spreadsheets, presentations and pdf (ChatGPT's apps that create and edit .docx, .xlsx, .pptx and PDF files; pass a file to edit in files). " +
       "Files ChatGPT makes in its own sandbox and links in the reply are downloaded. From a conversation on another service the tool runs in a ChatGPT chat of its own. For local workspace actions use the local tools.",
     parameters: {
       type: "object",
       properties: {
         tool: { enum: [...CHATGPT_WEB_TOOL_NAMES] },
         prompt: { type: "string" },
-        images: { type: "array", items: { type: "string" }, description: "Local images or files to attach." },
+        images: { type: "array", items: { type: "string" }, description: "Local images (or image links) to attach." },
+        files: { type: "array", items: { type: "string" }, description: "Local files of any type to attach (documents, spreadsheets, PDFs, data)." },
         chat: { type: "string", description: "Continue in this ChatGPT chat (id or link), e.g. to answer deep research's questions." },
         path: { type: "string", description: "Local directory for files ChatGPT returns (defaults to chatgpt-files/ inside cwd)." },
       },
@@ -684,6 +687,10 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
       title: `${name}${action ? ` (${action})` : ""}`,
       kind: isClaudeAccountReadCall(name, args) ? "read" : "execute",
     };
+  }
+  if (name === "chatgpt_chats" || name === "chatgpt_projects" || name === "chatgpt_scheduled" || name === "chatgpt_account" || name === "chatgpt_personalization") {
+    const action = typeof args.action === "string" ? args.action : "";
+    return { title: `${name}${action ? ` (${action})` : ""}`, kind: isChatGptAccountReadCall(name, args) ? "read" : "execute" };
   }
   const spec = getToolSpec(name);
   const kind: ToolKind = spec?.kind ?? "execute";
@@ -1833,10 +1840,16 @@ async function chatgptWebTool(
   // Work always starts in a chat of its own: it is a mode of a new chat.
   const ownChat = !given && (!context.chatId || tool === "work");
   const chatId = given || (ownChat ? await backend.createChat(model, "t2t", context.projectId) : context.chatId!);
-  const long = tool === "deep_research" || tool === "work";
+  const long = tool !== "search" && tool !== "study";
   const combined = combineWithTimeout(signal, long ? 70 * 60_000 : 20 * 60_000);
   try {
     const files = await collectInputImages(cwd, args.images, backend, combined);
+    if (Array.isArray(args.files) && args.files.length) {
+      if (!backend.uploadFile) throw new Error("This backend cannot attach files.");
+      for (const entry of args.files.filter((f): f is string => typeof f === "string" && f.trim() !== "")) {
+        files.push(asCompletionFile(await backend.uploadFile({ ...readLocalFile(cwd, entry.trim()), signal: combined })));
+      }
+    }
     let advanced: string | undefined;
     const sameChat = !ownChat && (!given || given === context.chatId);
     const res = await backend.streamTurn({
@@ -2100,6 +2113,7 @@ export async function executeBuiltinTool(
       case "chatgpt_projects":
       case "chatgpt_scheduled":
       case "chatgpt_account":
+      case "chatgpt_personalization":
         return await executeChatGptAccountTool(name, args, cwd, signal, context);
       case "gemini_web":
         return await geminiWebTool(cwd, args, signal, context);

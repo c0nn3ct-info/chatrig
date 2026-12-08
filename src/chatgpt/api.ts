@@ -330,14 +330,85 @@ export function parseMemories(response: unknown): ChatGptMemory[] {
 
 export interface ChatGptCustomInstructions {
   enabled: boolean;
+  /** What ChatGPT should call the user. */
+  name: string;
+  /** The user's occupation. */
+  occupation: string;
+  /** More about the user. */
   aboutUser: string;
+  /** How ChatGPT should respond (its traits). */
+  traits: string;
+  /** Older accounts' "how would you like ChatGPT to respond". */
   aboutModel: string;
 }
 
 /** Custom instructions of /backend-api/user_system_messages. */
 export function parseCustomInstructions(response: unknown): ChatGptCustomInstructions {
   const r = obj(response);
-  return { enabled: r.enabled !== false, aboutUser: str(r.about_user_message), aboutModel: str(r.about_model_message) };
+  return {
+    enabled: r.enabled !== false,
+    name: str(r.name_user_message),
+    occupation: str(r.role_user_message),
+    aboutUser: str(r.about_user_message) || str(r.other_user_message),
+    traits: str(r.traits_model_message),
+    aboutModel: str(r.about_model_message),
+  };
+}
+
+/** The /backend-api/user_system_messages fields of a change to the custom instructions (only the ones given). */
+export function customInstructionsPatch(change: Partial<ChatGptCustomInstructions>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (change.enabled !== undefined) out.enabled = change.enabled;
+  if (change.name !== undefined) out.name_user_message = change.name;
+  if (change.occupation !== undefined) out.role_user_message = change.occupation;
+  if (change.aboutUser !== undefined) out.about_user_message = change.aboutUser;
+  if (change.traits !== undefined) out.traits_model_message = change.traits;
+  if (change.aboutModel !== undefined) out.about_model_message = change.aboutModel;
+  return out;
+}
+
+export interface ChatGptProjectFile {
+  /** The file's id (file_...), which removes it. */
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  createdAt?: number;
+}
+
+/** The files ("sources") of a project, from /backend-api/gizmos/<project>. */
+export function parseProjectFiles(response: unknown): ChatGptProjectFile[] {
+  const files = obj(response).files;
+  return (Array.isArray(files) ? files : []).map((raw) => {
+    const f = obj(raw);
+    return { id: str(f.file_id) || str(f.id), name: str(f.name), type: str(f.type), size: typeof f.size === "number" ? f.size : 0, createdAt: apiTime(f.created_at) };
+  }).filter((f) => f.id);
+}
+
+export interface ChatGptApp {
+  id: string;
+  name: string;
+  description: string;
+  /** One of ChatGPT's own apps (Deep research, Documents, ...), linked for every account. */
+  builtIn: boolean;
+  /** ACTIVE, or why the link does not work (EXPIRED, ...). */
+  status: string;
+}
+
+/** The apps (connectors) linked to the account, from /backend-api/aip/connectors/links/list_accessible. */
+export function parseApps(response: unknown): ChatGptApp[] {
+  const links = obj(response).links;
+  return (Array.isArray(links) ? links : []).map((raw) => {
+    const l = obj(raw);
+    const labels = obj(l.labels);
+    return {
+      id: str(l.connector_id) || str(l.id),
+      name: str(l.connector_name) || str(l.name),
+      description: str(l.connector_description),
+      builtIn: labels.implicit_link === "true" || str(l.id).startsWith("implicit_link::"),
+      status: str(l.auth_status) || "ACTIVE",
+    };
+  }).filter((a) => a.id);
 }
 
 export interface ChatGptTask {
@@ -353,6 +424,10 @@ export interface ChatGptTask {
   state: string;
   nextRunAt?: number;
   chatId?: string;
+  /** The schedule as ChatGPT keeps it (iCalendar). */
+  ics: string;
+  /** The task's time zone. */
+  timezone: string;
 }
 
 const WEEKDAYS: Record<string, string> = { MO: "Mon", TU: "Tue", WE: "Wed", TH: "Thu", FR: "Fri", SA: "Sat", SU: "Sun" };
@@ -360,7 +435,11 @@ const WEEKDAYS: Record<string, string> = { MO: "Mon", TU: "Tue", WE: "Wed", TH: 
 /** A task's schedule in words from its iCalendar text ("daily at 09:00", "weekly on Sat at 10:00 (Europe/Moscow)"). */
 export function scheduleText(ics: string, fallback = ""): string {
   const rule = /RRULE:([^\n]+)/.exec(ics)?.[1];
-  if (!rule) return fallback;
+  if (!rule) {
+    // A one-off task: its DTSTART is the run.
+    const once = /DTSTART(?:;TZID=([^:;\n]+))?:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})/.exec(ics);
+    return once ? `once on ${once[2]}-${once[3]}-${once[4]} at ${once[5]}:${once[6]}${once[1] ? ` (${once[1]})` : ""}` : fallback;
+  }
   const parts = Object.fromEntries(rule.split(";").map((p) => p.split("=") as [string, string]));
   const tz = /TZID=([^:;\n]+)/.exec(ics)?.[1];
   const interval = Number(parts.INTERVAL ?? 1);
@@ -374,6 +453,106 @@ export function scheduleText(ics: string, fallback = ""): string {
     ? ` at ${parts.BYHOUR.split(",").map((h) => `${h.padStart(2, "0")}:${(parts.BYMINUTE ?? "0").split(",")[0].padStart(2, "0")}`).join(", ")}`
     : start && parts.FREQ !== "HOURLY" ? ` at ${start[1]}:${start[2]}` : "";
   return `${every}${days}${monthDays}${at}${tz ? ` (${tz})` : ""}`;
+}
+
+export type TaskRepeat = "once" | "hourly" | "daily" | "weekly" | "monthly";
+
+/** A task's schedule as people give it: how often, at what time, on which days. */
+export interface TaskSchedule {
+  repeat: TaskRepeat;
+  /** "HH:MM", 24-hour, in the task's time zone (hourly: the minute is used). */
+  time: string;
+  /** weekly: the weekdays ("mon".."sun"). */
+  days?: string[];
+  /** monthly: the day of the month. */
+  day?: number;
+  /** once: the day it runs; otherwise the first day it may run ("YYYY-MM-DD"). */
+  date?: string;
+  /** Every n hours, days, weeks or months (default 1). */
+  every?: number;
+}
+
+const ICS_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+const DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+/** The schedule a task's iCalendar text describes, as far as it does. */
+export function scheduleOf(ics: string): Partial<TaskSchedule> {
+  const start = /DTSTART[^:\n]*:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})/.exec(ics);
+  const date = start ? `${start[1]}-${start[2]}-${start[3]}` : undefined;
+  const rule = /RRULE:([^\n]+)/.exec(ics)?.[1];
+  if (!rule) return start ? { repeat: "once", date, time: `${start[4]}:${start[5]}` } : {};
+  const parts = Object.fromEntries(rule.split(";").map((p) => p.split("=") as [string, string]));
+  const freq = String(parts.FREQ ?? "").toLowerCase();
+  const repeat = (["hourly", "daily", "weekly", "monthly"] as const).find((r) => r === freq);
+  const hour = parts.BYHOUR?.split(",")[0] ?? start?.[4] ?? "0";
+  const minute = parts.BYMINUTE?.split(",")[0] ?? start?.[5] ?? "0";
+  return {
+    ...(repeat ? { repeat } : {}),
+    time: `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`,
+    ...(parts.BYDAY ? { days: parts.BYDAY.split(",").map((d) => DAY_NAMES[ICS_DAYS.indexOf(d.replace(/^[-+\d]+/, ""))]).filter(Boolean) } : {}),
+    ...(parts.BYMONTHDAY ? { day: Number(parts.BYMONTHDAY.split(",")[0]) } : {}),
+    ...(date ? { date } : {}),
+    ...(Number(parts.INTERVAL) > 1 ? { every: Number(parts.INTERVAL) } : {}),
+  };
+}
+
+/** The date and time it is in a time zone ("YYYY-MM-DD", "HH:MM") and the weekday (0 = Monday). */
+function zonedNow(timeZone: string, now: Date): { date: string; time: string; weekday: number; monthDay: number } {
+  const text = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now);
+  const date = text.slice(0, 10);
+  const weekday = (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7;
+  return { date, time: text.slice(11, 16), weekday, monthDay: Number(date.slice(8, 10)) };
+}
+
+const addDay = (date: string) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
+/** Checks a schedule and gives the reason it cannot be used, if any. */
+export function scheduleProblem(schedule: TaskSchedule, timeZone: string): string | undefined {
+  if (!["once", "hourly", "daily", "weekly", "monthly"].includes(schedule.repeat)) return `repeat must be once, hourly, daily, weekly or monthly.`;
+  if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(schedule.time)) return `time must be HH:MM (24-hour), not "${schedule.time}".`;
+  if (schedule.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(schedule.date)) return `date must be YYYY-MM-DD, not "${schedule.date}".`;
+  if (schedule.days?.some((d) => !DAY_NAMES.includes(d))) return `days must be among ${DAY_NAMES.join(", ")}.`;
+  if (schedule.day !== undefined && !(Number.isInteger(schedule.day) && schedule.day >= 1 && schedule.day <= 31)) return "day must be a day of the month (1-31).";
+  if (schedule.every !== undefined && !(Number.isInteger(schedule.every) && schedule.every >= 1)) return "every must be a whole number from 1.";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone });
+  } catch {
+    return `Unknown time zone "${timeZone}".`;
+  }
+  return undefined;
+}
+
+/** A schedule as the iCalendar text ChatGPT's Scheduled page saves (one VEVENT: DTSTART, plus an RRULE when it repeats). */
+export function scheduleIcs(schedule: TaskSchedule, timeZone: string, now = new Date()): string {
+  const [hour, minute] = schedule.time.split(":").map(Number);
+  const hh = String(hour).padStart(2, "0");
+  const mm = String(minute).padStart(2, "0");
+  const today = zonedNow(timeZone, now);
+  // A one-off task without a date runs today, or tomorrow when the time has passed.
+  const date = schedule.date ?? (schedule.repeat === "once" && `${hh}:${mm}` <= today.time ? addDay(today.date) : today.date);
+  const start = `DTSTART;TZID=${timeZone}:${date.replaceAll("-", "")}T${hh}${mm}00`;
+  if (schedule.repeat === "once") return `BEGIN:VEVENT\n${start}\nEND:VEVENT`;
+  const every = schedule.every && schedule.every > 1 ? `;INTERVAL=${schedule.every}` : "";
+  let rule: string;
+  if (schedule.repeat === "hourly") rule = `FREQ=HOURLY${every};BYMINUTE=${minute}`;
+  else if (schedule.repeat === "daily") rule = `FREQ=DAILY${every};BYHOUR=${hour};BYMINUTE=${minute}`;
+  else if (schedule.repeat === "weekly") {
+    const days = schedule.days?.length ? schedule.days : [DAY_NAMES[schedule.date ? zonedNow("UTC", new Date(`${schedule.date}T12:00:00Z`)).weekday : today.weekday]];
+    rule = `FREQ=WEEKLY${every};BYDAY=${days.map((d) => ICS_DAYS[DAY_NAMES.indexOf(d)]).join(",")};BYHOUR=${hour};BYMINUTE=${minute}`;
+  } else {
+    const day = schedule.day ?? (schedule.date ? Number(schedule.date.slice(8, 10)) : today.monthDay);
+    rule = `FREQ=MONTHLY${every};BYMONTHDAY=${day};BYHOUR=${hour};BYMINUTE=${minute}`;
+  }
+  return `BEGIN:VEVENT\n${start}\nRRULE:${rule}\nEND:VEVENT`;
+}
+
+/** The timing mode ChatGPT's Scheduled page saves for a schedule: one-off and hourly tasks run at the exact time (0), others within a window around it (1). */
+export function timingModeFor(repeat: TaskRepeat): number {
+  return repeat === "once" || repeat === "hourly" ? 0 : 1;
 }
 
 /** Scheduled tasks of /backend-api/automations (one filter's page, or several merged). */
@@ -392,6 +571,8 @@ export function parseTasks(response: unknown, state = ""): ChatGptTask[] {
       state: state || (t.is_enabled === false ? "paused" : "scheduled"),
       nextRunAt: apiTime(next),
       chatId: str(t.conversation_id) || undefined,
+      ics: str(t.schedule),
+      timezone: str(t.default_timezone) || /TZID=([^:;\n]+)/.exec(str(t.schedule))?.[1] || "",
     };
   }).filter((t) => t.id);
 }

@@ -38,6 +38,16 @@ import { readCachedModelsSync, writeCachedModelsSync } from "../qwen/browser-bac
 import {
   apiErrorText,
   CHATGPT_CHAT_ID,
+  customInstructionsPatch,
+  parseApps,
+  parseProjectFiles,
+  scheduleIcs,
+  scheduleOf,
+  scheduleProblem,
+  timingModeFor,
+  type ChatGptApp,
+  type ChatGptProjectFile,
+  type TaskSchedule,
   conversationPath,
   turnFromEnd,
   chatgptChatId,
@@ -148,6 +158,10 @@ export const CHATGPT_WEB_TOOLS: Record<string, ComposerTool> = {
   search: { label: /^(web search|search the web|поиск в интернете)/i, hint: "search", search: "search" },
   deep_research: { label: /^(deep research|глубокое исследование)/i, hint: "plugin:connector_openai_deep_research", search: "deep research" },
   study: { label: /^(study|учеба|учёба)/i, hint: "tatertot", slash: "study" },
+  documents: { label: /^(documents|документы)/i, hint: "plugin:connector_openai_documents", search: "documents" },
+  spreadsheets: { label: /^(spreadsheets|таблицы)/i, hint: "plugin:connector_openai_spreadsheets", search: "spreadsheets" },
+  presentations: { label: /^(presentations|презентации)/i, hint: "plugin:connector_openai_presentations", search: "presentations" },
+  pdf: { label: /^pdf$/i, hint: "plugin:connector_openai_pdf", search: "pdf" },
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -170,6 +184,18 @@ const LANE_NAME = /^chatgpt-lane:(\d+):/;
 
 /** A turn's parameters inside the backend. */
 type ChatGptTurnParams = TurnParams & { nudged?: boolean };
+
+/** A turn's result inside the backend: ownTools when the turn was stopped because the model reached for ChatGPT's own tools. */
+type ChatGptTurnResult = TurnResult & { ownTools?: string[] };
+
+/** Sent when the model reached for its own web search or widgets in a turn that offers the client's tools (named from its <local_tools>). */
+function clientToolsNudge(content: string): string {
+  const block = /<local_tools>([\s\S]*?)<\/local_tools>/.exec(content)?.[1] ?? "";
+  const names = [...new Set([...block.matchAll(/"name"\s*:\s*"([^"]+)"/g)].map((m) => m[1]))];
+  return `Your own web search, widgets and code tools are off for anything the client's functions${names.length ? ` (${names.join(", ")})` : ""} in <local_tools> can do. ` +
+    "If one of them can do what was asked, call it now with a raw <local_tool_call> block and stop to wait for its result. " +
+    "Only for a request none of them can do at all, answer it yourself; your own web search is allowed for that.";
+}
 
 /** Sent when the model reached for ChatGPT's own tools in an agent turn. */
 const NATIVE_TOOLS_NUDGE =
@@ -918,9 +944,16 @@ export class ChatGptBackend implements ChatBackend {
       return;
     }
     if (!(await waitForFinder(page, FIND.tools, 5_000))) throw new WebChatError("ChatGPT: the tools button is not on the page.");
-    await pointer.click(FIND.tools, "the tools menu");
     // Items are buttons with the tool's name on the first line and a description under it.
     const item = visible(`document.querySelectorAll('button, [role="menuitem"], [role="option"]')`, `!el.closest('form') && new RegExp(${JSON.stringify(tool.label.source)}, 'i').test(((el.innerText || el.getAttribute('aria-label') || '').trim().split('\\n')[0] || '').trim())`);
+    // The menu's first item uploads files; a click while the page still renders may not open it, so open it again.
+    const opened = visible(`document.querySelectorAll('button, [role="menuitem"]')`, `!el.closest('form') && /^(upload from computer|add photos|загрузить)/i.test(((el.innerText || '').trim().split('\\n')[0] || '').trim())`);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await pointer.click(FIND.tools, "the tools menu");
+      if (await waitForFinder(page, `(${opened}) || (${item})`, 2_500)) break;
+      await page.keyboard.press("Escape").catch(() => {});
+      await sleep(600);
+    }
     let found = await waitForFinder(page, item, 3_000);
     if (!found && tool.search) {
       // Less common tools are plugins the menu finds by name.
@@ -933,7 +966,7 @@ export class ChatGptBackend implements ChatBackend {
     }
     if (!found) {
       await page.keyboard.press("Escape").catch(() => {});
-      throw new WebChatError(`ChatGPT: the tool ${tool.label.source.replace(/[\\^$|()]/g, "").split("|")[0]} is not available on this account.`);
+      throw new WebChatError(`ChatGPT: the tool ${tool.label.source.replace(/[\\^$()]/g, "").split("|")[0]} is not available on this account.`);
     }
     await sleep(250);
     await pointer.click(item, "the tool");
@@ -1187,8 +1220,18 @@ export class ChatGptBackend implements ChatBackend {
     lane.turn = turn;
     try {
       await this.send(lane, turn);
-      const longTool = params.webTool === "deep_research" || work || imageTurn;
-      const result = await this.collectReply(lane, turn, { ...params, chatId }, callbacks, signal, (fn) => { wake = fn; }, longTool ? LONG_STALL_MS : STALL_MS);
+      // Research, Work, images and the file apps (documents, spreadsheets, ...) work quietly for minutes.
+      const longTool = (params.webTool !== undefined && params.webTool !== "search" && params.webTool !== "study") || work || imageTurn;
+      const result: ChatGptTurnResult = await this.collectReply(lane, turn, { ...params, chatId }, callbacks, signal, (fn) => { wake = fn; }, longTool ? LONG_STALL_MS : STALL_MS);
+      if (result.ownTools?.length && result.chatId && isChatGptChat(result.chatId)) {
+        callbacks.onNotice?.(`ChatGPT reached for its own tools (${result.ownTools.join(", ")}) instead of the client's; asking it again.`);
+        lane.turn = undefined;
+        // Ask in the same tab, which shows the chat once ChatGPT made it (a temporary chat cannot be opened again by its address).
+        const until = Date.now() + 10_000;
+        while (!lane.page.url().includes(result.chatId) && Date.now() < until) await sleep(300);
+        const retry: ChatGptTurnParams = { ...params, chatId: result.chatId, parentId: null, content: clientToolsNudge(params.content), files: undefined, nudged: true };
+        return await this.sendAndCollect(lane, retry, callbacks, signal);
+      }
       if (!work) this.checkModel(turn, model, power, callbacks);
       if (result.aborted) return result;
       // Work keeps working after its stream (browsing, apps, schedules): follow the chat until it settles.
@@ -1381,6 +1424,15 @@ export class ChatGptBackend implements ChatBackend {
           setWake(() => { clearTimeout(timer); resolve(); });
         });
         reply = turn.stream.reply();
+        // A turn with the client's tools where the model goes for ChatGPT's own search or widgets: stop it before it answers.
+        const own = [...reply.webTools, ...reply.nativeTools];
+        if (params.clientTools && !(params as ChatGptTurnParams).nudged && own.length && !reply.text.includes("<local_tool_call>")) {
+          await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
+          const until = Date.now() + 15_000;
+          while (!turn.finished && Date.now() < until) await sleep(300);
+          const stopped: ChatGptTurnResult = { chatId: reply.conversationId ?? params.chatId, responseId: reply.responseId, thought, answer: "", ownTools: own };
+          return stopped;
+        }
         if (!announced && reply.conversationId && reply.responseId) {
           announced = true;
           callbacks.onResponseCreated?.({ chatId: reply.conversationId, responseId: reply.responseId });
@@ -1725,6 +1777,71 @@ export class ChatGptBackend implements ChatBackend {
     },
   };
 
+  /** The files ("sources") of a project. */
+  async projectFiles(projectId: string, signal?: AbortSignal): Promise<ChatGptProjectFile[]> {
+    return parseProjectFiles(await this.api("GET", `/backend-api/gizmos/${chatgptProjectId(projectId)}`, undefined, signal));
+  }
+
+  /**
+   * Adds files to a project through its Sources tab (the page uploads and
+   * indexes them); returns the project's files that are new.
+   */
+  async addProjectFiles(projectId: string, files: Array<{ name: string; mime: string; data: Buffer }>, signal?: AbortSignal): Promise<ChatGptProjectFile[]> {
+    const project = chatgptProjectId(projectId);
+    const before = new Set((await this.projectFiles(project, signal)).map((f) => f.id));
+    const lane = await this.acquireLane();
+    try {
+      const { page, pointer } = lane;
+      await page.goto(`${CHATGPT_ORIGIN}/g/${project}/project`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      await this.passChallenge(page);
+      const tab = visible(`document.querySelectorAll('[role="tab"]')`, `/^(sources|источники)/i.test((el.innerText || '').trim())`);
+      if (!(await waitForFinder(page, tab, 15_000))) throw new WebChatError("ChatGPT: the project page has no Sources tab.");
+      await pointer.click(tab, "Sources");
+      const input = page.locator('[role="tabpanel"] input[type="file"]').first();
+      await input.waitFor({ state: "attached", timeout: 10_000 }).catch(() => {
+        throw new WebChatError("ChatGPT: the project's Sources tab has no file upload.");
+      });
+      signal?.throwIfAborted();
+      await input.setInputFiles(files.map((f) => ({ name: f.name, mimeType: f.mime, buffer: f.data })));
+      await sleep(1_000);
+      await this.dismissDialogs(lane);
+    } finally {
+      this.releaseLane(lane);
+    }
+    // The page uploads, then adds them to the project.
+    const deadline = Date.now() + 180_000;
+    for (;;) {
+      const added = (await this.projectFiles(project, signal)).filter((f) => !before.has(f.id));
+      if (added.length >= files.length) return added;
+      if (Date.now() > deadline) {
+        const missing = files.filter((f) => !added.some((a) => a.name === f.name)).map((f) => f.name);
+        throw new WebChatError(`ChatGPT did not add ${missing.join(", ")} to the project within 3 minutes.`);
+      }
+      await sleep(2_000);
+    }
+  }
+
+  /** Removes files from a project by file id or name; returns the ones removed. */
+  async removeProjectFiles(projectId: string, keys: string[], signal?: AbortSignal): Promise<ChatGptProjectFile[]> {
+    const project = chatgptProjectId(projectId);
+    const files = await this.projectFiles(project, signal);
+    const targets = keys.map((key) => {
+      const k = key.trim().toLowerCase();
+      const found = files.find((f) => f.id.toLowerCase() === k) ?? files.find((f) => f.name.toLowerCase() === k);
+      if (!found) throw new WebChatError(`The project has no file "${key}". Files: ${files.map((f) => f.name).join(", ") || "none"}.`);
+      return found;
+    });
+    for (const file of targets) await this.api("DELETE", `/backend-api/projects/${project}/files/${encodeURIComponent(file.id)}`, undefined, signal);
+    return targets;
+  }
+
+  /** Moves a chat into a project, or out of projects with an empty project id. */
+  async moveChat(chatId: string, projectId: string, signal?: AbortSignal): Promise<void> {
+    const id = chatgptChatId(chatId);
+    if (!isChatGptChat(id)) throw new WebChatError(`ChatGPT: ${chatId} is not a ChatGPT chat.`);
+    await this.api("PATCH", `/backend-api/conversation/${id}`, { gizmo_id: projectId ? chatgptProjectId(projectId) : "" }, signal);
+  }
+
   // ---------- account ----------
 
   async memories(signal?: AbortSignal): Promise<ChatGptMemory[]> {
@@ -1733,6 +1850,34 @@ export class ChatGptBackend implements ChatBackend {
 
   async customInstructions(signal?: AbortSignal): Promise<ChatGptCustomInstructions> {
     return parseCustomInstructions(await this.api("GET", "/backend-api/user_system_messages", undefined, signal));
+  }
+
+  /** Deletes saved memories by id or by text they contain; returns the ones deleted. */
+  async forgetMemories(keys: string[], signal?: AbortSignal): Promise<ChatGptMemory[]> {
+    const memories = await this.memories(signal);
+    const targets: ChatGptMemory[] = [];
+    for (const key of keys.map((k) => k.trim()).filter(Boolean)) {
+      const k = key.toLowerCase();
+      const byId = memories.find((m) => m.id.toLowerCase() === k);
+      const matches = byId ? [byId] : memories.filter((m) => m.content.toLowerCase().includes(k));
+      if (!matches.length) throw new WebChatError(`No saved memory matches "${key}".`);
+      if (matches.length > 1) throw new WebChatError(`"${key}" matches ${matches.length} memories; name one by id:\n${matches.map((m) => `${m.id}  ${m.content}`).join("\n")}`);
+      if (!targets.includes(matches[0])) targets.push(matches[0]);
+    }
+    for (const memory of targets) await this.api("DELETE", `/backend-api/memories/${encodeURIComponent(memory.id)}`, undefined, signal);
+    return targets;
+  }
+
+  /** Changes the account's custom instructions (only the fields given). */
+  async setCustomInstructions(change: Partial<ChatGptCustomInstructions>, signal?: AbortSignal): Promise<ChatGptCustomInstructions> {
+    const body = customInstructionsPatch(change);
+    if (!Object.keys(body).length) return this.customInstructions(signal);
+    return parseCustomInstructions(await this.api("PATCH", "/backend-api/user_system_messages", body, signal));
+  }
+
+  /** The apps (connectors) linked to the account, ChatGPT's own included. */
+  async apps(signal?: AbortSignal): Promise<ChatGptApp[]> {
+    return parseApps(await this.api("POST", "/backend-api/aip/connectors/links/list_accessible", { principals: [], link_refresh_strategy: "BLOCKING" }, signal));
   }
 
   /** The account's scheduled tasks, as the Scheduled page lists them (active, paused, finished). */
@@ -1767,37 +1912,82 @@ export class ChatGptBackend implements ChatBackend {
     return task;
   }
 
-  /**
-   * Runs a scheduled task now with the Scheduled page's own "Run now" (the
-   * page starts the run in the task's chat); returns the task and its chat.
-   */
+  /** The task as ChatGPT keeps it (for a change that sends the whole task back). */
+  private async taskRecord(id: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    for (const state of ["scheduled", "paused", "finished"]) {
+      const res = await this.api<{ items?: Array<Record<string, unknown>> }>("GET", `/backend-api/automations?filter=${state}&limit=50`, undefined, signal);
+      const found = (res?.items ?? []).find((t) => t.id === id);
+      if (found) return found;
+    }
+    throw new WebChatError(`ChatGPT: the scheduled task ${id} is gone.`);
+  }
+
+  /** Creates a scheduled task, as the Scheduled page's form does. */
+  async createTask(input: { title: string; prompt: string; schedule: TaskSchedule; timezone?: string }, signal?: AbortSignal): Promise<ChatGptTask> {
+    const timezone = input.timezone || localTimeZone();
+    const problem = scheduleProblem(input.schedule, timezone);
+    if (problem) throw new WebChatError(problem);
+    const saved = await this.api("POST", "/backend-api/automations/save", {
+      default_timezone: timezone,
+      email_enabled: false,
+      is_enabled: true,
+      jawbone_id: null,
+      notifications_enabled: true,
+      prompt: input.prompt.trim(),
+      title: input.title.trim(),
+      schedule: scheduleIcs(input.schedule, timezone),
+      timing_mode: timingModeFor(input.schedule.repeat),
+    }, signal);
+    const task = parseTasks({ items: [saved] }, "scheduled")[0];
+    if (!task) throw new WebChatError("ChatGPT did not create the scheduled task.");
+    return task;
+  }
+
+  /** Changes a task's title, prompt or schedule; a schedule change keeps the parts not given. */
+  async updateTask(key: string, change: { title?: string; prompt?: string; schedule?: Partial<TaskSchedule>; timezone?: string }, signal?: AbortSignal): Promise<ChatGptTask> {
+    const task = await this.findTask(key, signal);
+    const raw = await this.taskRecord(task.id, signal);
+    const timezone = change.timezone || task.timezone || localTimeZone();
+    const given = Object.fromEntries(Object.entries(change.schedule ?? {}).filter(([, v]) => v !== undefined)) as Partial<TaskSchedule>;
+    const rescheduled = Object.keys(given).length > 0 || Boolean(change.timezone);
+    let schedule = task.ics;
+    let timing = ({ exact_schedule: 0, flexible_schedule: 1, condition_watch: 2 } as Record<string, number>)[String(raw.timing_mode)] ?? 1;
+    if (rescheduled) {
+      const current = scheduleOf(task.ics);
+      // A task that becomes a one-off runs on the date given (or the next time it comes), not its old first day.
+      const base = given.repeat === "once" && current.repeat !== "once" ? { ...current, date: undefined } : current;
+      const merged = { repeat: "daily", time: "09:00", ...base, ...given } as TaskSchedule;
+      const problem = scheduleProblem(merged, timezone);
+      if (problem) throw new WebChatError(problem);
+      schedule = scheduleIcs(merged, timezone);
+      timing = timingModeFor(merged.repeat);
+    }
+    const saved = await this.api("POST", "/backend-api/automations/save", {
+      default_timezone: timezone,
+      email_enabled: raw.email_enabled === true,
+      is_enabled: raw.is_enabled !== false,
+      jawbone_id: task.id,
+      notifications_enabled: raw.notifications_enabled !== false,
+      prompt: (change.prompt ?? task.prompt).trim(),
+      title: (change.title ?? task.title).trim(),
+      emoji: raw.display_emoji ?? null,
+      schedule,
+      timing_mode: timing,
+    }, signal);
+    return parseTasks({ items: [saved] }, task.state)[0] ?? task;
+  }
+
+  /** Runs a scheduled task now (the run posts to the task's chat); returns the task as it is after the start. */
   async runTask(key: string, signal?: AbortSignal): Promise<ChatGptTask> {
     const task = await this.findTask(key, signal);
-    const lane = await this.acquireLane();
-    try {
-      const { page, pointer } = lane;
-      await page.goto(`${CHATGPT_ORIGIN}/scheduled`, { waitUntil: "domcontentloaded", timeout: 45_000 });
-      await this.passChallenge(page);
-      if (task.state === "paused") {
-        const tab = visible(`document.querySelectorAll('button, [role="tab"]')`, `/^paused/i.test((el.innerText || '').trim())`);
-        if (await waitForFinder(page, tab, 5_000)) await pointer.click(tab, "Paused");
-      }
-      // The task's row: the smallest element with its title and its own actions button.
-      const more = `(() => { const rows = [...document.querySelectorAll('button[aria-label="More task actions"]')].filter(b => b.getBoundingClientRect().width > 0); for (const b of rows) { let el = b; for (let i = 0; i < 6 && el; i++) { el = el.parentElement; if (el && (el.innerText || '').includes(${JSON.stringify(task.title)})) return b; } } return null; })()`;
-      if (!(await waitForFinder(page, more, 10_000))) throw new WebChatError(`ChatGPT: the task "${task.title}" is not on the Scheduled page.`);
-      await pointer.click(more, "the task's actions");
-      const run = visible(`document.querySelectorAll('[role="menuitem"]')`, `/^run now/i.test((el.innerText || '').trim())`);
-      if (!(await waitForFinder(page, run, 3_000))) {
-        await page.keyboard.press("Escape").catch(() => {});
-        throw new WebChatError(`ChatGPT: the task "${task.title}" cannot be run now.`);
-      }
-      signal?.throwIfAborted();
-      await pointer.click(run, "Run now");
-      await sleep(3_000);
-      return task;
-    } finally {
-      this.releaseLane(lane);
+    await this.api("POST", `/backend-api/automation/${encodeURIComponent(task.id)}/run`, { idempotency_key: randomUUID() }, signal);
+    // A task's chat is made by its first run.
+    for (let i = 0; i < 5 && !task.chatId; i++) {
+      await sleep(2_000);
+      const now = (await this.scheduledTasks(signal)).find((t) => t.id === task.id);
+      if (now?.chatId) return now;
     }
+    return task;
   }
 
   // ---------- files and images ----------
@@ -1821,6 +2011,11 @@ export class ChatGptBackend implements ChatBackend {
     return out;
   }
 
+}
+
+/** This computer's time zone, which new scheduled tasks use unless told otherwise. */
+function localTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 }
 
 /** CHATGPT_DEBUG_STREAM=<file>: appends the raw reply stream (local debugging only; it holds the reply text). */

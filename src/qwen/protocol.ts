@@ -246,6 +246,11 @@ export interface QwenStreamTurnParams {
   webTool?: string;
   /** Start the chat as one the service keeps out of its history (Gemini's temporary chats). */
   temporary?: boolean;
+  /**
+   * The turn offers tools the client runs (the OpenAI proxy's `tools`): a service whose model reaches for its own
+   * web search or widgets instead is asked again to call the client's tool when one fits.
+   */
+  clientTools?: boolean;
   /** Answer a question a running task asked (Gemini Tasks): an offered option or text. */
   taskAnswer?: string;
   /** The chat of the task that taskAnswer answers. */

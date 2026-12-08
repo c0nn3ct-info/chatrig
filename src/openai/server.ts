@@ -4,7 +4,8 @@ import type { AddressInfo } from "node:net";
 import { extractToolCalls, ToolStreamFilter } from "../agent/tool-parser.js";
 import { getDefaultModelId, serviceOfModel, SERVICES, type HarnessProvider, type ThinkingSetting } from "../config.js";
 import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
-import type { QwenBackend } from "../qwen/protocol.js";
+import { asCompletionFile, type QwenBackend, type QwenCompletionFile } from "../qwen/protocol.js";
+import { deleteChat } from "../qwen/workspace-api.js";
 
 export interface OpenAiServerOptions {
   /** The backend of the default model's service. */
@@ -14,6 +15,50 @@ export interface OpenAiServerOptions {
   host?: string;
   port?: number;
   defaultModel?: string;
+  /** Keep the chats of services without temporary chats (Qwen Web), which are otherwise deleted after each request. */
+  keepChats?: boolean;
+}
+
+/** Services whose temporary chats keep the proxy's chats out of the history. */
+const TEMPORARY_CHAT_SERVICES: ReadonlySet<string> = new Set(["gemini", "chatgpt", "claude"]);
+/** Images a request may attach, and the size of each. */
+const MAX_IMAGES = 10;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+/** An image part's address ("image_url" in Chat Completions, "input_image" in the Responses style). */
+function imageUrlOf(part: unknown): string | undefined {
+  if (!part || typeof part !== "object") return undefined;
+  const o = part as Record<string, unknown>;
+  if (o.type !== "image_url" && o.type !== "input_image") return undefined;
+  const ref = o.image_url ?? o.url;
+  const url = typeof ref === "string" ? ref : ref && typeof ref === "object" ? (ref as Record<string, unknown>).url : undefined;
+  return typeof url === "string" && url.trim() ? url.trim() : undefined;
+}
+
+/** The images of a conversation's messages, in order. */
+function messageImages(messages: OpenAiMessage[]): string[] {
+  return messages.flatMap((m) => (Array.isArray(m.content) ? m.content.map(imageUrlOf).filter((u): u is string => Boolean(u)) : []));
+}
+
+/** An image's bytes and type from a data: URL or a web address. */
+async function readImage(url: string, signal?: AbortSignal): Promise<{ data: Buffer; mime: string }> {
+  const inline = /^data:([^;,]+)?((?:;[^;,]+)*?)(;base64)?,(.*)$/s.exec(url);
+  let data: Buffer;
+  let mime: string;
+  if (inline) {
+    data = inline[3] ? Buffer.from(inline[4], "base64") : Buffer.from(decodeURIComponent(inline[4]));
+    mime = inline[1] || "image/png";
+  } else if (/^https?:\/\//i.test(url)) {
+    const res = await fetch(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new Error(`could not download the image ${url} (HTTP ${res.status})`);
+    data = Buffer.from(await res.arrayBuffer());
+    mime = res.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
+  } else {
+    throw new Error("an image must be a data: URL or an http(s) address");
+  }
+  if (!mime.startsWith("image/")) throw new Error(`${url.slice(0, 60)} is not an image (${mime})`);
+  if (data.length === 0 || data.length > MAX_IMAGE_BYTES) throw new Error(`an image must be between 1 byte and ${MAX_IMAGE_BYTES / 1024 / 1024} MB`);
+  return { data, mime };
 }
 
 interface OpenAiToolCall {
@@ -46,6 +91,7 @@ function extractMessageText(content: unknown): string {
         if (part && typeof part === "object") {
           const obj = part as Record<string, unknown>;
           if (obj.type === "text" && typeof obj.text === "string") return obj.text;
+          if (imageUrlOf(obj)) return "[attached image]";
           if (typeof obj.content === "string") return obj.content;
         }
         return "";
@@ -73,6 +119,7 @@ function flattenOpenAiMessages(
       [
         "# Local Client Tools",
         "You may call one or more client functions to assist with the user query.",
+        "When one of these functions can do what the user asks (look something up, run, read or change something), call it instead of answering from your own built-in tools such as web search, widgets or a code sandbox: only the client's functions reach the user's systems.",
         "IMPORTANT: Do NOT invoke native server function calls or `<tool_call>` tags — emit raw `<local_tool_call>` XML tags (not wrapped in markdown fences) and stop to wait for `<local_tool_response>`:",
         "<local_tool_call>",
         '{"name": "<function-name>", "arguments": {<args-json-object>}}',
@@ -167,6 +214,7 @@ export class OpenAiProxyServer {
   private readonly host: string;
   private readonly port: number;
   private readonly defaultModel: string;
+  private readonly keepChats: boolean;
   private server: http.Server | null = null;
 
   constructor(opts: OpenAiServerOptions) {
@@ -175,6 +223,28 @@ export class OpenAiProxyServer {
     this.host = opts.host ?? "127.0.0.1";
     this.port = opts.port ?? 8787;
     this.defaultModel = opts.defaultModel ?? getDefaultModelId();
+    this.keepChats = opts.keepChats === true;
+  }
+
+  /** Uploads a request's images to the service, as files of the turn. */
+  private async uploadImages(backend: QwenBackend, messages: OpenAiMessage[], signal: AbortSignal): Promise<QwenCompletionFile[] | undefined> {
+    const urls = messageImages(messages);
+    if (!urls.length) return undefined;
+    if (!backend.uploadFile) throw new Error("This web chat cannot take images.");
+    if (urls.length > MAX_IMAGES) throw new Error(`A request may attach up to ${MAX_IMAGES} images.`);
+    const files: QwenCompletionFile[] = [];
+    for (const [i, url] of urls.entries()) {
+      const { data, mime } = await readImage(url, signal);
+      const ext = (mime.split("/")[1] ?? "png").replace("jpeg", "jpg").replace(/[^a-z0-9]/gi, "");
+      files.push(asCompletionFile(await backend.uploadFile({ name: `image-${i + 1}.${ext}`, mime, data, signal })));
+    }
+    return files;
+  }
+
+  /** Deletes a request's chat on a service without temporary chats, unless the proxy keeps them. */
+  private forgetChat(backend: QwenBackend, chatId: string | undefined): void {
+    if (!chatId || this.keepChats || backend.kind === "mock" || TEMPORARY_CHAT_SERVICES.has(backend.provider ?? "qwen")) return;
+    void deleteChat(backend, chatId).catch(() => {});
   }
 
   /** The backend of a service: the default one's, or one from backendFor. */
@@ -315,8 +385,17 @@ export class OpenAiProxyServer {
       return;
     }
 
+    let landed: string | undefined;
     try {
       const chatId = await backend.createChat(model);
+      landed = chatId;
+      let files: QwenCompletionFile[] | undefined;
+      try {
+        files = await this.uploadImages(backend, messages, ac.signal);
+      } catch (err) {
+        sendJson(res, 400, { error: { message: `Image: ${(err as Error).message}`, type: "invalid_request_error" } });
+        return;
+      }
 
       if (stream) {
         res.writeHead(200, {
@@ -355,6 +434,8 @@ export class OpenAiProxyServer {
             autoSearch: false,
             // Each request carries its whole conversation: keep its chat out of the service's history where it can.
             temporary: true,
+            clientTools: Boolean(tools && tools.length > 0),
+            files,
           },
           {
             onThoughtDelta: (delta) => {
@@ -369,6 +450,7 @@ export class OpenAiProxyServer {
           },
           ac.signal,
         );
+        landed = result.chatId || landed;
 
         if (filter) {
           const rest = filter.flush();
@@ -419,10 +501,13 @@ export class OpenAiProxyServer {
           autoSearch: false,
           // Each request carries its whole conversation: keep its chat out of the service's history where it can.
           temporary: true,
+          clientTools: Boolean(tools && tools.length > 0),
+          files,
         },
         {},
         ac.signal,
       );
+      landed = result.chatId || landed;
 
       let visibleContent = result.answer;
       const parsedCalls =
@@ -493,6 +578,8 @@ export class OpenAiProxyServer {
         res.write("data: [DONE]\n\n");
         res.end();
       }
+    } finally {
+      this.forgetChat(backend, landed);
     }
   }
 }

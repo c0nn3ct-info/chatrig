@@ -14,6 +14,7 @@ chatrig serve --port 9000 -m qwen4-max
 | `--port` | `8787` | TCP port |
 | `--host` | `127.0.0.1` | Bind address; keep it on loopback |
 | `-m, --model` | `qwen3.7-plus` | Model used when a request names none |
+| `--keep-chats` | off | Keep Qwen Web's chats of the requests instead of deleting them |
 | `--cdp`, `--headless` | | Same as the global browser options |
 
 ## Endpoints
@@ -26,13 +27,14 @@ chatrig serve --port 9000 -m qwen4-max
 
 Supported request fields: `model`, `messages`, `stream`, `tools`, and `reasoning_effort` or `thinking` (`auto` lets the model decide). Other fields are ignored.
 
-Tool calling works both ways: `tools` are described to the model, and its calls come back as standard `tool_calls` with `finish_reason: "tool_calls"`. Send results back as `role: "tool"` messages.
+Tool calling works both ways: `tools` are described to the model, and its calls come back as standard `tool_calls` with `finish_reason: "tool_calls"`. Send results back as `role: "tool"` messages. The model is told to prefer the client's functions to its own web search and widgets; on ChatGPT, an answer that starts with its own search anyway is stopped and asked again.
 
-A request's `model` picks the provider. Each request starts a new chat there that contains the whole message list, so the client stays in charge of the conversation history. On Gemini Web, ChatGPT and Claude that chat is a temporary one, which the service keeps out of the account's history (and ChatGPT out of its memory). Qwen Web has no temporary chats, so its chats stay in the history; the proxy never deletes them.
+Images in messages (`image_url` parts with a `data:` URL or an http(s) address, up to 10 per request and 20 MB each) are uploaded to the chat as attachments.
+
+A request's `model` picks the provider. Each request starts a new chat there that contains the whole message list, so the client stays in charge of the conversation history. On Gemini Web, ChatGPT and Claude that chat is a temporary one, which the service keeps out of the account's history (and ChatGPT out of its memory). Qwen Web has no temporary chats, so the proxy deletes its chat after the response (`--keep-chats` keeps them).
 
 Limits worth knowing:
 
-- Messages are text only: image parts are dropped.
 - The client runs its own tools; the proxy has no agent loop, permissions or MCP of its own.
 - Token `usage` comes back on non-streaming responses when the web chat reports it.
 - `reasoning_effort` or `thinking` set to `none`, `off`, `disabled` or `false` turns thinking off.
