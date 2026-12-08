@@ -279,6 +279,16 @@ export async function acquireBrowser(opts?: {
   const account = opts?.account ?? currentAccount();
   // CHATRIG_CDP_URL points at one Chrome, so it serves only this process's own account.
   const cdpOverride = opts?.cdpUrl?.trim() || (account === currentAccount() ? getCdpUrlOverride() : undefined);
+  if (cdpOverride && /^wss?:\/\//i.test(cdpOverride)) {
+    let browser: Browser;
+    try {
+      browser = await chromium.connectOverCDP(cdpOverride, { noDefaults: true, timeout: 10_000 });
+    } catch {
+      // Browser WebSocket URLs can contain access tokens.
+      throw new BrowserUnavailableError("Cannot connect to the browser CDP WebSocket.");
+    }
+    return { browser, cdpUrl: cdpOverride, launchedNew: false, close: () => browser.close().catch(() => {}) };
+  }
   if (cdpOverride) {
     const alive = await probeCdpEndpoint(cdpOverride, 3000);
     if (!alive) {

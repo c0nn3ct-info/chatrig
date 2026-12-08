@@ -1,0 +1,404 @@
+// Decoder for Claude's `/chat_conversations/<id>/completion` SSE stream.
+//
+// Each turn streams Anthropic-style message events over SSE:
+//   event: conversation_ready  data: {"type":"conversation_ready", ...}
+//   event: message_start       data: {"type":"message_start","message":{"uuid":"...","parent_uuid":"...","model":"..."}}
+//   event: content_block_start data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking"|"text"|"tool_use"|"tool_result", ...}}
+//   event: content_block_delta data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta"|"text_delta"|"input_json_delta"|"citations_delta", ...}}
+//   event: content_block_stop  data: {"type":"content_block_stop","index":0}
+//   event: message_delta       data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}
+//   event: message_limit       data: {"type":"message_limit","message_limit":{"type":"within_limit","windows":{...}}}
+//   event: message_stop        data: {"type":"message_stop"}
+
+export interface ClaudeCitation {
+  title?: string;
+  url: string;
+}
+
+export interface ClaudeArtifact {
+  id: string;
+  title?: string;
+  type?: string;
+  language?: string;
+  content: string;
+}
+
+export interface ClaudeReply {
+  /** UUID of the user message stored for this turn (`parent_uuid`). */
+  inputMessageId?: string;
+  /** UUID of the assistant message (`message.uuid`). */
+  responseId?: string;
+  /** Visible assistant text blocks joined in order. */
+  text: string;
+  /** Streaming thinking text (extended thinking). */
+  thinkingText: string;
+  /** Completed thought summaries or thinking blocks. */
+  thoughts: string[];
+  /** Deduplicated web search / citation links attached to the reply. */
+  citations: ClaudeCitation[];
+  /** Artifacts emitted through Claude's `artifacts` tool or `<antArtifact>` tags. */
+  artifacts: ClaudeArtifact[];
+  /** Sandbox output file paths created by Claude's wiggle / code-execution tools. */
+  wiggleFiles: string[];
+  /** Model id reported in `message_start`. */
+  model?: string;
+  /** Stop reason from `message_delta`. */
+  stopReason?: string;
+  /** Error message when the stream ended with an `error` event. */
+  error?: string;
+  /** Error type (`rate_limit_error`, `overloaded_error`, ...). */
+  errorType?: string;
+  /** Warning notice when approaching a usage limit. */
+  limitNotice?: string;
+  /** Raw `message_limit` payload for updating the account's limits cache. */
+  messageLimit?: Record<string, unknown>;
+  /** Claude's own tools invoked in this turn other than web search/fetch (`repl`, `bash_tool`, `artifacts`, ...). */
+  nativeTools: string[];
+  /** Stream reached `message_stop`. */
+  done: boolean;
+}
+
+type Json = Record<string, unknown>;
+const isObj = (v: unknown): v is Json => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+interface ContentBlockState {
+  type: string;
+  text: string;
+  thinking: string;
+  summaries: string[];
+  toolName?: string;
+  toolId?: string;
+  toolInput?: Json;
+  inputJson: string;
+  toolResultContent?: unknown;
+  citations: ClaudeCitation[];
+}
+
+const SEARCH_TOOLS = new Set(["web_search", "web_fetch", "brave_search", "google_search"]);
+const WIGGLE_OUTPUT_PATH = /\/mnt\/user-data\/outputs\/[^\s"'`<>|]+/g;
+
+function cleanCitationUrl(raw: string): string {
+  return raw.trim().replace(/[?&]utm_source=claude\.ai\b/g, "");
+}
+
+/** Extracts `<antArtifact ...>...</antArtifact>` blocks from text when present. */
+export function extractInlineArtifacts(text: string): ClaudeArtifact[] {
+  const out: ClaudeArtifact[] = [];
+  const re = /<antArtifact\b([^>]*)>([\s\S]*?)<\/antArtifact>/g;
+  for (const m of text.matchAll(re)) {
+    const attrs = m[1] ?? "";
+    const attr = (name: string) => new RegExp(`${name}=["']([^"']+)["']`).exec(attrs)?.[1];
+    const id = attr("identifier") ?? `artifact-${out.length + 1}`;
+    out.push({
+      id,
+      title: attr("title"),
+      type: attr("type"),
+      language: attr("language"),
+      content: m[2] ?? "",
+    });
+  }
+  return out;
+}
+
+/** Formats citations as a Markdown `Sources:` footer when none of the URLs are already linked in `text`. */
+export function appendCitationSources(text: string, citations: ClaudeCitation[]): string {
+  const missing = citations.filter((c) => c.url && !text.includes(c.url));
+  if (missing.length === 0) return text;
+  const lines = missing.map((c) => `- [${c.title?.trim() || c.url}](${c.url})`);
+  return `${text.trimEnd()}\n\nSources:\n${lines.join("\n")}`;
+}
+
+export class ClaudeReplyStream {
+  private buffer = "";
+  private readonly blocks = new Map<number, ContentBlockState>();
+  private inputMessageId?: string;
+  private responseId?: string;
+  private model?: string;
+  private stopReason?: string;
+  private error?: string;
+  private errorType?: string;
+  private limitNotice?: string;
+  private messageLimit?: Json;
+  private legacyText = "";
+  private complete = false;
+
+  /** Feeds a network chunk; returns true when visible state changed. */
+  push(chunk: string): boolean {
+    this.buffer += chunk;
+    let changed = false;
+    for (;;) {
+      const separator = /\r?\n\r?\n/.exec(this.buffer);
+      if (!separator) break;
+      const block = this.buffer.slice(0, separator.index);
+      this.buffer = this.buffer.slice(separator.index + separator[0].length);
+      if (this.onEvent(block)) changed = true;
+    }
+    return changed;
+  }
+
+  /** Flushes any trailing event when the HTTP response closes. */
+  end(): void {
+    if (this.buffer.trim()) this.onEvent(this.buffer);
+    this.buffer = "";
+  }
+
+  private onEvent(rawBlock: string): boolean {
+    let eventName = "";
+    const dataLines: string[] = [];
+    for (const line of rawBlock.split(/\r?\n/)) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+    }
+    const raw = dataLines.join("\n").trim();
+    if (!raw) return false;
+    if (raw === "[DONE]") {
+      this.complete = true;
+      return true;
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    if (!isObj(payload)) return false;
+    const type = typeof payload.type === "string" ? payload.type : eventName;
+    if (type === "ping" || type === "conversation_ready") return false;
+
+    switch (type) {
+      case "message_start": {
+        const msg = isObj(payload.message) ? payload.message : {};
+        if (typeof msg.id === "string" && msg.id.startsWith("goodbye_")) return false;
+        if (typeof msg.uuid === "string" && msg.uuid) this.responseId = msg.uuid;
+        else if (typeof msg.id === "string" && msg.id) this.responseId = msg.id;
+        const parent = msg.parent_uuid ?? msg.parent_message_uuid;
+        if (typeof parent === "string" && parent && !parent.startsWith("00000000-")) {
+          this.inputMessageId = parent;
+        }
+        if (typeof msg.model === "string" && msg.model) this.model = msg.model;
+        return true;
+      }
+
+      case "content_block_start": {
+        const index = typeof payload.index === "number" ? payload.index : this.blocks.size;
+        const cb = isObj(payload.content_block) ? payload.content_block : {};
+        const cbType = typeof cb.type === "string" ? cb.type : "text";
+        const citations: ClaudeCitation[] = [];
+        for (const c of Array.isArray(cb.citations) ? cb.citations : []) {
+          if (isObj(c) && typeof c.url === "string" && c.url) {
+            citations.push({ url: cleanCitationUrl(c.url), title: typeof c.title === "string" ? c.title : undefined });
+          }
+        }
+        this.blocks.set(index, {
+          type: cbType,
+          text: typeof cb.text === "string" ? cb.text : "",
+          thinking: typeof cb.thinking === "string" ? cb.thinking : "",
+          summaries: [],
+          toolName: typeof cb.name === "string" ? cb.name : undefined,
+          toolId: typeof cb.id === "string" ? cb.id : undefined,
+          toolInput: isObj(cb.input) && Object.keys(cb.input).length > 0 ? cb.input : undefined,
+          inputJson: "",
+          toolResultContent: cb.content ?? cb.display_content,
+          citations,
+        });
+        return true;
+      }
+
+      case "content_block_delta": {
+        const index = typeof payload.index === "number" ? payload.index : Math.max(0, this.blocks.size - 1);
+        let state = this.blocks.get(index);
+        if (!state) {
+          state = { type: "text", text: "", thinking: "", summaries: [], inputJson: "", citations: [] };
+          this.blocks.set(index, state);
+        }
+        const delta = isObj(payload.delta) ? payload.delta : {};
+        const dt = typeof delta.type === "string" ? delta.type : "";
+        if (dt === "text_delta" && typeof delta.text === "string") {
+          state.text += delta.text;
+          return true;
+        }
+        if (dt === "thinking_delta" && typeof delta.thinking === "string") {
+          state.thinking += delta.thinking;
+          return true;
+        }
+        if (dt === "thought_summary_delta" || dt === "thinking_summary_delta") {
+          const summaryObj = isObj(delta.summary) ? delta.summary : delta;
+          const s = typeof summaryObj.summary === "string" ? summaryObj.summary : typeof summaryObj.text === "string" ? summaryObj.text : "";
+          if (s.trim()) {
+            state.summaries.push(s.trim());
+            return true;
+          }
+          return false;
+        }
+        if (dt === "input_json_delta" && typeof delta.partial_json === "string") {
+          state.inputJson += delta.partial_json;
+          return true;
+        }
+        if ((dt === "citations_delta" || dt === "citation_start_delta") && isObj(delta.citation) && typeof delta.citation.url === "string") {
+          state.citations.push({
+            url: cleanCitationUrl(delta.citation.url),
+            title: typeof delta.citation.title === "string" ? delta.citation.title : undefined,
+          });
+          return true;
+        }
+        if (!dt && typeof delta.text === "string") {
+          state.text += delta.text;
+          return true;
+        }
+        return false;
+      }
+
+      case "content_block_stop":
+        return false;
+
+      case "message_delta": {
+        const delta = isObj(payload.delta) ? payload.delta : {};
+        if (typeof delta.stop_reason === "string" && delta.stop_reason) {
+          this.stopReason = delta.stop_reason;
+          return true;
+        }
+        return false;
+      }
+
+      case "message_limit": {
+        const ml = isObj(payload.message_limit) ? payload.message_limit : {};
+        this.messageLimit = ml;
+        const status = String(ml.type ?? "");
+        const resolved = isObj(ml.resolved) ? ml.resolved : {};
+        const notice = typeof resolved.notice === "string" ? resolved.notice : "";
+        if (status === "exceeded_limit") {
+          this.errorType = "rate_limit_error";
+          this.error = notice || "Usage limit reached.";
+          return true;
+        }
+        if (status === "approaching_limit" && notice) {
+          this.limitNotice = notice;
+          return true;
+        }
+        return true;
+      }
+
+      case "message_stop":
+        this.complete = true;
+        return true;
+
+      case "completion": {
+        // Legacy completion event fallback.
+        if (typeof payload.completion === "string") {
+          this.legacyText += payload.completion;
+          if (typeof payload.model === "string") this.model = payload.model;
+          if (payload.stop_reason) this.complete = true;
+          return true;
+        }
+        return false;
+      }
+
+      case "error": {
+        const err = isObj(payload.error) ? payload.error : payload;
+        this.errorType = typeof err.type === "string" ? err.type : "error";
+        this.error = String(err.message ?? payload.message ?? "Claude reported a stream error.");
+        return true;
+      }
+
+      default:
+        return false;
+    }
+  }
+
+  reply(): ClaudeReply {
+    const ordered = [...this.blocks.entries()].sort(([a], [b]) => a - b).map(([, b]) => b);
+    const textParts: string[] = [];
+    let thinkingText = "";
+    const thoughts: string[] = [];
+    const citations: ClaudeCitation[] = [];
+    const seenUrls = new Set<string>();
+    const artifacts: ClaudeArtifact[] = [];
+    const wiggleFiles: string[] = [];
+    const nativeTools: string[] = [];
+
+    const addFile = (p: string) => {
+      if (p && !wiggleFiles.includes(p)) wiggleFiles.push(p);
+    };
+
+    for (const block of ordered) {
+      for (const c of block.citations) {
+        if (c.url && !seenUrls.has(c.url)) {
+          seenUrls.add(c.url);
+          citations.push(c);
+        }
+      }
+      if (block.type === "thinking") {
+        if (block.thinking) thinkingText += (thinkingText ? "\n" : "") + block.thinking;
+        if (block.summaries.length) thoughts.push(...block.summaries);
+        else if (block.thinking.trim()) thoughts.push(block.thinking.trim());
+        continue;
+      }
+      if (block.type === "text") {
+        if (block.text) textParts.push(block.text);
+        continue;
+      }
+      if (block.type === "tool_use" && block.toolName) {
+        if (!SEARCH_TOOLS.has(block.toolName) && !nativeTools.includes(block.toolName)) {
+          nativeTools.push(block.toolName);
+        }
+        let parsed = block.toolInput;
+        if (!parsed && block.inputJson.trim()) {
+          try {
+            const candidate = JSON.parse(block.inputJson);
+            if (isObj(candidate)) parsed = candidate;
+          } catch {
+            // still streaming partial JSON
+          }
+        }
+        if (parsed) {
+          if (block.toolName === "artifacts" && typeof parsed.content === "string") {
+            artifacts.push({
+              id: String(parsed.id ?? block.toolId ?? `artifact-${artifacts.length + 1}`),
+              title: typeof parsed.title === "string" ? parsed.title : undefined,
+              type: typeof parsed.type === "string" ? parsed.type : undefined,
+              language: typeof parsed.language === "string" ? parsed.language : undefined,
+              content: parsed.content,
+            });
+          }
+          const rawJson = JSON.stringify(parsed);
+          for (const m of rawJson.matchAll(WIGGLE_OUTPUT_PATH)) addFile(m[0]);
+          if (typeof parsed.path === "string" && parsed.path.startsWith("/mnt/user-data/outputs/")) {
+            addFile(parsed.path);
+          }
+        }
+        continue;
+      }
+      if (block.type === "tool_result" && block.toolResultContent !== undefined) {
+        const raw = typeof block.toolResultContent === "string"
+          ? block.toolResultContent
+          : JSON.stringify(block.toolResultContent);
+        for (const m of raw.matchAll(WIGGLE_OUTPUT_PATH)) addFile(m[0]);
+      }
+    }
+
+    const text = textParts.length > 0 ? textParts.join("") : this.legacyText;
+    for (const inline of extractInlineArtifacts(text)) {
+      if (!artifacts.some((a) => a.id === inline.id)) artifacts.push(inline);
+    }
+    for (const m of text.matchAll(WIGGLE_OUTPUT_PATH)) addFile(m[0]);
+
+    return {
+      inputMessageId: this.inputMessageId,
+      responseId: this.responseId,
+      text,
+      thinkingText,
+      thoughts,
+      citations,
+      artifacts,
+      wiggleFiles,
+      model: this.model,
+      stopReason: this.stopReason,
+      error: this.error,
+      errorType: this.errorType,
+      limitNotice: this.limitNotice,
+      messageLimit: this.messageLimit,
+      nativeTools,
+      done: this.complete,
+    };
+  }
+}
