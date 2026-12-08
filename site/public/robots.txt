@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://chatrig.c0nn3ct.info/sitemap.xml

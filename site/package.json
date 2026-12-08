@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "react-router dev",
-    "build": "node scripts/generate-info.ts && react-router build && cp build/client/__spa-fallback.html build/client/404.html",
+    "build": "node scripts/generate-info.ts && react-router build && cp build/client/__spa-fallback.html build/client/404.html && cp .react-router/sitemap.xml build/client/sitemap.xml",
     "export-docs": "node scripts/export-docs.ts",
     "preview": "npx serve build/client",
     "typecheck": "react-router typegen && tsc --noEmit"
