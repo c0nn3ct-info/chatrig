@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
 import { claudeChatId } from "../src/claude/api.js";
-import { pasteChunks } from "../src/claude/backend.js";
+import { ClaudeBackend, pasteChunks } from "../src/claude/backend.js";
 import { claudeLimitReached, parseClaudeUsage } from "../src/claude/limits.js";
 import { ClaudeReplyStream } from "../src/claude/stream.js";
 import { inService, isHeadlessMode, serviceOfChat, serviceOfModel } from "../src/config.js";
+import { VerificationRequiredError } from "../src/errors.js";
 
 it("routes Claude models and chat references without colliding with Qwen UUIDs", () => {
   const uuid = "f38b76b0-4e63-4cc8-9afa-c10db78c5652";
@@ -82,4 +83,30 @@ it("runs Claude's Chrome without a window unless asked for one", () => {
     if (saved === undefined) delete process.env.CHATRIG_HEADLESS;
     else process.env.CHATRIG_HEADLESS = saved;
   }
+});
+
+it("reports Cloudflare's check when it replaces the chat page during a reply", async () => {
+  const backend = new ClaudeBackend({ account: "test", headless: true });
+  const page = {
+    url: () => "https://claude.ai/api/challenge_redirect?to=https%3A%2F%2Fclaude.ai%2Fchat%2F00000000-0000-0000-0000-000000000000",
+    evaluate: async () => true,
+  };
+  const turn = {
+    startedAt: Date.now(),
+    lastDataAt: Date.now(),
+    requestId: "1",
+    conversationUuid: "00000000-0000-0000-0000-000000000000",
+    status: 200,
+    stream: new ClaudeReplyStream(),
+    decoder: new TextDecoder(),
+    finished: false,
+    onUpdate: () => {},
+  };
+  const collect = (backend as unknown as {
+    collectReply: (...args: unknown[]) => Promise<unknown>;
+  }).collectReply.bind(backend);
+  const started = Date.now();
+  await expect(collect({ page }, turn, { model: "claude-sonnet-5-5" }, {}, undefined, () => {}, 120_000))
+    .rejects.toBeInstanceOf(VerificationRequiredError);
+  expect(Date.now() - started).toBeLessThan(5_000);
 });

@@ -166,6 +166,9 @@ function signInMessage(): string {
   return "Sign in to Claude: run `chatrig login claude` and sign in in the Chrome window.";
 }
 
+/** Where claude.ai sends a tab when Cloudflare wants to check the browser. */
+const CHALLENGE_PAGE = /\/api\/challenge_redirect|\/recaptcha\b/i;
+
 function verificationMessage(): string {
   return "Claude requires security verification in the browser. Run `chatrig login claude` and complete the check in the Chrome window.";
 }
@@ -582,10 +585,7 @@ export class ClaudeBackend implements ChatBackend {
   // ---------- in-page API reads ----------
 
   private async checkNotGated(page: Page): Promise<void> {
-    const url = page.url();
-    if (/\/api\/challenge_redirect|\/recaptcha\b/i.test(url)) {
-      throw new VerificationRequiredError(verificationMessage());
-    }
+    if (CHALLENGE_PAGE.test(page.url())) throw new VerificationRequiredError(verificationMessage());
     const gated = await page
       .evaluate(() => {
         const head = `${document.title}\n${(document.body?.innerText ?? "").slice(0, 500)}`;
@@ -1317,11 +1317,14 @@ export class ClaudeBackend implements ChatBackend {
           await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
           return { chatId: cid, responseId: reply.responseId, thought, answer: text, aborted: true };
         }
+        // Cloudflare can replace the chat page with its check mid-reply; the stream then goes quiet.
+        if (CHALLENGE_PAGE.test(page.url())) throw new VerificationRequiredError(verificationMessage());
         if (turn.failure) throw await this.failure(turn.failure, turn.status, params.model, turn.conversationUuid, reply.errorType);
         if (reply.error && !reply.text) throw await this.failure(reply.error, turn.status, params.model, turn.conversationUuid, reply.errorType);
         if (reply.done || turn.finished) break;
 
         const quiet = Date.now() - turn.lastDataAt;
+        if (quiet > Math.min(NO_START_MS, stallMs)) await this.checkNotGated(page);
         if (!turn.requestId && quiet > NO_START_MS) {
           throw new ClaudeStallError(`Claude did not send the request within ${NO_START_MS / 1000}s.`);
         }
