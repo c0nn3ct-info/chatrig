@@ -11,3 +11,14 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The website. Alloy comes from GitHub Packages, which Dependabot cannot read without a registry token, so it is
+  # updated by hand with the design system's releases.
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "@c0nn3ct-info/alloy"
+    groups:
+      site:
+        patterns: ["*"]
