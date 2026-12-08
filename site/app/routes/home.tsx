@@ -1,9 +1,12 @@
+import { lazy, Suspense } from 'react';
 import type { Route } from './+types/home';
 import { Landing } from '#app/landing/landing.tsx';
 import { WORDS } from '#app/landing/copy.ts';
 import { langOf } from '#app/lib/i18n.ts';
 import { SITE } from '#app/lib/site.ts';
-import NotFound from './not-found';
+
+// Lazy, so the docs layout it uses stays out of the landing's first load.
+const NotFound = lazy(() => import('./not-found'));
 
 /** The optional segment is a language, and the only one with an address of its own is Russian. */
 const known = (lang?: string) => lang === undefined || lang === 'ru' || lang === 'index.html';
@@ -33,6 +36,12 @@ export function meta({ params }: Route.MetaArgs) {
 }
 
 export default function Home({ params }: Route.ComponentProps) {
-  if (!known(params.lang)) return <NotFound />;
+  if (!known(params.lang)) {
+    return (
+      <Suspense fallback={null}>
+        <NotFound />
+      </Suspense>
+    );
+  }
   return <Landing lang={langOf(params.lang)} />;
 }

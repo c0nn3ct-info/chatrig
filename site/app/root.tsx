@@ -5,10 +5,11 @@ import { ru } from '@fumadocs/language/ru';
 import { lazy } from 'react';
 import type { Route } from './+types/root';
 import { i18n, langOf } from '#app/lib/i18n.ts';
-import SearchDialog from '#app/components/search-dialog.tsx';
 import './styles/app.css';
 
 const NotFound = lazy(() => import('./routes/not-found'));
+// The search index client (Orama) loads after the page, so it stays off the first paint's network.
+const SearchDialog = lazy(() => import('#app/components/search-dialog.tsx'));
 
 const translations = i18n.translations().extend(uiTranslations()).add({ en: { displayName: 'English' } }).preset('ru', ru());
 
