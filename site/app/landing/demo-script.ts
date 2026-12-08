@@ -5,8 +5,8 @@
 // output and the original request in the follow-ups (src/agent/prompt.ts, session.ts), a sub-agent's first message
 // with `# Files` and `# Task` (subagents.ts) in a chat of its own, and its report back as `## Sub-agent N: …`. The
 // tool titles are the ones the agent gives its clients (tools.ts, describeToolCall). The lead agent runs on Qwen Web and
-// reaches Gemini Web the ways chatrig does: a sub-agent on a Gemini model, generate_image with service "gemini" and
-// gemini_web, each in a Gemini chat of its own.
+// reaches the other web chats the ways chatrig does, each in a chat of its own there: a sub-agent on a ChatGPT model,
+// ask_claude for a second reading in a Claude incognito chat, generate_image with service "gemini", and gemini_web.
 //
 // The code is real: both Rust files and their tests were compiled and run, and the `cargo test` output below is that
 // run's, with paths shortened. The two differences the sub-agents report are real too (JavaScript's \s takes U+FEFF and
@@ -81,10 +81,14 @@ const followUp = (prompt: string, responses: string[]): Part[] => [
 const raw = (t: string, clamp = 4): Part => ({ k: 'raw', t, clamp });
 const text = (t: string): Part => ({ k: 'text', t });
 
-/** How a service addresses a chat, from a short id. */
+/** How a service addresses a chat, from a short id: Qwen Web and Claude by a version 4 UUID, ChatGPT by a version 8
+ *  one, Gemini Web by a hex id. */
 export function chatAddress(p: Provider, id: string) {
   const hex = [...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(16).padStart(8, '0');
-  return p === 'qwen' ? `chat.qwen.ai/c/${hex}-4c1e-9a2b-${hex.slice(0, 4)}e21f6c47` : `gemini.google.com/app/${hex}${hex.slice(2, 8)}a3`;
+  if (p === 'qwen') return `chat.qwen.ai/c/${hex}-4c1e-9a2b-${hex.slice(0, 4)}e21f6c47`;
+  if (p === 'chatgpt') return `chatgpt.com/c/${hex}-${hex.slice(0, 4)}-8b2e-9d1a-${hex.slice(2, 8)}c4f70a`;
+  if (p === 'claude') return `claude.ai/chat/${hex}-${hex.slice(4, 8)}-4e7b-a1c9-${hex.slice(0, 6)}d2b93f`;
+  return `gemini.google.com/app/${hex}${hex.slice(2, 8)}a3`;
 }
 
 /* ------------------------------------------------------------------------------------------------ */
@@ -264,7 +268,7 @@ const WORDS = {
       prompt: 'Write release notes for 2.4 from the changelog, with a cover image',
       chat: 'Tokenizer 2.4 release notes',
       read: 'Reading the changelog and the commits since 2.3.',
-      write: 'Writing the notes. I will have a second chat proofread them, then make the cover.',
+      write: 'Writing the notes. I will have Claude proofread them, then make the cover.',
       ask: 'Proofread these release notes for people upgrading from 2.3. List only real problems.',
       askChat: 'Proofread 2.4 release notes',
       imgChat: 'Release notes cover',
@@ -281,7 +285,7 @@ const WORDS = {
       ],
       extra: 'Code that calls `tokenize()` needs no changes.',
       cover: 'A cover for the release notes of a small open source library: a ribbon of text fed into a small brass machine that cuts it into neat rounded tiles, flat editorial illustration, warm amber and deep navy, no text',
-      answer: 'The notes are in docs/releases/2.4.md with the cover beside them. A second chat proofread them, and I added the line it asked for.',
+      answer: 'The notes are in docs/releases/2.4.md with the cover beside them. Claude proofread them, and I added the line it asked for.',
     },
     cache: {
       title: 'Cache parsed files',
@@ -328,7 +332,7 @@ const WORDS = {
       prompt: 'Напиши заметки к выпуску 2.4 по журналу изменений и сделай для них обложку',
       chat: 'Заметки к выпуску tokenizer 2.4',
       read: 'Читаю журнал изменений и коммиты после 2.3.',
-      write: 'Пишу заметки. Потом попрошу второй чат их вычитать и сделаю обложку.',
+      write: 'Пишу заметки. Потом попрошу Claude их вычитать и сделаю обложку.',
       ask: 'Вычитай заметки к выпуску для тех, кто обновляется с 2.3. Перечисли только настоящие проблемы.',
       askChat: 'Вычитка заметок к 2.4',
       imgChat: 'Обложка для заметок',
@@ -345,7 +349,7 @@ const WORDS = {
       ],
       extra: 'Коду, который вызывает `tokenize()`, менять ничего не нужно.',
       cover: 'A cover for the release notes of a small open source library: a ribbon of text fed into a small brass machine that cuts it into neat rounded tiles, flat editorial illustration, warm amber and deep navy, no text',
-      answer: 'Заметки лежат в docs/releases/2.4.md, обложка рядом. Второй чат их вычитал, и я добавил строку, которой не хватало.',
+      answer: 'Заметки лежат в docs/releases/2.4.md, обложка рядом. Claude их вычитал, и я добавил строку, которой не хватало.',
     },
     cache: {
       title: 'Кеш разобранных файлов',
@@ -387,12 +391,12 @@ function typing(id: string, count: number, per = 4, ms = 200): Beat[] {
 }
 
 /* ------------------------------------------------------------------------------------------------ */
-/* Task one: port code on Qwen Web; two sub-agents review it, the second on a Gemini model in a Gemini chat; fix what
+/* Task one: port code on Qwen Web; two sub-agents review it, the second on a ChatGPT model in a ChatGPT chat; fix what
    they found. */
 
 const LEAD = 'qwen3.7-plus';
-const GEMINI = 'gemini-4-hydrogen';
-const GEMINI_NAME = 'Gemini 4 Hydrogen';
+const GPT = 'gpt-6.2';
+const GPT_NAME = 'GPT-6.2';
 
 function tokenizerTask(lang: Lang): Task {
   const w = WORDS[lang].tok;
@@ -407,7 +411,7 @@ function tokenizerTask(lang: Lang): Task {
   const tasks = {
     tasks: [
       { prompt: w.t1, files: ['src/tokenizer.ts', 'src/tokenizer.rs'] },
-      { prompt: w.t2, files: ['src/tokenizer.ts', 'src/tokenizer.rs'], model: GEMINI },
+      { prompt: w.t2, files: ['src/tokenizer.ts', 'src/tokenizer.rs'], model: GPT },
     ],
     access: 'read_only',
   };
@@ -490,17 +494,17 @@ function tokenizerTask(lang: Lang): Task {
         ops: [
           { o: 'say', text: w.check },
           { o: 'tool', id: 'a1', icon: 'agents', title: 'Run 2 sub-agents' },
-          { o: 'subs', id: 'a1', items: [{ title: w.t1 }, { title: w.t2, model: GEMINI_NAME }] },
+          { o: 'subs', id: 'a1', items: [{ title: w.t1 }, { title: w.t2, model: GPT_NAME }] },
           { o: 'msg', chat: 't-lead', role: 'model', parts: [text(w.check), raw(call('agent', tasks), 4)] },
         ],
       },
-      // The second sub-agent runs on a Gemini model, so its chat opens on Gemini Web.
+      // The second sub-agent runs on a ChatGPT model, so its chat opens on ChatGPT.
       {
         ms: 1200,
         ops: [
           { o: 'chat', chat: 't-s1', title: w.c1, service: 'qwen', model: LEAD },
           { o: 'busy', chat: 't-s1', on: true },
-          { o: 'chat', chat: 't-s2', title: w.c2, service: 'gemini', model: GEMINI_NAME },
+          { o: 'chat', chat: 't-s2', title: w.c2, service: 'chatgpt', model: GPT_NAME },
           { o: 'busy', chat: 't-s2', on: true },
           { o: 'sub', id: 'a1', n: 1, step: 'Search (tokenize\\()' },
           { o: 'msg', chat: 't-s2', role: 'user', parts: [raw(preamble(cwd), 2), raw(`# Files\n\n## src/tokenizer.ts\n\`\`\`\n${TS_SOURCE.join('\n')}\n\`\`\``, 3), text(`# Task\n${w.t2}`)] },
@@ -520,7 +524,7 @@ function tokenizerTask(lang: Lang): Task {
             chat: 't-lead',
             role: 'user',
             parts: followUp(P, [
-              response('t1_s4_1', 'agent', tasks, `## Sub-agent 1: ${w.t1}\n${w.r1}\n[chat: https://${chatAddress('qwen', 't-s1')}]\n\n## Sub-agent 2: ${w.t2}\n${w.r2}\n[chat: https://${chatAddress('gemini', 't-s2')}]`),
+              response('t1_s4_1', 'agent', tasks, `## Sub-agent 1: ${w.t1}\n${w.r1}\n[chat: https://${chatAddress('qwen', 't-s1')}]\n\n## Sub-agent 2: ${w.t2}\n${w.r2}\n[chat: https://${chatAddress('chatgpt', 't-s2')}]`),
             ]),
           },
         ],
@@ -554,7 +558,8 @@ function tokenizerTask(lang: Lang): Task {
 }
 
 /* ------------------------------------------------------------------------------------------------ */
-/* Task two: text from the history; a second Qwen chat proofreads it; Gemini Web draws the cover in a chat of its own. */
+/* Task two: text from the history; Claude proofreads it in an incognito chat (ask_claude); Gemini Web draws the cover in
+   a chat of its own. */
 
 function releaseTask(lang: Lang): Task {
   const w = WORDS[lang].rel;
@@ -624,15 +629,15 @@ function releaseTask(lang: Lang): Task {
       {
         ms: 1000,
         ops: [
-          { o: 'tool', id: 'q1', icon: 'ask', title: `Ask Qwen (default): ${w.ask.slice(0, 45)}...` },
-          { o: 'msg', chat: 'r-lead', role: 'model', parts: [raw(call('ask_qwen', ask), 3)] },
-          { o: 'chat', chat: 'r-ask', title: w.askChat, service: 'qwen', model: LEAD },
+          { o: 'tool', id: 'q1', icon: 'ask', title: `Ask Claude (default): ${w.ask.slice(0, 45)}...` },
+          { o: 'msg', chat: 'r-lead', role: 'model', parts: [raw(call('ask_claude', ask), 3)] },
+          { o: 'chat', chat: 'r-ask', title: w.askChat, service: 'claude', model: 'Sonnet 5.5' },
           { o: 'busy', chat: 'r-ask', on: true },
           { o: 'msg', chat: 'r-ask', role: 'user', parts: [text(w.ask), raw(w.notes.join('\n'), 4)] },
         ],
       },
       { ms: 1400, ops: [{ o: 'msg', chat: 'r-ask', role: 'model', parts: [text(w.askReply)] }, { o: 'busy', chat: 'r-ask', on: false }, { o: 'done', id: 'q1' }] },
-      { ms: 800, ops: [{ o: 'open', chat: 'r-lead' }, { o: 'msg', chat: 'r-lead', role: 'user', parts: followUp(P, [response('t1_s3_1', 'ask_qwen', ask, w.askReply)]) }] },
+      { ms: 800, ops: [{ o: 'open', chat: 'r-lead' }, { o: 'msg', chat: 'r-lead', role: 'user', parts: followUp(P, [response('t1_s3_1', 'ask_claude', ask, `${w.askReply}\n\n[sub-chat: https://${chatAddress('claude', 'r-ask')}, model: claude-sonnet-5-5]`)]) }] },
       {
         ms: 700,
         ops: [

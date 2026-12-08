@@ -4,7 +4,7 @@ import type { Lang } from '#app/lib/i18n.ts';
 
 export type Mode = 'ask' | 'edit' | 'plan' | 'full';
 export type Verdict = 'allowed' | 'asks' | 'refused';
-export type Provider = 'qwen' | 'gemini';
+export type Provider = 'qwen' | 'gemini' | 'chatgpt' | 'claude';
 
 export const WORDS = {
   en: {
@@ -40,6 +40,8 @@ export const WORDS = {
       providers: {
         qwen: { name: 'Qwen Web', brand: 'Qwen', model: 'qwen3.7-plus' },
         gemini: { name: 'Gemini Web', brand: 'Gemini', model: 'Gemini 4 Hydrogen' },
+        chatgpt: { name: 'ChatGPT', brand: 'ChatGPT', model: 'GPT-6.2' },
+        claude: { name: 'Claude', brand: 'Claude', model: 'Sonnet 5.5' },
       },
       pause: 'Pause',
       play: 'Play',
@@ -343,6 +345,8 @@ export const WORDS = {
       providers: {
         qwen: { name: 'Qwen Web', brand: 'Qwen', model: 'qwen3.7-plus' },
         gemini: { name: 'Gemini Web', brand: 'Gemini', model: 'Gemini 4 Hydrogen' },
+        chatgpt: { name: 'ChatGPT', brand: 'ChatGPT', model: 'GPT-6.2' },
+        claude: { name: 'Claude', brand: 'Claude', model: 'Sonnet 5.5' },
       },
       pause: 'Пауза',
       play: 'Продолжить',

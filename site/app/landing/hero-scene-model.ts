@@ -253,11 +253,11 @@ const figures: readonly {
   },
   {
     position: [0.55, 4.78, -4.0], rotation: [-0.13, 0.07, -0.065], scale: 0.88,
-    port: "bottom", address: "chat.qwen.ai", title: "Review",
+    port: "bottom", address: "chatgpt.com", title: "ChatGPT",
   },
   {
     position: [3.67, 1.32, 0.68], rotation: [-0.13, -0.27, -0.075], scale: 0.93,
-    port: "left", address: "gemini.google.com", title: "Tests",
+    port: "left", address: "claude.ai", title: "Claude",
   },
 ];
 
