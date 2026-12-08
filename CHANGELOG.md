@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-08
+
 ### Added
 
 - Releases carry `chatrig.tgz`, the same package under a fixed name. `npm install -g https://github.com/c0nn3ct-info/chatrig/releases/latest/download/chatrig.tgz` installs or updates to the latest release, without a build from source.

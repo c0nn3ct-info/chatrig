@@ -1,6 +1,6 @@
 {
   "name": "chatrig",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Coding agent that works through AI web chats (Qwen Web, Gemini Web, ChatGPT, Claude): ACP agent for T3 Code and other clients, one-shot CLI and an OpenAI-compatible proxy, driven through a Chrome profile you sign in to",
   "keywords": [
     "chatrig",
