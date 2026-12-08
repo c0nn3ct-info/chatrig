@@ -332,25 +332,34 @@ export function Landing({ lang }: { lang: Lang }) {
           lead={rich(w.how.lead)}
           actions={<TextLink href={docs("/browser")}>{w.how.more}</TextLink>}
         >
+          {/* The figure in the page's language; up to 600 wide, the same figure laid out top to bottom. */}
           <figure className="diagram">
-            {(["light", "dark"] as const).map((t) => (
-              <a
-                key={t}
-                className={`only-${t}`}
-                href={`/architecture-${t}-2288.webp`}
-              >
-                <img
-                  src={`/architecture-${t}-1144.webp`}
-                  srcSet={`/architecture-${t}-1144.webp 1144w, /architecture-${t}-2288.webp 2288w`}
-                  sizes="(min-width: 1340px) 1260px, calc(100vw - 48px)"
-                  alt={w.how.alt}
-                  width={1144}
-                  height={628}
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-            ))}
+            {(["light", "dark"] as const).map((t) => {
+              const base = `/architecture${lang === "ru" ? "-ru" : ""}`;
+              return (
+                <a key={t} className={`only-${t}`} href={`${base}-${t}-2288.webp`}>
+                  <picture>
+                    <source
+                      media="(max-width: 600px)"
+                      srcSet={`${base}-narrow-${t}-440.webp 440w, ${base}-narrow-${t}-880.webp 880w`}
+                      sizes="calc(100vw - 48px)"
+                      width={440}
+                      height={1464}
+                    />
+                    <img
+                      src={`${base}-${t}-1144.webp`}
+                      srcSet={`${base}-${t}-1144.webp 1144w, ${base}-${t}-2288.webp 2288w`}
+                      sizes="(min-width: 1340px) 1260px, calc(100vw - 48px)"
+                      alt={w.how.alt}
+                      width={1144}
+                      height={628}
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </picture>
+                </a>
+              );
+            })}
           </figure>
         </Band>
 

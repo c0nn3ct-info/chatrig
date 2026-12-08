@@ -22,7 +22,7 @@ chatrig запускает агента для разработки, котор�
 
 ## Как запрос попадает к модели
 
-<ThemeImage light="/architecture-light-1144.webp" dark="/architecture-dark-1144.webp" full={{ light: "/architecture-light-2288.webp", dark: "/architecture-dark-2288.webp" }} alt="Клиенты подключаются к chatrig по ACP или HTTP. chatrig по CDP управляет вкладкой каждого сервиса в вашем профиле Chrome: во вкладке Qwen он отправляет запрос через fetch(), и скрипт Qwen его подписывает, а во вкладках Gemini, ChatGPT и Claude вводит сообщение в поле на странице и читает ответ из сети. Пунктиром показано место для следующего веб-чата." />
+<ThemeImage light="/architecture-ru-light-1144.webp" dark="/architecture-ru-dark-1144.webp" full={{ light: "/architecture-ru-light-2288.webp", dark: "/architecture-ru-dark-2288.webp" }} narrow={{ light: "/architecture-ru-narrow-light-880.webp", dark: "/architecture-ru-narrow-dark-880.webp" }} alt="Клиенты подключаются к chatrig по ACP или HTTP. chatrig по CDP управляет вкладкой каждого сервиса в вашем профиле Chrome: во вкладке Qwen он отправляет запрос через fetch(), и скрипт Qwen его подписывает, а во вкладках Gemini, ChatGPT и Claude вводит сообщение в поле на странице и читает ответ из сети. Пунктиром показано место для следующего веб-чата." />
 
 - Запросы на генерацию к Qwen chatrig отправляет через `window.fetch` из своей вкладки chat.qwen.ai. Cookies и подписи, которых ждёт сервер, добавляет веб-клиент самого Qwen.
 - В Gemini, ChatGPT и Claude chatrig вводит запрос в поле сообщения, отправляет его со страницы и читает ответ из сетевого трафика. Сам запрос собирает страница.

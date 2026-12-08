@@ -22,7 +22,7 @@ chatrig runs a coding agent on top of the AI web chats you already use, such as 
 
 ## How a request reaches the model
 
-<ThemeImage light="/architecture-light-1144.webp" dark="/architecture-dark-1144.webp" full={{ light: "/architecture-light-2288.webp", dark: "/architecture-dark-2288.webp" }} alt="Clients talk to chatrig over ACP or HTTP. Over CDP, chatrig drives a tab per service in your Chrome profile: the Qwen tab sends the request with fetch() so Qwen's script signs it, and the Gemini, ChatGPT and Claude tabs put the prompt into the page's composer and read the reply from the network. A dashed row shows where the next web chat plugs in." />
+<ThemeImage light="/architecture-light-1144.webp" dark="/architecture-dark-1144.webp" full={{ light: "/architecture-light-2288.webp", dark: "/architecture-dark-2288.webp" }} narrow={{ light: "/architecture-narrow-light-880.webp", dark: "/architecture-narrow-dark-880.webp" }} alt="Clients talk to chatrig over ACP or HTTP. Over CDP, chatrig drives a tab per service in your Chrome profile: the Qwen tab sends the request with fetch() so Qwen's script signs it, and the Gemini, ChatGPT and Claude tabs put the prompt into the page's composer and read the reply from the network. A dashed row shows where the next web chat plugs in." />
 
 - chatrig sends Qwen generation requests with `window.fetch` from its own chat.qwen.ai tab, so Qwen's web client adds the cookies and request signatures the server expects.
 - For Gemini, ChatGPT and Claude, chatrig puts the prompt into the page's composer, sends it from the page and reads the reply from the network, so the page builds each request itself.

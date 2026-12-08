@@ -47,8 +47,8 @@ chatrig запускает агента для разработки у вас н
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png">
-    <img alt="Схема: T3 Code, Zed, IDE JetBrains и Neovim (по ACP), а также opencode и клиенты OpenAI SDK (по HTTP) подключаются к chatrig. chatrig запускает цикл агента и локальные инструменты и по CDP управляет профилем Chrome, в который вы вошли сами. Во вкладке Qwen он отправляет запрос через fetch(), и скрипт Qwen его подписывает, а во вкладках Gemini, ChatGPT и Claude вводит сообщение в поле на странице и читает ответ из сети. Пунктирная строка показывает, где подключится другой веб-чат в виде нового провайдера." src="./docs/assets/architecture-light.png" width="900">
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-ru-dark.png">
+    <img alt="Схема: T3 Code, Zed, IDE JetBrains и Neovim (по ACP), а также opencode и клиенты OpenAI SDK (по HTTP) подключаются к chatrig. chatrig запускает цикл агента и локальные инструменты и по CDP управляет профилем Chrome, в который вы вошли сами. Во вкладке Qwen он отправляет запрос через fetch(), и скрипт Qwen его подписывает, а во вкладках Gemini, ChatGPT и Claude вводит сообщение в поле на странице и читает ответ из сети. Пунктирная строка показывает, где подключится другой веб-чат в виде нового провайдера." src="./docs/assets/architecture-ru-light.png" width="900">
   </picture>
 </p>
 

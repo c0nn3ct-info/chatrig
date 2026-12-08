@@ -972,11 +972,12 @@
   margin: 0;
 }
 
-/* The picture draws its own frame, 18 round at 1144 wide, on a transparent ground, so the page adds no corner of its
-   own: a larger one cut the frame's line at each corner. The hover ring follows the frame's corner. */
+/* The picture draws its own frame, 18 round at 1144 by 628 (440 by 1464 narrow), on a transparent ground, so the page
+   adds no corner of its own: a larger one cut the frame's line at each corner. The hover ring follows the frame's
+   corner. */
 .diagram a {
   display: block;
-  border-radius: 1.5734% / 3.5019%;
+  border-radius: 1.5734% / 2.8662%;
   cursor: zoom-in;
   transition: box-shadow var(--dur-fast) var(--ease-out);
 }
@@ -991,6 +992,12 @@
   display: block;
   inline-size: 100%;
   block-size: auto;
+}
+
+@media (max-width: 600px) {
+  .diagram a {
+    border-radius: 4.0909% / 1.2295%;
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------ */
