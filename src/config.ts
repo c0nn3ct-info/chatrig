@@ -336,12 +336,14 @@ function geminiDefaultModel(account?: string): string {
 
 /**
  * Whether Chrome runs without a window: CHATRIG_HEADLESS when set, otherwise
- * on for Gemini Web and ChatGPT, and off for Qwen Web and Claude.
+ * on for Gemini Web, ChatGPT and Claude, and off for Qwen Web. Sign-in and
+ * verification (`chatrig login <service>`) always open a window.
  */
 export function isHeadlessMode(): boolean {
   const v = envValue("CHATRIG_HEADLESS");
   if (v !== undefined) return /^(1|true|yes)$/i.test(v);
-  return currentProvider() === "gemini" || currentProvider() === "chatgpt";
+  const service = currentProvider();
+  return service === "gemini" || service === "chatgpt" || service === "claude";
 }
 
 export function isMockBackendEnabled(): boolean {

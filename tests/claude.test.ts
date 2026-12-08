@@ -3,7 +3,7 @@ import { claudeChatId } from "../src/claude/api.js";
 import { pasteChunks } from "../src/claude/backend.js";
 import { claudeLimitReached, parseClaudeUsage } from "../src/claude/limits.js";
 import { ClaudeReplyStream } from "../src/claude/stream.js";
-import { serviceOfChat, serviceOfModel } from "../src/config.js";
+import { inService, isHeadlessMode, serviceOfChat, serviceOfModel } from "../src/config.js";
 
 it("routes Claude models and chat references without colliding with Qwen UUIDs", () => {
   const uuid = "f38b76b0-4e63-4cc8-9afa-c10db78c5652";
@@ -68,4 +68,18 @@ it("captures Claude web citations and thinking summaries from streamed deltas", 
     thoughts: ["Found the source"],
     citations: [{ url: "https://example.com/release", title: "Release" }],
   });
+});
+
+it("runs Claude's Chrome without a window unless asked for one", () => {
+  const saved = process.env.CHATRIG_HEADLESS;
+  try {
+    delete process.env.CHATRIG_HEADLESS;
+    expect(inService("claude", () => isHeadlessMode())).toBe(true);
+    expect(inService("qwen", () => isHeadlessMode())).toBe(false);
+    process.env.CHATRIG_HEADLESS = "0";
+    expect(inService("claude", () => isHeadlessMode())).toBe(false);
+  } finally {
+    if (saved === undefined) delete process.env.CHATRIG_HEADLESS;
+    else process.env.CHATRIG_HEADLESS = saved;
+  }
 });
