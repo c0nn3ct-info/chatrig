@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Releases carry `chatrig.tgz`, the same package under a fixed name. `npm install -g https://github.com/c0nn3ct-info/chatrig/releases/latest/download/chatrig.tgz` installs or updates to the latest release, without a build from source.
+
+### Changed
+
+- Dependencies: commander 15, zod 4 and `@agentclientprotocol/sdk` 2.12.1.
+
+### Fixed
+
+- Claude: when Cloudflare's check replaces the chat page during a reply, the request stops at once and asks for `chatrig login claude`. It used to fail two minutes later with "Claude stopped sending the reply".
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

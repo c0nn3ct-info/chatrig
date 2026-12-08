@@ -34,6 +34,8 @@ jobs:
         run: |
           mkdir -p release
           npm pack --pack-destination release
+          # The same package under a fixed name, so /releases/latest/download/chatrig.tgz always installs the latest release.
+          cp release/chatrig-*.tgz release/chatrig.tgz
           cd release && sha256sum *.tgz > SHA256SUMS
 
       - name: Release notes from the tag annotation
