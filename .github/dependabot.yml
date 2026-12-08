@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # chatrig runs on Node 22 and later (engines). Its Node types stay on 22, so typecheck flags APIs Node 22 lacks.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         patterns: ["*"]
