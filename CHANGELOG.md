@@ -8,8 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- Claude (experimental) joins the shared CLI, ACP agent and OpenAI-compatible proxy. It uses the signed-in web composer and reads responses as a stream. Includes projects, chat tools, attachments, Search, Research, Artifacts and usage windows. See `docs/claude.md`.
+- Claude (experimental) joins the shared CLI, ACP agent and OpenAI-compatible proxy. It uses the signed-in web composer and reads responses as a stream. Includes projects, chat tools, attachments, Search, Research, Artifacts and usage windows. Its Chrome runs headless like Gemini Web's and ChatGPT's; `chatrig login claude` opens a window for sign-in and security checks. See `docs/claude-web.md`.
 
+- Website at [chatrig.c0nn3ct.info](https://chatrig.c0nn3ct.info): the landing page and the docs in English and Russian, built from `site/` and published to GitHub Pages. `docs/` is generated from the same sources.
 - Repository documentation: English and Russian READMEs, `docs/`, contributing and security guides, issue and pull request templates, CI and Dependabot.
 - Apache-2.0 license.
 - Architecture diagram in the README.

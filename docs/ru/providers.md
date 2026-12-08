@@ -1,6 +1,6 @@
 <!-- Создано из site/content/docs командой `npm run export-docs` в site/. Правьте исходный .mdx, а не этот файл. -->
 
-# Провайдеры
+# Как устроены провайдеры
 
 chatrig работает как один агент поверх веб-чатов с ИИ, которыми вы пользуетесь. Цикл агента, локальные инструменты, разрешения, субагенты, хуки, навыки, ACP-клиенты вроде T3 Code и OpenAI-совместимый прокси у них общие, а каждый веб-чат подключается как **провайдер**, который связывает их со своим веб-приложением. Сейчас есть такие провайдеры:
 
@@ -9,7 +9,7 @@ chatrig работает как один агент поверх веб-чато
 | Qwen Web | `qwen3.7-plus` и остальные из `chatrig models` | `chatrig login qwen` | [Обзор](../../README.ru.md) |
 | Gemini Web | `gemini-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon` | `chatrig login gemini` | [Gemini Web](./gemini.md) |
 | ChatGPT | `gpt-6.2`, `gpt-6`, `gpt-5.6` | `chatrig login chatgpt` | [ChatGPT](./chatgpt.md) |
-| Claude | `claude-sonnet-5-5` | `chatrig login claude` | [Claude](./claude.md) |
+| Claude | `claude-sonnet-5-5` | `chatrig login claude` | [Claude](./claude-web.md) |
 
 `chatrig login` по очереди открывает вход у каждого провайдера; ненужные можно пропустить.
 
@@ -25,24 +25,14 @@ chatrig работает как один агент поверх веб-чато
 - **Субагенты.** Каждый субагент работает у провайдера своей модели (`model`), поэтому ведущий агент может поручить задачу другому провайдеру.
 - **Лимиты.** Когда у аккаунта заканчиваются лимиты, беседа продолжается на следующем аккаунте того же провайдера, в который выполнен вход, а потом у другого провайдера с его моделью по умолчанию. Отключить это можно флагом `--no-account-failover` или переменной `CHATRIG_ACCOUNT_FAILOVER=0`.
 
-Данные у каждого провайдера свои: у Qwen Web в `~/.chatrig`, у Gemini Web в `~/.chatrig/providers/gemini`, у ChatGPT в `~/.chatrig/providers/chatgpt` (профили Chrome, лимиты, статистика). Вспомогательный демон тоже у каждого свой: порт 8788 у Qwen, 8789 у Gemini и 8790 у ChatGPT и 8791 у Claude. Сессии, фоновые задачи и точки отката общие.
+Данные у каждого провайдера свои: у Qwen Web в `~/.chatrig`, у Gemini Web в `~/.chatrig/providers/gemini`, у ChatGPT в `~/.chatrig/providers/chatgpt`, у Claude в `~/.chatrig/providers/claude` (профили Chrome, лимиты, статистика). Вспомогательный демон тоже у каждого свой: порт 8788 у Qwen, 8789 у Gemini, 8790 у ChatGPT и 8791 у Claude. Сессии, фоновые задачи и точки отката общие.
 
 ## Место провайдера в архитектуре
 
-```
-CLI / ACP (T3 Code, Zed, ...)        OpenAI-прокси
-        │                                │
-   AgentSession  ── локальные            │
-        │           инструменты,         │
-        │           разрешения,          │
-        │           субагенты            │
-        │                                │
-   AccountPool   ── по реализации на сервис и аккаунт
-        │
-   ChatBackend   ── провайдер (src/backend/types.ts)
-        │
-   профиль Chrome на каждый сервис и аккаунт (CDP)
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/layers-ru-dark.png">
+  <img alt="Место провайдера в архитектуре: ACP-клиенты и CLI работают через AgentSession, где идут цикл агента, локальные инструменты, разрешения и субагенты; прокси, совместимый с OpenAI, обходит его и возвращает вызовы инструментов своему клиенту. Оба попадают в AccountPool, где на каждый сервис и аккаунт есть свой ChatBackend (Qwen Web, Gemini Web, ChatGPT и Claude), а каждая реализация управляет своим профилем Chrome по CDP." src="../assets/layers-ru-light.png">
+</picture>
 
 Провайдер реализует интерфейс `ChatBackend` (`src/backend/types.ts`): создаёт и продолжает чаты, передаёт ответ модели потоком и, если сервис это позволяет, показывает и удаляет чаты, читает лимиты, загружает файлы, скачивает медиа и работает с проектами. `createBrowserBackend({ service })` в `src/backends.ts` создаёт реализацию и выполняет каждый её вызов в области её сервиса (`inService` в `src/config.ts`), поэтому пути, Chrome, лимиты и вспомогательный демон у неё свои. `AccountPool` (`src/qwen/accounts.ts`) хранит реализации всех сервисов для всех аккаунтов и создаёт их при первом обращении. Провайдер сообщает, чего его сервис не умеет, и сессия под это подстраивается:
 

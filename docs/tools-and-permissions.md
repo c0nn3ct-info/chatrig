@@ -15,7 +15,7 @@
 | `agent` | Run subtasks in separate web chats |
 | `skill` | Load a skill on demand |
 
-Qwen Web tools (`qwen_web`, `generate_image`, `ask_qwen`) are described in [Qwen Web modes](./web-modes.md), and project, chat and account tools (`qwen_projects`, `qwen_chats`, `qwen_account`) in [Projects and account](./qwen-account.md). MCP tools from T3 Code or `--mcp-config` are available too ([Configuration](./configuration.md#mcp-servers)).
+Each web chat's own tools are described on its page: [Qwen Web](./qwen.md), [Gemini Web](./gemini.md), [ChatGPT](./chatgpt.md) and [Claude](./claude-web.md). MCP tools from T3 Code or `--mcp-config` are available too ([Configuration](./configuration.md#mcp-servers)).
 
 When the ACP client provides a terminal, foreground shell commands run in it; background jobs always run inside chatrig.
 
@@ -61,12 +61,43 @@ The lead agent decides what each subagent sees. chatrig adds the tool-call proto
 
 `dry_run: true` returns the exact first message of every subagent without running them. Subagent chats belong to the session and are deleted with it.
 
-## Commands and skills
+## Permission modes
 
-- **Commands.** Markdown templates in `.chatrig/commands/` or `.agents/commands/` become slash commands. `$ARGUMENTS` is replaced with everything after the command and `$1`, `$2`… with single arguments.
-- **Skills.** `.chatrig/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`. The agent sees the list of skills and loads one with the `skill` tool when needed.
-- The same layouts are also read from `~/.config/chatrig/` and `~/.agents/`.
-- `/review [branch]` reviews `git diff` of uncommitted changes, or of changes against a branch, in read-only mode.
+| Mode | Short name | Behavior |
+| --- | --- | --- |
+| `approval-required` | `ask` | Default. Reading and searching inside the working directory run freely; writes, commands, paths outside the directory, MCP calls and the web chats' own tools ask first. |
+| `auto-accept-edits` | `auto-edit` | Also allows edits inside the working directory. |
+| `plan` | `plan` | Reading, searching and plan updates inside the working directory. `web_fetch` still asks; edits, commands, MCP calls and the web chats' own tools are refused. |
+| `full-access` | `yolo` | Runs every tool without asking. Approved shell commands run with the permissions of the process or the ACP client. |
+
+The table describes the agent's own tool calls. [Saved rules](#saved-rules) change it, project hooks run whenever they are configured, in every mode, and files you attach in an ACP client are uploaded with the prompt.
+
+Switch modes with the **Mode** option or `/mode` in an ACP client, and with `--mode` on the command line.
+
+## Saved rules
+
+**Always allow** and **Always reject** write a rule to the project's `.chatrig/permissions.json`, so later sessions do not ask again. You can also write rules by hand there or in the shared `~/.config/chatrig/permissions.json`:
+
+```json
+{ "allow": ["bash(npm test*)", "web_fetch(docs.python.org)"], "deny": ["bash(rm -rf*)"] }
+```
+
+A rule is a tool name, optionally with a pattern: the command for `bash`, the path for file tools, the domain for `web_fetch`. Deny rules apply in every mode, including `full-access`, and win over allow rules.
+
+## How a tool call is decided
+
+The first step that settles a call decides it:
+
+1. A `PreToolUse` [hook](#hooks) may block the call, or approve it. An approved call runs, unless a deny rule matches it or the mode is `plan`; then the steps below decide.
+2. `agent` and `update_plan` run.
+3. A matching deny rule refuses the call, in every mode.
+4. In `plan`, reading and searching inside the project run, `web_fetch` goes on to the steps below, and everything else is refused.
+5. In `full-access`, the call runs.
+6. Reading and searching inside the project run; so do edits inside the project in `auto-accept-edits`.
+7. A matching allow rule runs the call.
+8. Otherwise chatrig asks you. **Always allow** and **Always reject** also save the answer as a rule.
+
+Once the tool has run, the `PostToolUse` hooks run.
 
 ## Hooks
 
@@ -88,31 +119,9 @@ Hooks use the common matcher-based agent format and are read from `~/.config/cha
 
 Project hooks run commands from the repository, in every permission mode and outside the shell sandbox. Enable them only in projects you trust.
 
-## Permission modes
+## Commands and skills
 
-See [Terminal and CLI](./terminal.md#permission-modes) for `approval-required`, `auto-accept-edits`, `plan` and `full-access`.
-
-## Saved rules
-
-**Always allow** and **Always reject** write a rule to the project's `.chatrig/permissions.json`, so later sessions do not ask again. You can also write rules by hand there or in the shared `~/.config/chatrig/permissions.json`:
-
-```json
-{ "allow": ["bash(npm test*)", "web_fetch(docs.python.org)"], "deny": ["bash(rm -rf*)"] }
-```
-
-A rule is a tool name, optionally with a pattern: the command for `bash`, the path for file tools, the domain for `web_fetch`. Deny rules apply in every mode, including `full-access`, and win over allow rules.
-
-## How a tool call is decided
-
-The first step that settles a call decides it:
-
-1. A `PreToolUse` hook may block the call, or approve it. An approved call runs, unless a deny rule matches it or the mode is `plan`; then the steps below decide.
-2. `agent` and `update_plan` run.
-3. A matching deny rule refuses the call, in every mode.
-4. In `plan`, reading and searching inside the project run, `web_fetch` goes on to the steps below, and everything else is refused.
-5. In `full-access`, the call runs.
-6. Reading and searching inside the project run; so do edits inside the project in `auto-accept-edits`.
-7. A matching allow rule runs the call.
-8. Otherwise chatrig asks you. **Always allow** and **Always reject** also save the answer as a rule.
-
-Once the tool has run, the `PostToolUse` hooks run.
+- **Commands.** Markdown templates in `.chatrig/commands/` or `.agents/commands/` become slash commands. `$ARGUMENTS` is replaced with everything after the command and `$1`, `$2`… with single arguments.
+- **Skills.** `.chatrig/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`. The agent sees the list of skills and loads one with the `skill` tool when needed.
+- The same layouts are also read from `~/.config/chatrig/` and `~/.agents/`.
+- `/review [branch]` reviews `git diff` of uncommitted changes, or of changes against a branch, in read-only mode.

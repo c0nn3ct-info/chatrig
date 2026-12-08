@@ -15,20 +15,6 @@ chatrig projects gemini             # the account's notebooks
 
 `chatrig acp` (the T3 Code provider) and `chatrig serve` (the OpenAI-compatible proxy) serve Gemini models next to Qwen's; the model picks the service. To start sessions on Gemini, set `CHATRIG_DEFAULT_MODEL=gemini-4-hydrogen`. Options that belong to Qwen Web, such as `--web-mode`, have no effect on a Gemini conversation.
 
-## How it works
-
-| | Qwen Web | Gemini Web |
-| --- | --- | --- |
-| Sending a turn | In-page `fetch` of the chat API | The prompt is inserted into the page's composer and the send button is clicked with CDP mouse input, so the page builds its own request with its attestation |
-| Reading the reply | The API's event stream | Read passively from the network: the WebChannel downstream of `processSession`, decoded from protobuf |
-| Chat list, history, delete, notebooks, limits | REST API | The web app's own `batchexecute` and GraphQL calls from a Gemini tab |
-| Concurrency | Requests in one tab | A tab per concurrent turn (up to `GEMINI_MAX_TABS`, default 3, per process), claimed by one process at a time, so several ACP clients and the proxy can share an account and subagents run in parallel |
-| Chrome window | Visible or headless | Headless by default, presented as the same Chrome with a window (its user agent, window and screen size), so nothing appears on screen; `CHATRIG_HEADLESS=0` uses a minimized window instead (it shows for a moment when Chrome starts). `chatrig login gemini` always opens a window |
-| Home directory | `~/.chatrig` | `~/.chatrig/providers/gemini` (own Chrome profiles, sessions, logs, statistics) |
-| Helper daemon | port 8788 | port 8789 |
-| Token counts | Reported by the service | Estimated from each chat's size (about four characters per token) for context usage, compaction and statistics |
-| Without an account | Not possible | Works, with the Auto model only, no history and no image generation |
-
 ## Sign-in
 
 - `chatrig login gemini` opens chatrig's Chrome on Google's sign-in page; sign in by hand, and the window minimizes itself.
@@ -84,6 +70,20 @@ A task runs in a chat of its own and keeps working after its first reply; chatri
 ## Limits
 
 Gemini Apps limits are compute based: a 5-hour window and a weekly cap (`/usage` in the web app), both set by the account's plan. `gemini-web limits`, `/limits` and `gemini_account` show them; T3 Code shows them as usage bars from `http://127.0.0.1:8789/t3/quota` (see [T3 Code](./t3-code.md)). When a window is used up, a session continues on the next signed-in Gemini account, as with Qwen Web accounts.
+
+## How it works
+
+| | Qwen Web | Gemini Web |
+| --- | --- | --- |
+| Sending a turn | In-page `fetch` of the chat API | The prompt is inserted into the page's composer and the send button is clicked with CDP mouse input, so the page builds its own request with its attestation |
+| Reading the reply | The API's event stream | Read passively from the network: the WebChannel downstream of `processSession`, decoded from protobuf |
+| Chat list, history, delete, notebooks, limits | REST API | The web app's own `batchexecute` and GraphQL calls from a Gemini tab |
+| Concurrency | Requests in one tab | A tab per concurrent turn (up to `GEMINI_MAX_TABS`, default 3, per process), claimed by one process at a time, so several ACP clients and the proxy can share an account and subagents run in parallel |
+| Chrome window | Visible or headless | Headless by default, presented as the same Chrome with a window (its user agent, window and screen size), so nothing appears on screen; `CHATRIG_HEADLESS=0` uses a minimized window instead (it shows for a moment when Chrome starts). `chatrig login gemini` always opens a window |
+| Home directory | `~/.chatrig` | `~/.chatrig/providers/gemini` (own Chrome profiles, sessions, logs, statistics) |
+| Helper daemon | port 8788 | port 8789 |
+| Token counts | Reported by the service | Estimated from each chat's size (about four characters per token) for context usage, compaction and statistics |
+| Without an account | Not possible | Works, with the Auto model only, no history and no image generation |
 
 ## Privacy
 

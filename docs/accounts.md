@@ -24,7 +24,7 @@ chatrig --account work limits
 
 Add one provider per account (**Settings → Providers → Add provider → Local ACP command**): for example `chatrig` with the arguments `acp` and `chatrig (work)` with `acp --account work`. Each provider lists only its own sessions and chats, and works with the account of that name on every provider.
 
-Usage bars come from the same helper daemon for every account of a web chat (8788 for Qwen Web, 8789 for Gemini Web, 8790 for ChatGPT); add one source per account and point `account` at it and `instance` at that provider:
+Usage bars come from the same helper daemon for every account of a web chat (8788 for Qwen Web, 8789 for Gemini Web, 8790 for ChatGPT, 8791 for Claude); add one source per account and point `account` at it and `instance` at that provider:
 
 ```json
 {

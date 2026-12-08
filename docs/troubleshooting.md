@@ -26,7 +26,7 @@ Start with `chatrig status`. It checks Chrome, the saved session and the model l
 
 **"chat.qwen.ai returned a verification or security challenge."** Qwen wants a captcha or another check. Run `chatrig login` and complete it in the window. chatrig never solves or bypasses these checks.
 
-For Gemini Web, use `chatrig login gemini`, and for ChatGPT, `chatrig login chatgpt`. [Gemini Web](./gemini.md#troubleshooting) and [ChatGPT](./chatgpt.md#troubleshooting) list the problems specific to them.
+For Gemini Web, use `chatrig login gemini`, for ChatGPT `chatrig login chatgpt`, and for Claude `chatrig login claude`. [Gemini Web](./gemini.md#troubleshooting) and [ChatGPT](./chatgpt.md#troubleshooting) list the problems specific to them.
 
 ## Limits
 
@@ -44,13 +44,13 @@ For Gemini Web, use `chatrig login gemini`, and for ChatGPT, `chatrig login chat
 curl http://127.0.0.1:8788/t3/quota?instance=qwen_web
 ```
 
-`instance` must match the provider's key in T3's settings. Qwen Web's bars come from port 8788, Gemini Web's from 8789, ChatGPT's from 8790, or the port you set in `CHATRIG_QUOTA_PORT`.
+`instance` must match the provider's key in T3's settings. Qwen Web's bars come from port 8788, Gemini Web's from 8789, ChatGPT's from 8790, Claude's from 8791, or the port you set in `CHATRIG_QUOTA_PORT`.
 
 **Something went wrong in a session.** chatrig records the ACP requests T3 sends in `~/.chatrig/logs/acp-trace.ndjson`. Prompt text is left out unless `CHATRIG_TRACE_PROMPTS=1` is set.
 
 ## Ports
 
-The OpenAI-compatible proxy listens on 8787 and the helper daemon on 8788 (8789 for Gemini Web, 8790 for ChatGPT). If a port is taken, pass `chatrig serve --port <n>` or set `CHATRIG_QUOTA_PORT`.
+The OpenAI-compatible proxy listens on 8787 and the helper daemon on 8788 (8789 for Gemini Web, 8790 for ChatGPT, 8791 for Claude). If a port is taken, pass `chatrig serve --port <n>` or set `CHATRIG_QUOTA_PORT`.
 
 ## Still stuck
 

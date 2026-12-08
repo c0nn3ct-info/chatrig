@@ -35,7 +35,7 @@ chatrig's servers bind to `127.0.0.1`. Only the proxy can be moved with `--host`
 
 ## What the agent may do
 
-The permission mode decides which tools run without asking. In the default mode, `approval-required`, reading inside the working directory runs freely, while writes, shell commands, MCP calls and the web chat's own tools ask first. Deny rules apply in every mode, `full-access` included. See [Terminal and CLI](./terminal.md#permission-modes) and [Tools and permissions](./tools-and-permissions.md#saved-rules).
+The permission mode decides which tools run without asking. In the default mode, `approval-required`, reading inside the working directory runs freely, while writes, shell commands, MCP calls and the web chat's own tools ask first. Deny rules apply in every mode, `full-access` included. See [Permission modes](./tools-and-permissions.md#permission-modes) and [Saved rules](./tools-and-permissions.md#saved-rules).
 
 Project hooks and custom commands run code from the repository they live in. Enable them only in projects you trust.
 

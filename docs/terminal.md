@@ -53,12 +53,12 @@ Global options go before the command and apply to the agent and the proxy alike.
 | Option | Meaning |
 | --- | --- |
 | `-m, --model <model>` | Chat model of any provider; it picks the provider |
-| `--mode <mode>` | Permission mode (see below) |
+| `--mode <mode>` | [Permission mode](./tools-and-permissions.md#permission-modes) |
 | `--thinking <mode>` | `enabled`, `auto` or `disabled` |
 | `-w, --cwd <dir>` | Working directory |
 | `--resume <chatId>`, `--continue` | Continue a web chat |
-| `--project <projectId>` | Create new chats in a Qwen project, Gemini notebook or ChatGPT project |
-| `--web-mode <mode>` | A [Qwen Web mode](./web-modes.md) for direct requests |
+| `--project <projectId>` | Create new chats in a Qwen project, Gemini notebook, ChatGPT project or Claude project |
+| `--web-mode <mode>` | A [Qwen Web mode](./qwen.md#modes) for direct requests |
 | `--sandbox <mode>` | Shell sandbox: `off`, `workspace` or `workspace-offline` |
 | `--mcp-config <file>` | MCP servers ([Configuration](./configuration.md#mcp-servers)) |
 | `--account <name>`, `--no-account-failover` | [Several accounts](./accounts.md) |
@@ -73,30 +73,17 @@ Available in ACP clients that show agent commands, such as T3 Code.
 | --- | --- |
 | `/models`, `/model <id>` | List models, choose the chat model |
 | `/image-model <id>`, `/video-model <id>` | Choose the image or video model |
-| `/web-mode [mode]` | Choose a [Qwen Web mode](./web-modes.md) |
+| `/web-mode [mode]` | Choose a [Qwen Web mode](./qwen.md#modes) |
 | `/mode <mode>` | Set the permission mode |
 | `/thinking <enabled\|auto\|disabled>` | Set the thinking mode |
 | `/search <on\|off>` | Toggle Qwen web search |
 | `/sandbox <off\|workspace\|workspace-offline>` | Set the shell sandbox |
 | `/chats`, `/resume <id or number>`, `/new` | List, resume or start Qwen Web chats |
 | `/clear` | Delete the web chats this session created and start fresh ([Sessions](./sessions.md#deleting-chats)) |
-| `/projects`, `/project <id\|number\|none>`, `/project-new <name>` | Work inside [Qwen projects](./qwen-account.md#projects) |
+| `/projects`, `/project <id\|number\|none>`, `/project-new <name>` | Work inside [Qwen projects](./qwen.md#projects) |
 | `/history`, `/older`, `/rewind [n] [chat]` | Navigate and rewind the conversation ([Sessions](./sessions.md)) |
 | `/compact`, `/fork [n]`, `/steer <text>` | Manage context ([Sessions](./sessions.md)) |
 | `/review [branch]` | Read-only review of uncommitted changes or a branch diff |
-| `/limits`, `/usage [days]` | [Limits, usage and cost](./qwen-account.md#limits) |
+| `/limits`, `/usage [days]` | [Limits, usage and cost](./qwen.md#limits) |
 
 Custom commands from `.chatrig/commands/` and `.agents/commands/` appear in the same list.
-
-## Permission modes
-
-| Mode | Short name | Behavior |
-| --- | --- | --- |
-| `approval-required` | `ask` | Default. Reading and searching inside the working directory run freely; writes, commands, paths outside the directory, MCP calls and Qwen Web tools ask first. |
-| `auto-accept-edits` | `auto-edit` | Also allows edits inside the working directory. |
-| `plan` | `plan` | Reading, searching and plan updates inside the working directory. `web_fetch` still asks; edits, commands, MCP calls and Qwen Web tools are refused. |
-| `full-access` | `yolo` | Runs every tool without asking. Approved shell commands run with the permissions of the process or the ACP client. |
-
-The table describes the agent's own tool calls. Saved rules change it ([Tools and permissions](./tools-and-permissions.md#saved-rules)), project hooks run whenever they are configured, in every mode, and files you attach in an ACP client are uploaded with the prompt.
-
-Switch modes with the **Mode** option or `/mode` in an ACP client, and with `--mode` on the command line. Saved allow and deny rules are described in [Tools and permissions](./tools-and-permissions.md#saved-rules).

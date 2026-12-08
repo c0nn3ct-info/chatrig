@@ -6,16 +6,16 @@
 
 | Переменная | По умолчанию | Значение |
 | --- | --- | --- |
-| `CHATRIG_HOME` | `~/.chatrig` | Каталог данных (профиль Chrome, сессии, журналы, кеши). Свои данные Gemini Web и ChatGPT хранят в подкаталогах `providers/gemini` и `providers/chatgpt` |
+| `CHATRIG_HOME` | `~/.chatrig` | Каталог данных (профиль Chrome, сессии, журналы, кеши). Свои данные Gemini Web, ChatGPT и Claude хранят в подкаталогах `providers/gemini`, `providers/chatgpt` и `providers/claude` |
 | `CHATRIG_ACCOUNT` | `default` | Аккаунт Qwen для работы (то же, что `--account`), см. [Несколько аккаунтов](./accounts.md) |
 | `CHATRIG_ACCOUNT_FAILOVER` | `1` | `0` запрещает сессиям переходить в другой аккаунт, когда у текущего кончается лимит (то же, что `--no-account-failover`) |
 | `CHATRIG_CHROME_PATH` | определяется автоматически | Исполняемый файл Chrome, Chromium или Brave |
 | `CHATRIG_CDP_URL` | | Уже запущенный Chrome (то же, что `--cdp`). chatrig его никогда не закрывает |
-| `CHATRIG_HEADLESS` | `0` (Gemini Web и ChatGPT: `1`) | Запускать Chrome без окна (то же, что `--headless`). Headless Chrome представляется тем же Chrome с окном |
+| `CHATRIG_HEADLESS` | `0` (Gemini Web, ChatGPT и Claude: `1`) | Запускать Chrome без окна (то же, что `--headless`). Headless Chrome представляется тем же Chrome с окном |
 | `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Модель чата по умолчанию (Gemini Web выбирает её по тарифу аккаунта, см. [Gemini Web](./gemini.md#модели-и-рассуждения)) |
 | `CHATRIG_MCP_CONFIG` | | Список MCP-серверов (то же, что `--mcp-config`) |
-| `CHATRIG_QUOTA_PORT` | `8788` (Gemini Web: `8789`, ChatGPT: `8790`) | Порт вспомогательного демона. `0` отключает демон |
-| `CHATRIG_BROWSER_IDLE_MINUTES` | `10` (Gemini Web и ChatGPT: `60`) | Через сколько минут простоя закрывать Chrome. `0` оставляет его открытым |
+| `CHATRIG_QUOTA_PORT` | `8788` (Gemini Web: `8789`, ChatGPT: `8790`, Claude: `8791`) | Порт вспомогательного демона. `0` отключает демон |
+| `CHATRIG_BROWSER_IDLE_MINUTES` | `10` (Gemini Web, ChatGPT и Claude: `60`) | Через сколько минут простоя закрывать Chrome. `0` оставляет его открытым |
 | `CHATRIG_T3_STATE_DB` | `~/.t3/userdata/statev2.sqlite` | База состояния T3 Code, из которой chatrig узнаёт об удалённых тредах ([T3 Code](./t3-code.md#сессии)) |
 | `CHATRIG_TRACE_PROMPTS` | `0` | Записывать текст запросов в журнал ACP |
 | `CHATRIG_MOCK_BACKEND` | `0` | Заменить Qwen Web заглушкой со сценарием (для тестов и разработки) |

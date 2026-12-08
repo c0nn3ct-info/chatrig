@@ -6,7 +6,7 @@
 
 - macOS или Linux, Node.js 22.13 или новее, npm и Git.
 - Google Chrome, Chromium или Brave. Если chatrig не находит браузер, укажите путь к исполняемому файлу в `CHATRIG_CHROME_PATH`.
-- Аккаунт хотя бы в одном из поддерживаемых веб-чатов: chat.qwen.ai, аккаунт Google для [Gemini Web](./gemini.md) или аккаунт [ChatGPT](./chatgpt.md).
+- Аккаунт хотя бы в одном из поддерживаемых веб-чатов: chat.qwen.ai, аккаунт Google для [Gemini Web](./gemini.md), аккаунт [ChatGPT](./chatgpt.md) или аккаунт [Claude](./claude-web.md).
 
 ## Сборка
 
@@ -40,7 +40,7 @@ cd ~/code/your-project
 chatrig --mode plan -p "Объясни, как устроен проект и с чего начать чтение кода"
 ```
 
-Ответ придёт в терминал, а чат появится в истории chat.qwen.ai. Чтобы выполнить её в Gemini Web, добавьте `-m gemini-4-hydrogen`, а в ChatGPT `-m gpt-6.2`.
+Ответ придёт в терминал, а чат появится в истории chat.qwen.ai. Чтобы выполнить её в Gemini Web, добавьте `-m gemini-4-hydrogen`, в ChatGPT `-m gpt-6.2`, а в Claude `-m claude-sonnet-5-5`.
 
 ## Подключение клиента
 

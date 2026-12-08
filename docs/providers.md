@@ -1,6 +1,6 @@
 <!-- Generated from site/content/docs by `npm run export-docs` in site/. Edit the .mdx source, not this file. -->
 
-# Providers
+# How providers work
 
 chatrig is one agent over the AI web chats you use. The agent loop, local tools, permissions, subagents, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are shared; each web chat is a **provider** that connects them to its web app. These providers ship today:
 
@@ -9,7 +9,7 @@ chatrig is one agent over the AI web chats you use. The agent loop, local tools,
 | Qwen Web | `qwen3.7-plus` and the rest of `chatrig models` | `chatrig login qwen` | [Overview](../README.md) |
 | Gemini Web | `gemini-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon` | `chatrig login gemini` | [Gemini Web](./gemini.md) |
 | ChatGPT | `gpt-6.2`, `gpt-6`, `gpt-5.6` | `chatrig login chatgpt` | [ChatGPT](./chatgpt.md) |
-| Claude | `claude-sonnet-5-5` | `chatrig login claude` | [Claude](./claude.md) |
+| Claude | `claude-sonnet-5-5` | `chatrig login claude` | [Claude](./claude-web.md) |
 
 `chatrig login` opens each provider's sign-in in turn; skip the ones you do not use.
 
@@ -25,23 +25,14 @@ chatrig is one agent over the AI web chats you use. The agent loop, local tools,
 - **Subagents.** Each subagent runs on the provider of its `model`, so the lead agent can hand a task to another provider than its own.
 - **Limits.** When an account runs out of limits, the conversation continues on the next signed-in account of the same provider, then on another provider with its default model. `--no-account-failover` or `CHATRIG_ACCOUNT_FAILOVER=0` turns this off.
 
-Each provider keeps its own data: Qwen Web in `~/.chatrig`, Gemini Web in `~/.chatrig/providers/gemini`, ChatGPT in `~/.chatrig/providers/chatgpt` (Chrome profiles, limits, statistics), and its own helper daemon (port 8788 for Qwen, 8789 for Gemini, 8790 for ChatGPT, 8791 for Claude). Sessions, jobs and checkpoints are shared.
+Each provider keeps its own data: Qwen Web in `~/.chatrig`, Gemini Web in `~/.chatrig/providers/gemini`, ChatGPT in `~/.chatrig/providers/chatgpt`, Claude in `~/.chatrig/providers/claude` (Chrome profiles, limits, statistics), and its own helper daemon (port 8788 for Qwen, 8789 for Gemini, 8790 for ChatGPT, 8791 for Claude). Sessions, jobs and checkpoints are shared.
 
 ## How a provider fits in
 
-```
-CLI / ACP (T3 Code, Zed, ...)        OpenAI proxy
-        │                                │
-   AgentSession  ── local tools,         │
-        │           permissions,         │
-        │           subagents            │
-        │                                │
-   AccountPool   ── a backend per service and account
-        │
-   ChatBackend   ── the provider (src/backend/types.ts)
-        │
-   Chrome profile per service and account (CDP)
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/layers-dark.png">
+  <img alt="How a provider fits in: ACP clients and the CLI go through AgentSession, which runs the agent loop, local tools, permissions and subagents; the OpenAI-compatible proxy skips it and returns tool calls to its client. Both reach AccountPool, which holds a ChatBackend per service and account (Qwen Web, Gemini Web, ChatGPT and Claude), and each backend drives its own Chrome profile over CDP." src="./assets/layers-light.png">
+</picture>
 
 A provider is a `ChatBackend` (`src/backend/types.ts`): it creates and continues chats, streams a turn, and optionally lists and deletes chats, reads limits, uploads files, downloads media and manages projects. `createBrowserBackend({ service })` in `src/backends.ts` makes one and runs every call of it in its service's scope (`inService` in `src/config.ts`), so the paths, Chrome, limits and helper daemon it reaches are its own. `AccountPool` (`src/qwen/accounts.ts`) holds the backends of every service and account, created on first use. A provider declares what its service cannot do, and the session adapts:
 
