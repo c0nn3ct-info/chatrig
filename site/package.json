@@ -14,7 +14,7 @@
     "typecheck": "react-router typegen && tsc --noEmit"
   },
   "dependencies": {
-    "@c0nn3ct-info/alloy": "^0.2.1",
+    "@c0nn3ct-info/alloy": "^0.2.2",
     "@react-router/node": "8.5.3",
     "fumadocs-core": "16.20.0",
     "fumadocs-mdx": "16.0.0",
