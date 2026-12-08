@@ -11,13 +11,21 @@ export const DEFAULT_QUOTA_PORT = 8788;
 export const GEMINI_QUOTA_PORT = 8789;
 /** ChatGPT's helper daemon. */
 export const CHATGPT_QUOTA_PORT = 8790;
+/** Claude's helper daemon. */
+export const CLAUDE_QUOTA_PORT = 8791;
 
 export function quotaPort(): number {
   const value = envValue("CHATRIG_QUOTA_PORT");
   const raw = Number(value);
   if (value && Number.isInteger(raw) && raw >= 0) return raw;
   const service = currentProvider();
-  return service === "gemini" ? GEMINI_QUOTA_PORT : service === "chatgpt" ? CHATGPT_QUOTA_PORT : DEFAULT_QUOTA_PORT;
+  return service === "gemini"
+    ? GEMINI_QUOTA_PORT
+    : service === "chatgpt"
+      ? CHATGPT_QUOTA_PORT
+      : service === "claude"
+        ? CLAUDE_QUOTA_PORT
+        : DEFAULT_QUOTA_PORT;
 }
 
 function portInUse(port: number): Promise<boolean> {

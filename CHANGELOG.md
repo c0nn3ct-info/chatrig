@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Claude (experimental) joins the shared CLI, ACP agent and OpenAI-compatible proxy. It uses the signed-in web composer and reads responses as a stream. Includes projects, chat tools, attachments, Search, Research, Artifacts and usage windows. See `docs/claude.md`.
+
 - Repository documentation: English and Russian READMEs, `docs/`, contributing and security guides, issue and pull request templates, CI and Dependabot.
 - Apache-2.0 license.
 - Architecture diagram in the README.

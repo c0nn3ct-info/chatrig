@@ -26,7 +26,7 @@
 >
 > You complete sign-in and every verification step yourself, and chatrig never solves or bypasses captchas. It types credentials only for Gemini Web, and only from files you pass to `chatrig login gemini --email-file … --password-file …`. The chat service receives what a chat would: your prompts, project instructions and the output of the agent's tools, including the files it reads. chatrig adds no analytics or telemetry.
 
-chatrig runs a coding agent on your machine and sends each model request through the AI web chats you already use, picking the one a task needs. Each web chat plugs in as a provider: Qwen Web, Gemini Web and ChatGPT today (see [Providers](./docs/providers.md)). The agent works with your files, the shell, MCP servers, a test browser and subagents. You can use it from [T3 Code](https://t3.codes) or another [Agent Client Protocol](https://agentclientprotocol.com/) client, run one-shot prompts in the terminal, or put it behind a local OpenAI-compatible proxy.
+chatrig runs a coding agent on your machine and sends each model request through the AI web chats you already use, picking the one a task needs. Each web chat plugs in as a provider: Qwen Web, Gemini Web, ChatGPT and Claude today (see [Providers](./docs/providers.md)). The agent works with your files, the shell, MCP servers, a test browser and subagents. You can use it from [T3 Code](https://t3.codes) or another [Agent Client Protocol](https://agentclientprotocol.com/) client, run one-shot prompts in the terminal, or put it behind a local OpenAI-compatible proxy.
 
 ## Features
 
@@ -37,7 +37,7 @@ chatrig runs a coding agent on your machine and sends each model request through
 - Several web chats work as one agent, each as a provider. The model picks where the conversation runs, and the agent calls another provider when a task needs it: its deep research, search or image generation, a second opinion from its models, or a subagent on one of them. When one runs out of limits, the conversation continues on another.
 - The agent can use each web chat's own features: continue existing chats, work inside Qwen projects, Gemini notebooks and ChatGPT projects, call web modes (search, Deep Research, Web Dev, artifacts, slides, Canvas), generate and edit images, run video, music and podcast jobs, and ask other models in parallel.
 - Several accounts can work at once, each with its own Chrome profiles and T3 provider. When one account runs out of limits, the session moves to the next.
-- A new web chat plugs in through one interface, with generation still on its own page. Providers today are Qwen Web, Gemini Web (experimental) and ChatGPT (experimental).
+- A new web chat plugs in through one interface, with generation still on its own page. Providers today are Qwen Web, Gemini Web (experimental) ChatGPT (experimental) and Claude (experimental).
 - `/clear`, deleting a session and deleting a thread in T3 Code all delete the web chats that session created. Chats you only attached stay where they are.
 - `chatrig limits` shows your plan, the shared usage pool, per-model daily limits and credits, and T3 Code draws them as usage bars. Token and cost statistics stay on your machine.
 - chatrig retries overloaded requests, and errors never end a session. It reads limits and chat lists without the browser and closes Chrome when it sits idle.
@@ -161,6 +161,7 @@ chatrig reads project instructions from `AGENTS.md` (and `QWEN.md`). It looks fo
 | [Several accounts](./docs/accounts.md) | Separate accounts, one T3 provider and usage bars per account, account failover |
 | [Gemini Web (experimental)](./docs/gemini.md) | gemini.google.com: models, notebooks, tools, sign-in, limits |
 | [ChatGPT (experimental)](./docs/chatgpt.md) | chatgpt.com: models and power, projects, tools, sign-in, limits |
+| [Claude (experimental)](./docs/claude.md) | claude.ai models, projects, search, artifacts and usage limits |
 | [Configuration](./docs/configuration.md) | Environment variables, configuration files, MCP servers, data directory |
 | [Browser and session](./docs/browser.md) | Chrome lifecycle, idle shutdown, browserless requests, headless mode, your own Chrome |
 | [Providers](./docs/providers.md) | How web chats plug in as providers, how the agent moves between them, and how to add one |

@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserContext, Page } from "playwright-core";
 import { acquireBrowser, type AcquiredBrowser } from "../browser/broker.js";
 import { chatgptModelInfos } from "../chatgpt/models.js";
+import { claudeModelInfos } from "../claude/models.js";
 import { geminiModelInfos } from "../gemini/models.js";
 import {
   currentAccount,
@@ -83,8 +84,14 @@ type StreamBridgeEvent =
 export function readCachedModelsSync(account?: string): { models: QwenModelInfo[]; fresh: boolean } {
   // Gemini Web's model list is fixed by the harness, not cached from the service.
   if (currentProvider() === "gemini") return { models: geminiModelInfos(readLimitsCache(account)?.limits.plan?.type), fresh: true };
-  // ChatGPT's list is cached from its picker; the built-in list stands in until then.
-  const fallback = currentProvider() === "chatgpt" ? chatgptModelInfos() : DEFAULT_FALLBACK_MODELS;
+  // ChatGPT's and Claude's lists are cached from the web app; the built-in list stands in until then.
+  const provider = currentProvider();
+  const planType = provider === "claude" ? readLimitsCache(account)?.limits.plan?.type : undefined;
+  const fallback = provider === "chatgpt"
+    ? chatgptModelInfos()
+    : provider === "claude"
+      ? claudeModelInfos(undefined, planType)
+      : DEFAULT_FALLBACK_MODELS;
   const { modelsCachePath } = getHarnessPaths(account);
   if (!fs.existsSync(modelsCachePath)) {
     return { models: [...fallback], fresh: false };

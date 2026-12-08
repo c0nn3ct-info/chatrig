@@ -9,6 +9,7 @@ chatrig is one agent over the AI web chats you use. The agent loop, local tools,
 | Qwen Web | `qwen3.7-plus` and the rest of `chatrig models` | `chatrig login qwen` | [Overview](../README.md) |
 | Gemini Web | `gemini-auto`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon` | `chatrig login gemini` | [Gemini Web](./gemini.md) |
 | ChatGPT | `gpt-6.2`, `gpt-6`, `gpt-5.6` | `chatrig login chatgpt` | [ChatGPT](./chatgpt.md) |
+| Claude | `claude-sonnet-5-5` | `chatrig login claude` | [Claude](./claude.md) |
 
 `chatrig login` opens each provider's sign-in in turn; skip the ones you do not use.
 
@@ -20,11 +21,11 @@ chatrig is one agent over the AI web chats you use. The agent loop, local tools,
 </picture>
 
 - **The model.** A conversation runs on the provider of its model. Choose a Gemini model (the Model option in T3 Code, `-m gemini-4-hydrogen` in the terminal) and the conversation moves to Gemini Web: a new chat there, opened with a summary of the conversation so far. A new session starts on `CHATRIG_DEFAULT_MODEL` (default `qwen3.7-plus`), or on another provider when only that one is signed in.
-- **Tools.** Every provider's own tools are offered, as long as one of its accounts is signed in: `qwen_web` and `ask_qwen`, `gemini_web` and `ask_gemini`, `chatgpt_web` and `ask_chatgpt`, the account tools of each, and `generate_image` with `service: "qwen"`, `"gemini"` or `"chatgpt"`. A tool of another provider runs in a chat of its own there; the conversation's chat stays where it was.
+- **Tools.** Every provider's own tools are offered, as long as one of its accounts is signed in: `qwen_web` and `ask_qwen`, `gemini_web` and `ask_gemini`, `chatgpt_web`, `ask_chatgpt`, `claude_web`, `ask_claude`, the account tools of each, and `generate_image` with `service: "qwen"`, `"gemini"` or `"chatgpt"`. A tool of another provider runs in a chat of its own there; the conversation's chat stays where it was.
 - **Subagents.** Each subagent runs on the provider of its `model`, so the lead agent can hand a task to another provider than its own.
 - **Limits.** When an account runs out of limits, the conversation continues on the next signed-in account of the same provider, then on another provider with its default model. `--no-account-failover` or `CHATRIG_ACCOUNT_FAILOVER=0` turns this off.
 
-Each provider keeps its own data: Qwen Web in `~/.chatrig`, Gemini Web in `~/.chatrig/providers/gemini`, ChatGPT in `~/.chatrig/providers/chatgpt` (Chrome profiles, limits, statistics), and its own helper daemon (port 8788 for Qwen, 8789 for Gemini, 8790 for ChatGPT). Sessions, jobs and checkpoints are shared.
+Each provider keeps its own data: Qwen Web in `~/.chatrig`, Gemini Web in `~/.chatrig/providers/gemini`, ChatGPT in `~/.chatrig/providers/chatgpt` (Chrome profiles, limits, statistics), and its own helper daemon (port 8788 for Qwen, 8789 for Gemini, 8790 for ChatGPT, 8791 for Claude). Sessions, jobs and checkpoints are shared.
 
 ## How a provider fits in
 

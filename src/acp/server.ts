@@ -132,7 +132,13 @@ const QWEN_ONLY_COMMANDS = new Set(["image-model", "video-model", "web-mode", "s
 
 /** What a service calls its projects. */
 function projectNoun(provider: HarnessProvider): string {
-  return provider === "gemini" ? "Gemini notebook" : provider === "chatgpt" ? "ChatGPT project" : "Qwen Web project";
+  return provider === "gemini"
+    ? "Gemini notebook"
+    : provider === "chatgpt"
+      ? "ChatGPT project"
+      : provider === "claude"
+        ? "Claude project"
+        : "Qwen Web project";
 }
 
 /** The slash commands of the service a session runs on, worded for it. */
@@ -216,6 +222,17 @@ function providerConfigOptions(options: acp.SessionConfigOption[], provider: Har
         ],
       } as acp.SessionConfigOption;
     }
+    if (o.id === "thinking" && o.type === "select" && provider === "claude") {
+      return {
+        ...o,
+        description: "Effort in the Claude model picker",
+        options: [
+          { value: "enabled", name: "High", description: "Extended thinking; uses more of the usage limits" },
+          { value: "auto", name: "Medium", description: "Balanced thinking (Claude default)" },
+          { value: "disabled", name: "Low", description: "Fastest responses with minimal thinking" },
+        ],
+      } as acp.SessionConfigOption;
+    }
     if (o.id === "thinking" && o.type === "select") {
       return {
         ...o,
@@ -282,7 +299,7 @@ function buildConfigOptions(
     {
       id: "model",
       name: "Model",
-      description: "Qwen Web, Gemini Web and ChatGPT models; one of another service moves the conversation there",
+      description: "Qwen Web, Gemini Web, ChatGPT and Claude models; one of another service moves the conversation there",
       category: "model",
       type: "select",
       currentValue: session.model,

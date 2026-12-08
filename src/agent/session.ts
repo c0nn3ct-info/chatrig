@@ -17,6 +17,7 @@ import { cloneChat } from "../qwen/workspace-api.js";
 import { deleteChats } from "./chat-cleanup.js";
 import { AccountPool, backendAccount, backendService, chatRef, seatId } from "../qwen/accounts.js";
 import { readLimitsCache } from "../qwen/limits.js";
+import { claudeModelForPlan } from "../claude/models.js";
 import { geminiModelForPlan } from "../gemini/models.js";
 import {
   composeSubagentMessage,
@@ -824,6 +825,13 @@ export class AgentSession {
         } else if (next.service === "gemini") {
           // The next account's plan may not offer the model (a free plan has only Auto).
           const fitted = geminiModelForPlan(this.model, inService("gemini", () => readLimitsCache(next.account))?.limits.plan?.type);
+          if (fitted !== this.model) {
+            modelNote = ` Its plan does not offer ${this.model}; continuing with ${fitted}.`;
+            this.model = fitted;
+          }
+        } else if (next.service === "claude") {
+          // Free Claude accounts offer Sonnet and Haiku, not Opus or Fable.
+          const fitted = claudeModelForPlan(this.model, inService("claude", () => readLimitsCache(next.account))?.limits.plan?.type);
           if (fitted !== this.model) {
             modelNote = ` Its plan does not offer ${this.model}; continuing with ${fitted}.`;
             this.model = fitted;

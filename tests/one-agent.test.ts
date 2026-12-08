@@ -22,7 +22,7 @@ afterEach(() => {
 class ServiceBackend extends MockQwenBackend {
   readonly sent: QwenStreamTurnParams[] = [];
   readonly created: string[] = [];
-  constructor(readonly provider: "qwen" | "gemini", private readonly route: (content: string) => string) {
+  constructor(readonly provider: "qwen" | "gemini" | "claude", private readonly route: (content: string) => string) {
     super();
   }
   async createChat(model: string, chatType?: string, projectId?: string): Promise<string> {
@@ -119,4 +119,20 @@ it("runs a sub-agent on the service of its model", async () => {
   // The other sub-agent stayed on Qwen Web.
   expect(qwen.sent.some((t) => t.content.includes("Review the port") && !t.content.includes("## Sub-agent"))).toBe(true);
   expect(qwen.sent.at(-1)!.content).toContain("U+FEFF differs.");
+});
+
+it("runs Claude web tools on Claude and returns the result to the original conversation", async () => {
+  const qwen = new ServiceBackend("qwen", (content) =>
+    content.includes("<local_tool_response>\n{") ? "Claude's result is in." : call("claude_web", { tool: "search", prompt: "Find a reference" }));
+  const claude = new ServiceBackend("claude", () => "Search result from Claude.");
+  const accounts = new AccountPool(qwen, {
+    create: (_account, service) => service === "claude" ? claude : qwen,
+    accounts: (service) => service === "claude" || service === "qwen" ? ["default"] : [],
+  });
+  const session = new AgentSession({ cwd: home, backend: qwen, model: "qwen3.7-plus", accounts, mode: "full-access" });
+  await session.runTurn("Use Claude search", {});
+  expect(claude.sent).toHaveLength(1);
+  expect(claude.sent[0]).toMatchObject({ webTool: "search", autoSearch: true, model: "claude-sonnet-5-5" });
+  expect(qwen.sent.at(-1)?.content).toContain("Search result from Claude.");
+  expect(session.service).toBe("qwen");
 });

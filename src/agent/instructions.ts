@@ -3,7 +3,7 @@ import { currentProvider, userConfigDir } from "../config.js";
 import os from "node:os";
 import path from "node:path";
 
-// Project instruction files (AGENTS.md, QWEN.md, GEMINI.md): a global file, then files
+// Project instruction files (AGENTS.md, QWEN.md, GEMINI.md, CLAUDE.md): a global file, then files
 // from the repository root down to the working directory, so the nearest file
 // comes last and wins on conflicts.
 
@@ -13,6 +13,7 @@ export const INSTRUCTION_FILE_NAMES = ["AGENTS.md", "QWEN.md"];
 export function instructionFileNames(): string[] {
   const service = currentProvider();
   if (service === "gemini") return ["AGENTS.md", "GEMINI.md"];
+  if (service === "claude") return ["AGENTS.md", "CLAUDE.md"];
   // ChatGPT's agents (Codex) read AGENTS.md alone.
   if (service === "chatgpt") return ["AGENTS.md"];
   return INSTRUCTION_FILE_NAMES;

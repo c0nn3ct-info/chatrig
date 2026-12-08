@@ -6,6 +6,13 @@ import { currentProvider, getDefaultModelId, defaultModelFor, serviceName, type 
 import { executeGeminiAccountTool, GEMINI_ACCOUNT_TOOL_SPECS } from "./gemini-account-tools.js";
 import { CHATGPT_ACCOUNT_TOOL_SPECS, executeChatGptAccountTool } from "./chatgpt-account-tools.js";
 import {
+  CLAUDE_ACCOUNT_TOOL_SPECS,
+  executeClaudeAccountTool,
+  isClaudeAccountReadCall,
+  saveClaudeChatFiles,
+} from "./claude-account-tools.js";
+import { ClaudeBackend } from "../claude/backend.js";
+import {
   asCompletionFile,
   DEFAULT_IMAGE_MODEL,
   IMAGE_MODELS,
@@ -190,7 +197,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
     name: "agent",
     kind: "think",
     description:
-      "Delegate self-contained sub-tasks to sub-agents. Each runs in its own web chat, on the service of its model (Qwen Web or Gemini Web), and returns only its final report, " +
+      "Delegate self-contained sub-tasks to sub-agents. Each runs in its own web chat, on the service of its model (Qwen Web, Gemini Web, ChatGPT or Claude), and returns only its final report, " +
       "which keeps this conversation short. Several tasks run in parallel (up to 3 at a time). " +
       "You decide exactly what each sub-agent sees: it gets the tool-call protocol, the tools it may call and the context you pass, nothing else. " +
       "By default that is only the task text: no AGENTS.md, no skills, none of this conversation. " +
@@ -231,7 +238,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
           },
         },
         access: { enum: ["read_only", "full"], description: "Default for tasks; read_only if omitted." },
-        model: { type: "string", description: "Default model for the sub-agents, of either service: a Qwen Web model such as qwen3.7-plus, or a Gemini Web model such as gemini-4-hydrogen (the current model if omitted). Pick the service that suits the task: Gemini for Google Search grounding and long documents, Qwen when its limits are fuller." },
+        model: { type: "string", description: "Default model for the sub-agents, of any signed-in service: e.g. qwen3.7-plus, gemini-4-hydrogen, gpt-6.2 or claude-sonnet-5-5 (the current model if omitted). Pick the service that suits the task and remaining limits." },
         thinking: { enum: ["enabled", "auto", "disabled"], description: "Default thinking setting for the sub-agents." },
         dry_run: { type: "boolean", description: "Return the exact first message of each sub-agent instead of running them." },
       },
@@ -514,6 +521,52 @@ const CHATGPT_TOOL_SPECS: ToolSpec[] = [
   },
 ];
 
+/** Tools of the Claude web app that claude_web can run. */
+export const CLAUDE_WEB_TOOL_NAMES = ["search", "research", "artifacts"] as const;
+
+const CLAUDE_TOOL_SPECS: ToolSpec[] = [
+  {
+    name: "claude_web",
+    kind: "execute",
+    description:
+      "Run a Claude web app mode: search (web search with cited sources), research (in-depth multi-source web research with citations), " +
+      "artifacts (interactive HTML/React/SVG/Mermaid artifacts or document/spreadsheet/PDF generation in Claude's sandbox; generated files and artifacts are saved locally). " +
+      "From a conversation on another service the tool runs in a Claude chat of its own. For local workspace actions use the local tools.",
+    parameters: {
+      type: "object",
+      properties: {
+        tool: { enum: [...CLAUDE_WEB_TOOL_NAMES] },
+        prompt: { type: "string" },
+        images: { type: "array", items: { type: "string" }, description: "Local images or files to attach." },
+        chat: { type: "string", description: "Continue in this Claude chat (cl_... id or claude.ai/chat/... link)." },
+        path: { type: "string", description: "Local directory for generated files and artifacts (defaults to claude-files/ inside cwd)." },
+      },
+      required: ["tool", "prompt"],
+    },
+  },
+  {
+    name: "ask_claude",
+    kind: "execute",
+    description:
+      "Ask another Claude instance in a fresh temporary incognito chat and get its text answer. Use for a second opinion, code review, translation, summarization, or any sub-task that does not need local tools. The sub-chat has no access to your workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Full question or task for the other Claude instance." },
+        prompts: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 8,
+          description: "Several independent questions; each runs in its own sub-chat. Use instead of repeated ask_claude calls.",
+        },
+        model: { type: "string", description: "Claude model id, e.g. claude-sonnet-5-5 or claude-opus-5-5 (defaults to the current session model on Claude, else claude-sonnet-5-5)." },
+        thinking: { type: "string", description: "enabled (High) | auto (Medium) | disabled (Low); default auto." },
+      },
+      required: [],
+    },
+  },
+];
+
 /** The name of the web chat service a backend drives. */
 function serviceLabel(backend?: QwenBackend): string {
   return serviceName(backend?.provider ?? "qwen");
@@ -522,10 +575,17 @@ function serviceLabel(backend?: QwenBackend): string {
 /** Tools that belong to one service: they always run there, whichever service the conversation is on. */
 const GEMINI_ONLY_TOOLS = new Set(["gemini_web", "ask_gemini", ...GEMINI_ACCOUNT_TOOL_SPECS.map((t) => t.name)]);
 const CHATGPT_ONLY_TOOLS = new Set(["chatgpt_web", "ask_chatgpt", ...CHATGPT_ACCOUNT_TOOL_SPECS.map((t) => t.name)]);
+const CLAUDE_ONLY_TOOLS = new Set(["claude_web", "ask_claude", ...CLAUDE_ACCOUNT_TOOL_SPECS.map((t) => t.name)]);
 
 /** The names of the tools that belong to a service. */
 export function serviceTools(service: HarnessProvider): ReadonlySet<string> {
-  return service === "gemini" ? GEMINI_ONLY_TOOLS : service === "chatgpt" ? CHATGPT_ONLY_TOOLS : QWEN_ONLY_TOOLS;
+  return service === "gemini"
+    ? GEMINI_ONLY_TOOLS
+    : service === "chatgpt"
+      ? CHATGPT_ONLY_TOOLS
+      : service === "claude"
+        ? CLAUDE_ONLY_TOOLS
+        : QWEN_ONLY_TOOLS;
 }
 
 /** The service a call of a tool runs on: its own for a service's tools, the one asked for an image, else none. */
@@ -533,6 +593,7 @@ function toolService(name: string, args: Record<string, unknown>): HarnessProvid
   if (QWEN_ONLY_TOOLS.has(name)) return "qwen";
   if (GEMINI_ONLY_TOOLS.has(name)) return "gemini";
   if (CHATGPT_ONLY_TOOLS.has(name)) return "chatgpt";
+  if (CLAUDE_ONLY_TOOLS.has(name)) return "claude";
   if (name === "generate_image" && (args.service === "qwen" || args.service === "gemini" || args.service === "chatgpt")) return args.service;
   return undefined;
 }
@@ -562,7 +623,15 @@ export function builtinToolSpecs(): ToolSpec[] {
   return ALL_TOOL_SPECS;
 }
 
-const ALL_TOOL_SPECS: ToolSpec[] = [...BUILTIN_TOOL_SPECS, ...GEMINI_TOOL_SPECS, ...GEMINI_ACCOUNT_TOOL_SPECS, ...CHATGPT_TOOL_SPECS, ...CHATGPT_ACCOUNT_TOOL_SPECS];
+const ALL_TOOL_SPECS: ToolSpec[] = [
+  ...BUILTIN_TOOL_SPECS,
+  ...GEMINI_TOOL_SPECS,
+  ...GEMINI_ACCOUNT_TOOL_SPECS,
+  ...CHATGPT_TOOL_SPECS,
+  ...CHATGPT_ACCOUNT_TOOL_SPECS,
+  ...CLAUDE_TOOL_SPECS,
+  ...CLAUDE_ACCOUNT_TOOL_SPECS,
+];
 
 export function getToolSpec(name: string): ToolSpec | undefined {
   return builtinToolSpecs().find((t) => t.name === name);
@@ -608,6 +677,13 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
   locations?: ToolLocation[];
 } {
   if (isQwenAccountTool(name)) return describeQwenAccountCall(name, args);
+  if (name === "claude_chats" || name === "claude_projects" || name === "claude_account") {
+    const action = typeof args.action === "string" ? args.action : "";
+    return {
+      title: `${name}${action ? ` (${action})` : ""}`,
+      kind: isClaudeAccountReadCall(name, args) ? "read" : "execute",
+    };
+  }
   const spec = getToolSpec(name);
   const kind: ToolKind = spec?.kind ?? "execute";
 
@@ -691,12 +767,16 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
       const url = typeof args.url === "string" ? args.url : "";
       return { title: `Fetch ${url.length > 70 ? `${url.slice(0, 67)}...` : url}`, kind };
     }
-    case "ask_qwen": {
+    case "ask_qwen":
+    case "ask_gemini":
+    case "ask_chatgpt":
+    case "ask_claude": {
       const prompt = String(args.prompt ?? "").replace(/\s+/g, " ").trim();
       const short = prompt.length > 48 ? `${prompt.slice(0, 45)}...` : prompt;
       const model = typeof args.model === "string" && args.model.trim() ? args.model.trim() : "default";
       const project = typeof args.project_id === "string" && args.project_id.trim() ? ` in project ${args.project_id.trim()}` : "";
-      return { title: `Ask Qwen (${model}${project}): ${short}`, kind };
+      const who = name === "ask_gemini" ? "Gemini" : name === "ask_chatgpt" ? "ChatGPT" : name === "ask_claude" ? "Claude" : "Qwen";
+      return { title: `Ask ${who} (${model}${project}): ${short}`, kind };
     }
     default:
       return { title: name, kind };
@@ -1444,9 +1524,24 @@ async function generateImageTool(
   if (!prompt) {
     return { ok: false, output: "Error: 'prompt' is required." };
   }
-  const backend = context?.backend;
+  let backend = context?.backend;
   if (!backend) {
     return { ok: false, output: "Error: generate_image requires a browser backend (run via the chatrig CLI/ACP)." };
+  }
+  if (backend.provider === "claude") {
+    // Claude has no raster image generation: route to the first signed-in image-capable provider when available.
+    const fallbackService = (["qwen", "gemini", "chatgpt"] as const).find((s) => Boolean(context?.backendFor?.(s)));
+    if (!fallbackService) {
+      return {
+        ok: false,
+        output:
+          "Claude does not generate raster images directly. Pass service: \"qwen\", \"gemini\" or \"chatgpt\" after signing in (`chatrig login`), or use `claude_web` with tool \"artifacts\" for SVG/HTML visuals.",
+      };
+    }
+    const routed = contextOn(fallbackService, context);
+    if ("error" in routed) return { ok: false, output: routed.error };
+    context = routed;
+    backend = routed.backend!;
   }
 
   const imageModel =
@@ -1581,9 +1676,9 @@ async function askQwenTool(
   const askOne = async (prompt: string): Promise<ToolExecutionResult> => {
     try {
       const chatId = await backend.createChat(model, "t2t", projectId);
-      // A one-off question goes into a temporary chat where the service has them (Gemini, ChatGPT):
+      // A one-off question goes into a temporary chat where the service has them (Gemini, ChatGPT, Claude):
       // it stays out of the history and needs no cleanup.
-      const temporary = backend.provider === "gemini" || backend.provider === "chatgpt";
+      const temporary = backend.provider === "gemini" || backend.provider === "chatgpt" || backend.provider === "claude";
       if (!temporary) context?.onChatCreated?.(chatId);
       const res = await backend.streamTurn(
         { chatId, parentId: null, model, content: prompt, thinking, autoSearch: false, temporary },
@@ -1598,7 +1693,7 @@ async function askQwenTool(
       const answer = res.answer.trim() || "(empty response)";
       return { ok: true, output: `${answer}\n\n[sub-chat: ${chatLink(backend, res.chatId || chatId)}, model: ${model}]` };
     } catch (err) {
-      return { ok: false, output: `ask_qwen failed: ${(err as Error).message}` };
+      return { ok: false, output: `${serviceLabel(backend)} sub-chat failed: ${(err as Error).message}` };
     }
   };
   if (prompts.length === 1) return askOne(prompts[0]);
@@ -1803,6 +1898,78 @@ async function chatgptWebTool(
   }
 }
 
+/** claude_web: one of the Claude web app's modes for a turn of the current chat (or a chat of its own). */
+async function claudeWebTool(
+  cwd: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  context?: ToolExecutionContext,
+): Promise<ToolExecutionResult> {
+  const tool = String(args.tool ?? "");
+  if (!(CLAUDE_WEB_TOOL_NAMES as readonly string[]).includes(tool)) {
+    return { ok: false, output: `Error: tool must be one of ${CLAUDE_WEB_TOOL_NAMES.join(", ")}.` };
+  }
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (!prompt) return { ok: false, output: "Error: 'prompt' is required." };
+  const backend = context?.backend;
+  if (!backend || backend.provider !== "claude") {
+    return { ok: false, output: "claude_web needs Claude: sign in with `chatrig login claude`." };
+  }
+  const given = typeof args.chat === "string" ? args.chat.trim() : "";
+  const model = context.model ?? defaultModelFor("claude");
+  const ownChat = !given && !context.chatId;
+  const chatId = given || context.chatId || (await backend.createChat(model, "t2t", context.projectId));
+  const combined = combineWithTimeout(signal, tool === "research" ? 30 * 60_000 : 15 * 60_000);
+  try {
+    const files = await collectInputImages(cwd, args.images, backend, combined);
+    let advanced: string | undefined;
+    const sameChat = !given || given === context.chatId;
+    const res = await backend.streamTurn(
+      {
+        chatId,
+        parentId: ownChat || !sameChat ? null : context.parentId ?? null,
+        model,
+        content: prompt,
+        thinking: tool === "research" ? "enabled" : "auto",
+        autoSearch: tool === "search" || tool === "research",
+        webTool: tool,
+        files: files.length ? files : undefined,
+      },
+      {
+        onResponseCreated: ({ responseId }) => {
+          advanced = responseId;
+          if (sameChat) context.onWebTurn?.(responseId);
+        },
+      },
+      combined,
+    );
+    if (sameChat && res.responseId && res.responseId !== advanced) context.onWebTurn?.(res.responseId);
+    const resolvedChatId = res.chatId || chatId;
+    if (ownChat || (sameChat && resolvedChatId !== context.chatId)) context.onChatCreated?.(resolvedChatId);
+    if (res.aborted || combined.aborted) return { ok: false, output: `claude_web ${tool} was cancelled or timed out.` };
+
+    const answer = res.answer.trim() || "(no text in the reply)";
+    const locations: ToolLocation[] = [];
+    const lines: string[] = [];
+    if (backend instanceof ClaudeBackend && resolvedChatId && !resolvedChatId.startsWith("claude-new_")) {
+      const dir = typeof args.path === "string" && args.path.trim() ? resolvePathInCwd(cwd, args.path.trim()) : path.join(cwd, "claude-files");
+      const outputs = await backend.chatOutputs(resolvedChatId, combined).catch(() => undefined);
+      if (outputs && (outputs.wiggleFiles.length || outputs.artifacts.length)) {
+        const { saved, failed } = await saveClaudeChatFiles(backend, resolvedChatId, dir, outputs, combined);
+        if (saved.length) {
+          lines.push("Saved files:", ...saved.map((f, i) => `${i + 1}. ${f}`));
+          for (const f of saved) locations.push({ path: f });
+        }
+        if (failed.length) lines.push("Could not download:", ...failed);
+      }
+    }
+    const output = [answer, ...(lines.length ? ["", ...lines] : []), "", `[chat: ${chatLink(backend, resolvedChatId)}]`].join("\n");
+    return { ok: true, output, locations: locations.length ? locations : undefined };
+  } catch (err) {
+    return { ok: false, output: `claude_web ${tool} failed: ${(err as Error).message}` };
+  }
+}
+
 async function runWebTool(
   cwd: string,
   args: Record<string, unknown>,
@@ -1917,7 +2084,14 @@ export async function executeBuiltinTool(
       case "ask_qwen":
       case "ask_gemini":
       case "ask_chatgpt":
+      case "ask_claude":
         return await askQwenTool(args, signal, context);
+      case "claude_web":
+        return await claudeWebTool(cwd, args, signal, context);
+      case "claude_chats":
+      case "claude_projects":
+      case "claude_account":
+        return await executeClaudeAccountTool(name, args, cwd, signal, context);
       case "chatgpt_web":
         return await chatgptWebTool(cwd, args, signal, context);
       case "chatgpt_chats":

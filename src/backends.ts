@@ -1,5 +1,6 @@
 import { cliCommand, cliName, currentProvider, inService, serviceName, type HarnessProvider } from "./config.js";
 import { ChatGptBackend } from "./chatgpt/backend.js";
+import { ClaudeBackend } from "./claude/backend.js";
 import { GeminiBackend } from "./gemini/backend.js";
 import { BrowserQwenBackend } from "./qwen/browser-backend.js";
 import type { ChatBackend } from "./backend/types.js";
@@ -42,7 +43,9 @@ export function createBrowserBackend(opts?: { service?: HarnessProvider; cdpUrl?
         ? new GeminiBackend({ cdpUrl: opts?.cdpUrl, account: opts?.account, headless })
         : service === "chatgpt"
           ? new ChatGptBackend({ cdpUrl: opts?.cdpUrl, account: opts?.account, headless })
-          : new BrowserQwenBackend({ cdpUrl: opts?.cdpUrl, headless, account: opts?.account }),
+          : service === "claude"
+            ? new ClaudeBackend({ cdpUrl: opts?.cdpUrl, account: opts?.account, headless })
+            : new BrowserQwenBackend({ cdpUrl: opts?.cdpUrl, headless, account: opts?.account }),
     ),
   );
 }

@@ -1,6 +1,26 @@
 import { expect, it } from "vitest";
+import { claudeChatId } from "../src/claude/api.js";
+import { pasteChunks } from "../src/claude/backend.js";
 import { claudeLimitReached, parseClaudeUsage } from "../src/claude/limits.js";
 import { ClaudeReplyStream } from "../src/claude/stream.js";
+import { serviceOfChat, serviceOfModel } from "../src/config.js";
+
+it("routes Claude models and chat references without colliding with Qwen UUIDs", () => {
+  const uuid = "f38b76b0-4e63-4cc8-9afa-c10db78c5652";
+  expect(serviceOfModel("claude-sonnet-5-5")).toBe("claude");
+  expect(serviceOfChat(uuid)).toBe("qwen");
+  expect(serviceOfChat(claudeChatId(uuid))).toBe("claude");
+  expect(serviceOfChat(`https://claude.ai/chat/${uuid}`)).toBe("claude");
+  expect(serviceOfChat(`claude-new_${uuid}`)).toBe("claude");
+  expect(serviceOfChat(`chatgpt-new-${uuid}`)).toBe("chatgpt");
+});
+
+it("keeps tool blocks, Markdown, line breaks and emoji intact when splitting prompts", () => {
+  const prompt = "12345\n```ts\n**hello** 💡\n```\n<local_tools>";
+  const chunks = pasteChunks(prompt, 5);
+  expect(chunks.join("")).toBe(prompt);
+  expect(chunks.every((chunk) => chunk.length <= 5 && !/[\ud800-\udbff]$/.test(chunk))).toBe(true);
+});
 
 it("decodes fragmented CRLF SSE frames and character data", () => {
   const stream = new ClaudeReplyStream();

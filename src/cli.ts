@@ -38,6 +38,7 @@ import { OpenAiProxyServer } from "./openai/server.js";
 import { BrowserQwenBackend, readCachedModelsSync } from "./qwen/browser-backend.js";
 import { cliCommand, cliName, createBrowserBackend, serviceName } from "./backends.js";
 import { ChatGptBackend } from "./chatgpt/backend.js";
+import { ClaudeBackend } from "./claude/backend.js";
 import { GeminiBackend } from "./gemini/backend.js";
 import { IMAGE_MODELS, MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
 import { VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type WebMode } from "./qwen/web-modes.js";
@@ -68,12 +69,13 @@ function createAccountPool(backend: QwenBackend, headless?: boolean): AccountPoo
     : {});
 }
 
-/** A web chat named on the command line: qwen, gemini or chatgpt ("Qwen Web", "gemini-web" and "openai" work too). */
+/** A web chat named on the command line: qwen, gemini, chatgpt or claude ("Qwen Web", "gemini-web", "openai" and "anthropic" work too). */
 function parseService(raw: string): HarnessProvider {
   const v = raw.trim().toLowerCase().replace(/[-_ ]?web$/, "");
-  if (v === "qwen" || v === "gemini" || v === "chatgpt") return v;
+  if (v === "qwen" || v === "gemini" || v === "chatgpt" || v === "claude") return v;
   if (v === "openai" || v === "gpt") return "chatgpt";
-  throw new Error(`Unknown web chat "${raw}": qwen, gemini or chatgpt.`);
+  if (v === "anthropic" || v === "claude.ai") return "claude";
+  throw new Error(`Unknown web chat "${raw}": qwen, gemini, chatgpt or claude.`);
 }
 
 /** The services a listing covers: the one named, else those with a signed-in account (Qwen Web when none is). */
@@ -134,7 +136,7 @@ function applyAccountArgs(argv: string[]): string[] {
       continue;
     }
     if (arg === "--provider" || arg.startsWith("--provider=")) {
-      throw new Error("--provider is gone: chatrig works with Qwen Web, Gemini Web and ChatGPT together and takes the service from the model (-m gemini-4-hydrogen, -m gpt-6.2). Leave the flag out.");
+      throw new Error("--provider is gone: chatrig works with Qwen Web, Gemini Web, ChatGPT and Claude together and takes the service from the model (-m gemini-4-hydrogen, -m gpt-6.2, -m claude-sonnet-5-5). Leave the flag out.");
     }
     if (arg === "--no-account-failover") {
       setEnv("CHATRIG_ACCOUNT_FAILOVER", "0");
@@ -449,6 +451,24 @@ async function loginChatGpt(cmdOpts: { cdp?: string; timeout: string }): Promise
   }
 }
 
+/** Opens Claude's sign-in in the Claude harness Chrome and waits until it is signed in. */
+async function loginClaude(cmdOpts: { cdp?: string; timeout: string }): Promise<void> {
+  const backend = new ClaudeBackend({ cdpUrl: cmdOpts.cdp, headless: false });
+  try {
+    await backend.openLoginWindow();
+    console.log("Sign in to Claude in the Chrome window. It is a separate Chrome profile used only for Claude.");
+    if (await backend.waitForSignIn(Math.max(10, Number(cmdOpts.timeout) || 300) * 1000)) {
+      const limits = await backend.getUsageLimits().catch(() => undefined);
+      console.log(pc.green(`Signed in to Claude${limits?.plan ? ` (${limits.plan.name} plan)` : ""}. The Chrome window is minimized again.`));
+      return;
+    }
+    console.error(pc.red("Timed out waiting for the Claude sign-in."));
+    process.exitCode = 1;
+  } finally {
+    await backend.close();
+  }
+}
+
 /** Opens chat.qwen.ai in the harness Chrome and waits until the session is signed in. */
 async function loginQwen(cmdOpts: { cdp?: string; timeout: string }): Promise<void> {
   const backend = new BrowserQwenBackend({ cdpUrl: cmdOpts.cdp, headless: false });
@@ -479,11 +499,11 @@ async function main(): Promise<void> {
   const program = new Command();
   program
     .name(cliName())
-    .description("chatrig: a coding agent on Qwen Web, Gemini Web and ChatGPT through your signed-in Chrome (CLI, T3 Code ACP provider, OpenAI proxy)")
+    .description("chatrig: a coding agent on Qwen Web, Gemini Web, ChatGPT and Claude through your signed-in Chrome (CLI, T3 Code ACP provider, OpenAI proxy)")
     .version("0.1.0")
     .option("-p, --print <prompt>", "Run one-shot prompt non-interactively and exit")
-    .option("-m, --model <model>", `Model id of either web chat; it picks the service (default ${getDefaultModelId()}; see \`chatrig models\`)`)
-    .option("--thinking <mode>", "Thinking mode: enabled | auto | disabled (Gemini: High | the account's setting | Low; ChatGPT: High | Medium | Instant; default enabled on Qwen Web, auto on the others)")
+    .option("-m, --model <model>", `Model id of any web chat; it picks the service (default ${getDefaultModelId()}; see \`chatrig models\`)`)
+    .option("--thinking <mode>", "Thinking mode: enabled | auto | disabled (Gemini: High | the account's setting | Low; ChatGPT: High | Medium | Instant; Claude: High | Medium | Low; default enabled on Qwen Web, auto on the others)")
     .option("--search", "Enable Qwen Web auto_search", false)
     .option(
       "--mode <mode>",
@@ -502,7 +522,7 @@ async function main(): Promise<void> {
     .option("--image-model <model>", `Image model: ${IMAGE_MODELS.map((model) => model.id).join(" | ")}`)
     .option("--resume <chatId>", "Continue an existing web chat by id (its service follows from the id)")
     .option("--continue", "Continue the most recent chat on the model's web chat", false)
-    .option("--project <projectId>", `Create new chats inside a project (Gemini: a notebook; ChatGPT: a project, g-p-...); see \`${cliCommand("projects")}\``)
+    .option("--project <projectId>", `Create new chats inside a project (Gemini: a notebook; ChatGPT: g-p-...; Claude: a project UUID); see \`${cliCommand("projects")}\``)
     .option("--output-format <format>", "One-shot output: text | json | stream-json", "text")
     .option("--sandbox <mode>", "Shell sandbox: off | workspace | workspace-offline")
     .addHelpText(
@@ -512,7 +532,7 @@ async function main(): Promise<void> {
 
   program
     .command("login [service]")
-    .description("Open chatrig's Chrome on Qwen Web, Gemini Web and ChatGPT in turn, and wait for you to sign in (name one to sign in to it alone)")
+    .description("Open chatrig's Chrome on Qwen Web, Gemini Web, ChatGPT and Claude in turn, and wait for you to sign in (name one to sign in to it alone)")
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .option("--timeout <sec>", "Wait timeout in seconds, per web chat", "300")
     .option("--email-file <file>", "Gemini: sign in with the Google email in this file (with --password-file)")
@@ -523,14 +543,22 @@ async function main(): Promise<void> {
       const services: HarnessProvider[] = service ? [parseService(service)] : cmdOpts.emailFile || cmdOpts.passwordFile ? ["gemini"] : [...SERVICES];
       for (const one of services) {
         if (services.length > 1) console.log(pc.bold(`\n${serviceName(one)}`));
-        await inService(one, () => (one === "gemini" ? loginGemini(cmdOpts) : one === "chatgpt" ? loginChatGpt(cmdOpts) : loginQwen(cmdOpts)));
+        await inService(one, () =>
+          one === "gemini"
+            ? loginGemini(cmdOpts)
+            : one === "chatgpt"
+              ? loginChatGpt(cmdOpts)
+              : one === "claude"
+                ? loginClaude(cmdOpts)
+                : loginQwen(cmdOpts),
+        );
       }
     });
 
   program
     .command("status")
     .alias("doctor")
-    .description("Check Chrome, the sign-in and the cached models of Qwen Web, Gemini Web and ChatGPT")
+    .description("Check Chrome, the sign-in and the cached models of Qwen Web, Gemini Web, ChatGPT and Claude")
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (cmdOpts: { cdp?: string }) => {
       for (const [i, service] of SERVICES.entries()) {
@@ -572,9 +600,13 @@ async function main(): Promise<void> {
             `Cached models:  ${cached.models.length} (${cached.fresh ? "fresh" : "fallback/stale"})`,
           );
           console.log(`Auth status:    ${authLine}`);
-          // Gemini Web and ChatGPT are driven through their pages: check the parts the harness uses.
+          // Gemini Web, ChatGPT and Claude are driven through their pages: check the parts the harness uses.
           if (currentProvider() !== "qwen" && (diag.alive || cmdOpts.cdp)) {
-            const backend = currentProvider() === "gemini" ? new GeminiBackend({ cdpUrl: cmdOpts.cdp }) : new ChatGptBackend({ cdpUrl: cmdOpts.cdp });
+            const backend = currentProvider() === "gemini"
+              ? new GeminiBackend({ cdpUrl: cmdOpts.cdp })
+              : currentProvider() === "claude"
+                ? new ClaudeBackend({ cdpUrl: cmdOpts.cdp })
+                : new ChatGptBackend({ cdpUrl: cmdOpts.cdp });
             try {
               const checks = await backend.checkUi();
               const missing = checks.filter((c) => !c.ok).map((c) => c.name);
@@ -599,7 +631,7 @@ async function main(): Promise<void> {
 
   program
     .command("models")
-    .description("List the models of Qwen Web, Gemini Web and ChatGPT; a model picks the web chat it runs on")
+    .description("List the models of Qwen Web, Gemini Web, ChatGPT and Claude; a model picks the web chat it runs on")
     .option("--refresh", "Reload the lists from the web chats through Chrome", false)
     .option("--offline", "Only show cached/default models without launching Chrome", false)
     .option("--json", "Output JSON", false)
@@ -640,7 +672,7 @@ async function main(): Promise<void> {
     });
   program
     .command("accounts")
-    .description(`List accounts on Qwen Web, Gemini Web and ChatGPT: sign-in, Chrome and cached limits (add one with \`${cliCommand("--account <name> login")}\`)`)
+    .description(`List accounts on Qwen Web, Gemini Web, ChatGPT and Claude: sign-in, Chrome and cached limits (add one with \`${cliCommand("--account <name> login")}\`)`)
     .option("--json", "Output JSON", false)
     .action(async (cmdOpts: { json: boolean }) => {
       const rowsOf = async () => {
@@ -664,7 +696,7 @@ async function main(): Promise<void> {
       const print = (rows: Awaited<ReturnType<typeof rowsOf>>) => {
         const w = Math.max(8, ...rows.map((r) => r.account.length));
         const planW = Math.max(10, ...rows.map((r) => (r.plan ?? "-").length));
-        // Gemini's and ChatGPT's first pool is the 5-hour window; Qwen's is the shared model pool.
+        // Gemini's, ChatGPT's and Claude's first pool is the 5-hour window; Qwen's is the shared model pool.
         const poolTitle = currentProvider() === "qwen" ? "SHARED POOL" : "5-HOUR WINDOW";
         console.log(`  ${"ACCOUNT".padEnd(w)}  SIGNED IN  CHROME   ${"PLAN".padEnd(planW)}  ${poolTitle}`);
         for (const r of rows) {
@@ -730,7 +762,7 @@ async function main(): Promise<void> {
     });
   program
     .command("projects [service]")
-    .description("List Qwen Web projects, Gemini notebooks and ChatGPT projects for --project (every web chat, or the one named)")
+    .description("List Qwen Web projects, Gemini notebooks, ChatGPT projects and Claude projects for --project (every web chat, or the one named)")
     .option("--json", "Output JSON", false)
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (service: string | undefined, cmdOpts: { json: boolean; cdp?: string }) => {
@@ -762,7 +794,7 @@ async function main(): Promise<void> {
     .option("--max-steps <n>", "Max tool-loop steps")
     .option("--resume <chatId>", "Continue an existing web chat by id")
     .option("--continue", "Continue the most recent chat on the model's web chat", false)
-    .option("--project <projectId>", "Create new chats inside a project (Gemini: a notebook; ChatGPT: a project)")
+    .option("--project <projectId>", "Create new chats inside a project (Gemini: a notebook; ChatGPT/Claude: a project)")
     .option("--output-format <format>", "Output: text | json | stream-json")
     .action(async (promptParts: string[], cmdOpts) => {
       const rootOpts = program.opts();

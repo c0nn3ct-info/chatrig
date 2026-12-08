@@ -104,10 +104,11 @@ it("moves to another web chat once every account of this one is used up", () => 
     create: (account) => new AccountBackend(account),
     accounts: () => ["default"],
   });
-  // The services in turn: Gemini Web after Qwen Web, then ChatGPT, then none.
+  // The services in turn: Gemini Web after Qwen Web, then ChatGPT and Claude.
   expect(pool.next({ service: "qwen", account: "default" }, "qwen3.7-plus", new Set(["qwen:default"]))).toEqual({ service: "gemini", account: "default" });
   expect(pool.next({ service: "gemini", account: "default" }, "gemini-auto", new Set(["qwen:default", "gemini:default"]))).toEqual({ service: "chatgpt", account: "default" });
-  expect(pool.next({ service: "chatgpt", account: "default" }, "gpt-6.2", new Set(["qwen:default", "gemini:default", "chatgpt:default"]))).toBeUndefined();
+  expect(pool.next({ service: "chatgpt", account: "default" }, "gpt-6.2", new Set(["qwen:default", "gemini:default", "chatgpt:default"]))).toEqual({ service: "claude", account: "default" });
+  expect(pool.next({ service: "claude", account: "default" }, "claude-sonnet-5-5", new Set(["qwen:default", "gemini:default", "chatgpt:default", "claude:default"]))).toBeUndefined();
 });
 
 it("continues on another account in a new chat when the account runs out of limits", async () => {

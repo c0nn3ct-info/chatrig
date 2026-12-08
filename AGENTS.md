@@ -4,7 +4,7 @@ Guidance for AI coding agents (and humans) working in this repository. User docu
 
 ## What this is
 
-`chatrig` is one coding agent over three web chat services: Qwen Web (chat.qwen.ai), Gemini Web (gemini.google.com) and ChatGPT (chatgpt.com). There is one command, `chatrig`; a conversation runs on the service of its model, and tools and subagents of another service run there in chats of their own. It drives a real Chrome tab over CDP (Playwright `connectOverCDP`), runs an agent loop with local tools on top of the service's chats, and serves it as an ACP server (T3 Code and other ACP clients), a one-shot CLI and an OpenAI-compatible proxy. See `docs/providers.md` for how providers fit in.
+`chatrig` is one coding agent over four web chat services: Qwen Web (chat.qwen.ai), Gemini Web (gemini.google.com), ChatGPT (chatgpt.com) and Claude (claude.ai). There is one command, `chatrig`; a conversation runs on the service of its model, and tools and subagents of another service run there in chats of their own. It drives a real Chrome tab over CDP (Playwright `connectOverCDP`), runs an agent loop with local tools on top of the service's chats, and serves it as an ACP server (T3 Code and other ACP clients), a one-shot CLI and an OpenAI-compatible proxy. See `docs/providers.md` for how providers fit in.
 
 ## Commands
 
@@ -30,6 +30,7 @@ Run all three checks before you finish; build before testing, since some tests r
 | `src/qwen/browser-backend.ts` | Real backend: in-page `fetch` through the Qwen tab, streaming, retries, uploads |
 | `src/gemini/` | Gemini Web backend: composer input over CDP, reply decoded from the `processSession` downstream |
 | `src/chatgpt/` | ChatGPT backend: composer pastes and CDP clicks, reply decoded from the `/backend-api/f/conversation` event stream (`stream.ts`), backend-api readers (`api.ts`), models and power (`models.ts`), usage windows (`limits.ts`) |
+| `src/claude/` | Claude browser backend, completion stream, account limits and models |
 | `src/browser/human-input.ts` | Humanized pointer input over CDP for providers that drive their page |
 | `src/backends.ts` | Creates a service's backend and runs its calls in that service's scope (`inService`) |
 | `src/backend/types.ts` | Provider-neutral names of the backend interface (`ChatBackend`, `TurnParams`, ...); new provider code uses these |

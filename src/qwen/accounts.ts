@@ -1,3 +1,4 @@
+import { claudeLimitReached } from "../claude/limits.js";
 import { currentProvider, DEFAULT_ACCOUNT, defaultModelFor, envValue, inService, listAccounts, SERVICES, serviceOfChat, serviceOfModel, type HarnessProvider } from "../config.js";
 import { readSessionSnapshot } from "./direct-client.js";
 import { readLimitsCache } from "./limits.js";
@@ -58,6 +59,7 @@ const LIMITS_TRUSTED_MS = 30 * 60_000;
 export function knownExhausted(account: string, model: string, now = Date.now()): boolean {
   const cache = readLimitsCache(account);
   if (!cache || now - cache.fetchedAt > LIMITS_TRUSTED_MS) return false;
+  if (currentProvider() === "claude") return Boolean(claudeLimitReached(cache.limits, model, now));
   const id = model.toLowerCase().replace(/[^a-z0-9]/g, "");
   for (const pool of cache.limits.pools) {
     if (pool.total > 0 && pool.balance <= 0 && (!pool.resetAt || pool.resetAt > now)) return true;

@@ -36,9 +36,9 @@ export function lastBrowserActivity(account?: string): number {
 }
 
 /**
- * Idle minutes before the harness Chrome is closed; 0 keeps it open. Gemini's
- * and ChatGPT's Chrome stay longer: a cold start costs them a page load and
- * the web app's own checks.
+ * Idle minutes before the harness Chrome is closed; 0 keeps it open. Gemini's,
+ * ChatGPT's and Claude's Chrome stay longer: a cold start costs them a page
+ * load and the web app's own checks.
  */
 export function browserIdleMinutes(): number {
   const fallback = currentProvider() === "qwen" ? 10 : 60;

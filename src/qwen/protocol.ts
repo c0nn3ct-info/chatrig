@@ -312,7 +312,7 @@ export interface BackendProjects {
 export interface QwenBackend {
   readonly kind: "browser" | "mock";
   /** The web chat service behind this backend (default "qwen"). */
-  readonly provider?: "qwen" | "gemini" | "chatgpt";
+  readonly provider?: "qwen" | "gemini" | "chatgpt" | "claude";
   /** Built-in tools this backend cannot serve; sessions do not offer them. */
   readonly excludedTools?: ReadonlySet<string>;
   /** The web address of a chat, for links in summaries and reports. */
