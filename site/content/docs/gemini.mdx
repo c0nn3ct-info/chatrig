@@ -18,7 +18,7 @@ chatrig projects gemini             # the account's notebooks
 
 ## Sign-in
 
-- `chatrig login gemini` opens chatrig's Chrome on Google's sign-in page; sign in by hand, and the window minimizes itself.
+- `chatrig login gemini` opens chatrig's Chrome on Google's sign-in page; sign in by hand. Then chatrig closes the window, and later requests start Chrome without one.
 - Without a screen (a server, a remote T3 Code): `chatrig login gemini --email-file F --password-file F [--code-file F]` types your own credentials into the sign-in page, read from files so they stay out of the command line. A passkey prompt is skipped for the password, an authenticator code is used when Google asks for one, and a captcha or any other step stops it for you to finish by hand.
 - `chatrig --account <name> login gemini` signs in another account; each has its own Chrome profile.
 

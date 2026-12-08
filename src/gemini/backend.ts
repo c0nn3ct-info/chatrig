@@ -12,7 +12,7 @@ import {
   runBrowserAction,
   type BrowserActionResult,
 } from "../qwen/browser-tool.js";
-import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, isHeadlessMode } from "../config.js";
+import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, isHeadlessMode, showsWindow } from "../config.js";
 import { AuthRequiredError } from "../errors.js";
 import { LIMIT_REACHED_PREFIX, WebChatError } from "../backend/types.js";
 import { readLimitsCache, saveLimitsCache } from "../qwen/limits.js";
@@ -138,7 +138,7 @@ class GeminiStallError extends WebChatError {
 }
 
 function showWindow(): boolean {
-  return /^(1|true|yes)$/i.test(process.env.GEMINI_SHOW_WINDOW?.trim() ?? "");
+  return showsWindow("gemini");
 }
 
 const arrOf = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);

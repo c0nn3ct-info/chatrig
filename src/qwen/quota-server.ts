@@ -7,7 +7,7 @@ import { SessionStore } from "../acp/session-store.js";
 import http from "node:http";
 import net from "node:net";
 import { browserIdleMinutes, lastBrowserActivity } from "../browser/activity.js";
-import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
+import { isHarnessChrome, probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import { quotaPort } from "../browser/daemon.js";
 import { currentAccount, currentProvider, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, listAccounts, validateAccountName } from "../config.js";
 import { readCachedModelsSync } from "./browser-backend.js";
@@ -123,16 +123,6 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
       }));
     })().catch((err: Error) => send(500, { error: err.message }));
   });
-}
-
-/** Whether `pid` is the Chrome that the harness launched with its own profile. */
-function isHarnessChrome(pid: number, profileDir: string): boolean {
-  try {
-    const command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
-    return command.includes(`--user-data-dir=${profileDir}`);
-  } catch {
-    return false;
-  }
 }
 
 /** Processes other than Chrome holding a CDP connection; undefined when lsof is unavailable. */

@@ -346,6 +346,15 @@ export function isHeadlessMode(): boolean {
   return service === "gemini" || service === "chatgpt" || service === "claude";
 }
 
+/**
+ * `GEMINI_SHOW_WINDOW`, `CHATGPT_SHOW_WINDOW` or `CLAUDE_SHOW_WINDOW` set to 1 keeps
+ * that web chat's Chrome window on screen. Qwen Web has no such setting.
+ */
+export function showsWindow(service: HarnessProvider = currentProvider()): boolean {
+  if (service === "qwen") return false;
+  return /^(1|true|yes)$/i.test(process.env[`${service.toUpperCase()}_SHOW_WINDOW`]?.trim() ?? "");
+}
+
 export function isMockBackendEnabled(): boolean {
   return envFlag("CHATRIG_MOCK_BACKEND");
 }

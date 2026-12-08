@@ -18,7 +18,7 @@ chatrig projects chatgpt            # проекты аккаунта
 
 ## Вход
 
-- `chatrig login chatgpt` открывает Chrome chatrig на странице входа ChatGPT. Войдите вручную: по почте, через Google, Microsoft или Apple, с двухэтапной проверкой, если она включена. Когда сессия появится, окно свернётся само.
+- `chatrig login chatgpt` открывает Chrome chatrig на странице входа ChatGPT. Войдите вручную: по почте, через Google, Microsoft или Apple, с двухэтапной проверкой, если она включена. Когда сессия появится, chatrig закроет окно, а следующие запросы запустят Chrome без окна.
 - `chatrig --account <name> login chatgpt` выполняет вход в другой аккаунт. У каждого аккаунта свой профиль Chrome.
 - Если сессия закончилась или ChatGPT просит войти заново, запрос останавливается с сообщением о входе. Проверка Cloudflare «Just a moment» обычно проходит сама. Если она не проходит, `chatrig login chatgpt` покажет её в окне.
 

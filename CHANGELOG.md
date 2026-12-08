@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `chatrig login gemini`, `chatgpt` and `claude` close chatrig's Chrome once you are signed in, so later requests start it headless. Requests used to reuse the sign-in window until Chrome idled out. With `CHATRIG_HEADLESS=0` or `<SERVICE>_SHOW_WINDOW=1` the window is minimized as before.
 - Claude: when Cloudflare's check replaces the chat page during a reply, the request stops at once and asks for `chatrig login claude`. It used to fail two minutes later with "Claude stopped sending the reply".
 
 ## [0.2.0] - 2026-12-08

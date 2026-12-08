@@ -17,7 +17,7 @@ chatrig projects chatgpt            # the account's projects
 
 ## Sign-in
 
-- `chatrig login chatgpt` opens chatrig's Chrome on ChatGPT's sign-in page. Sign in by hand (email, Google, Microsoft or Apple, and two-step verification when the account has it); the window minimizes itself once the session is there.
+- `chatrig login chatgpt` opens chatrig's Chrome on ChatGPT's sign-in page. Sign in by hand (email, Google, Microsoft or Apple, and two-step verification when the account has it); once the session is there, chatrig closes the window, and later requests start Chrome without one.
 - `chatrig --account <name> login chatgpt` signs in another account; each has its own Chrome profile.
 - When the session ends or ChatGPT asks to sign in again, a turn stops with a sign-in message. Cloudflare's "Just a moment" check usually passes on its own; when it does not, `chatrig login chatgpt` shows it in a window.
 

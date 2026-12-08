@@ -171,6 +171,38 @@ export function findFreeLoopbackPort(): Promise<number> {
   });
 }
 
+/** Whether `pid` is the Chrome that the harness launched with its own profile. */
+export function isHarnessChrome(pid: number, profileDir: string): boolean {
+  try {
+    const command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
+    return command.includes(`--user-data-dir=${profileDir}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stops the harness Chrome of the current service when it runs with a window.
+ * `chatrig login` calls it for a web chat that runs headless: otherwise later
+ * requests would connect to the sign-in window and keep it until Chrome idles
+ * out. A headless Chrome, a state file without the window flag and a pid that
+ * is not this profile's Chrome are left alone.
+ */
+export async function stopWindowedBrowser(account?: string): Promise<boolean> {
+  const state = readSavedBrowserState(account);
+  if (!state?.pid || state.headless !== false) return false;
+  if (!isHarnessChrome(state.pid, getHarnessPaths(account).chromeProfileDir)) return false;
+  try {
+    process.kill(state.pid, "SIGTERM");
+  } catch {
+    return false;
+  }
+  // Chrome saves the profile (cookies included) on SIGTERM; wait until it stops listening.
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline && (await probeCdpEndpoint(state.cdpUrl, 400))) await sleep(150);
+  return true;
+}
+
 export function readSavedBrowserState(account?: string): BrowserState | null {
   const { browserStatePath } = getHarnessPaths(account);
   if (!fs.existsSync(browserStatePath)) return null;

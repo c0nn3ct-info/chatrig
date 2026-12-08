@@ -14,7 +14,7 @@ import {
   runBrowserAction,
   type BrowserActionResult,
 } from "../qwen/browser-tool.js";
-import { currentAccount, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, isHeadlessMode } from "../config.js";
+import { currentAccount, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, isHeadlessMode, showsWindow } from "../config.js";
 import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
 import { LIMIT_REACHED_PREFIX, WebChatError } from "../backend/types.js";
 import type {
@@ -150,7 +150,7 @@ class ClaudeStallError extends WebChatError {
 }
 
 function showWindow(): boolean {
-  return /^(1|true|yes)$/i.test(process.env.CLAUDE_SHOW_WINDOW?.trim() ?? "");
+  return showsWindow("claude");
 }
 
 function processAlive(pid: number): boolean {

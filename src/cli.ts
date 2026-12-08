@@ -26,8 +26,11 @@ import {
   listAccounts,
   setEnv,
   validateAccountName,
+  getCdpUrlOverride,
   getHarnessPaths,
+  isHeadlessMode,
   isMockBackendEnabled,
+  showsWindow,
   type AgentPermissionMode,
   type QwenModelInfo,
   type ThinkingSetting,
@@ -45,7 +48,7 @@ import { VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type WebMode } 
 import { listProjects } from "./qwen/workspace-api.js";
 import { formatLimits, readLimitsCache } from "./qwen/limits.js";
 import { AccountPool, accountFailoverEnabled, signedInAccounts, signedInAccountsOf, startingModel } from "./qwen/accounts.js";
-import { getBrokerDiagnostics, probeCdpEndpoint, readSavedBrowserState } from "./browser/broker.js";
+import { getBrokerDiagnostics, probeCdpEndpoint, readSavedBrowserState, stopWindowedBrowser } from "./browser/broker.js";
 import { formatUsageReport } from "./qwen/usage-ledger.js";
 import { expandUserCommand } from "./agent/extensions.js";
 import { parseSandboxMode } from "./agent/sandbox.js";
@@ -406,6 +409,18 @@ async function runSingleTurnJson(session: AgentSession, prompt: string, format: 
   }
 }
 
+/**
+ * After a sign-in in a window. A web chat whose Chrome runs headless gets that
+ * Chrome stopped, so the next request starts it without a window instead of
+ * reusing the sign-in window; the others keep it minimized. Returns the line
+ * that says which.
+ */
+async function afterSignInWindow(cdp?: string): Promise<string> {
+  const headless = !cdp && !getCdpUrlOverride() && !showsWindow() && isHeadlessMode();
+  if (headless && (await stopWindowedBrowser())) return "Chrome is closed; the next request starts it without a window.";
+  return "The Chrome window is minimized again.";
+}
+
 /** Opens Google's sign-in in the Gemini harness Chrome and waits until Gemini is signed in. */
 async function loginGemini(cmdOpts: { cdp?: string; timeout: string; emailFile?: string; passwordFile?: string; codeFile?: string }): Promise<void> {
   const backend = new GeminiBackend({ cdpUrl: cmdOpts.cdp });
@@ -423,7 +438,8 @@ async function loginGemini(cmdOpts: { cdp?: string; timeout: string; emailFile?:
     await backend.openLoginWindow();
     console.log("Sign in to your Google account in the Chrome window. It is a separate Chrome profile used only for Gemini Web.");
     if (await backend.waitForSignIn(Math.max(10, Number(cmdOpts.timeout) || 300) * 1000)) {
-      console.log(pc.green("Signed in to Gemini Web. The Chrome window is minimized again."));
+      await backend.close();
+      console.log(pc.green(`Signed in to Gemini Web. ${await afterSignInWindow(cmdOpts.cdp)}`));
       return;
     }
     console.error(pc.red("Timed out waiting for the Google sign-in."));
@@ -441,7 +457,8 @@ async function loginChatGpt(cmdOpts: { cdp?: string; timeout: string }): Promise
     console.log("Sign in to ChatGPT in the Chrome window. It is a separate Chrome profile used only for ChatGPT.");
     if (await backend.waitForSignIn(Math.max(10, Number(cmdOpts.timeout) || 300) * 1000)) {
       const limits = await backend.getUsageLimits().catch(() => undefined);
-      console.log(pc.green(`Signed in to ChatGPT${limits?.plan ? ` (${limits.plan.name} plan)` : ""}. The Chrome window is minimized again.`));
+      await backend.close();
+      console.log(pc.green(`Signed in to ChatGPT${limits?.plan ? ` (${limits.plan.name} plan)` : ""}. ${await afterSignInWindow(cmdOpts.cdp)}`));
       return;
     }
     console.error(pc.red("Timed out waiting for the ChatGPT sign-in."));
@@ -459,7 +476,8 @@ async function loginClaude(cmdOpts: { cdp?: string; timeout: string }): Promise<
     console.log("Sign in to Claude in the Chrome window. It is a separate Chrome profile used only for Claude.");
     if (await backend.waitForSignIn(Math.max(10, Number(cmdOpts.timeout) || 300) * 1000)) {
       const limits = await backend.getUsageLimits().catch(() => undefined);
-      console.log(pc.green(`Signed in to Claude${limits?.plan ? ` (${limits.plan.name} plan)` : ""}. The Chrome window is minimized again.`));
+      await backend.close();
+      console.log(pc.green(`Signed in to Claude${limits?.plan ? ` (${limits.plan.name} plan)` : ""}. ${await afterSignInWindow(cmdOpts.cdp)}`));
       return;
     }
     console.error(pc.red("Timed out waiting for the Claude sign-in."));

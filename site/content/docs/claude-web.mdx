@@ -18,7 +18,7 @@ chatrig projects claude             # the account's projects
 
 ## Sign-in
 
-- `chatrig login claude` opens chatrig's Chrome on Claude's sign-in page in a window. Sign in by hand; the window minimizes itself once the session is there.
+- `chatrig login claude` opens chatrig's Chrome on Claude's sign-in page in a window. Sign in by hand. Once the session is there, chatrig closes the window, and later requests start Chrome without one.
 - `chatrig --account <name> login claude` signs in another account; each has its own Chrome profile.
 - When the session ends, a turn stops and asks you to run `chatrig login claude`. When Claude asks for a security check, the turn stops the same way, and the login window is where you complete it.
 

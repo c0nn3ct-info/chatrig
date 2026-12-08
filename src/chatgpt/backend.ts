@@ -13,7 +13,7 @@ import {
   runBrowserAction,
   type BrowserActionResult,
 } from "../qwen/browser-tool.js";
-import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, inService, isHeadlessMode } from "../config.js";
+import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, inService, isHeadlessMode, showsWindow } from "../config.js";
 import { AuthRequiredError } from "../errors.js";
 import { LIMIT_REACHED_PREFIX, WebChatError } from "../backend/types.js";
 import type {
@@ -210,7 +210,7 @@ class ChatGptStallError extends WebChatError {
 }
 
 function showWindow(): boolean {
-  return /^(1|true|yes)$/i.test(process.env.CHATGPT_SHOW_WINDOW?.trim() ?? "");
+  return showsWindow("chatgpt");
 }
 
 function processAlive(pid: number): boolean {
