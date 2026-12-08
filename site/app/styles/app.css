@@ -1,0 +1,125 @@
+/* The site's stylesheet: Tailwind and Fumadocs for the docs, Alloy for everything that is chatrig's own.
+   Alloy's document rules (links, code, the body) sit in their own layer between Tailwind's base and its
+   components, so they set the page without overriding the docs' components. Alloy's component styles stay
+   unlayered: each is scoped to its own class. */
+@layer theme, base, alloy, docs-reset, components, utilities;
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+@import '@c0nn3ct-info/alloy/styles.css' layer(alloy);
+@import './accent.css';
+@import './landing.css';
+
+@source '../../node_modules/fumadocs-ui/dist/**/*.js';
+
+/* Alloy and Tailwind both name a radius scale --radius-xs to --radius-2xl, and Alloy's is larger (xl is 28, not 12).
+   Its tokens load later, so every rounded-* in the docs took Alloy's size: a callout rounded like a sheet, its 2px
+   bar like a pill. Inline, the utilities carry Tailwind's own values and never read the shared names, which stay
+   Alloy's for its components. */
+@theme inline {
+  --radius-xs: 0.125rem;
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
+  --radius-3xl: 1.5rem;
+  --radius-4xl: 2rem;
+}
+
+/* Tailwind's reset hides every [hidden] element with display: none !important, in the base layer. Alloy's Tabs keep
+   each panel mounted and hidden and stack them in one grid cell (display: block, visibility: hidden), so the tabs
+   hold the height of the tallest panel and nothing under them moves when a tab changes. An important rule in an
+   earlier layer is the only one that outranks the reset's. */
+@layer theme {
+  .al-tabs__panel[hidden] {
+    display: block !important;
+  }
+}
+
+/* The docs in Alloy's colours. Alloy's tokens are light-dark() pairs that follow color-scheme, which the theme
+   switch sets, so one block serves both themes. */
+:root,
+.dark,
+.light {
+  --color-fd-background: var(--surface-canvas);
+  --color-fd-foreground: var(--text);
+  --color-fd-muted: var(--fill-1);
+  --color-fd-muted-foreground: var(--text-muted);
+  --color-fd-popover: var(--surface-raised);
+  --color-fd-popover-foreground: var(--text);
+  --color-fd-card: var(--surface-quiet);
+  --color-fd-card-foreground: var(--text);
+  --color-fd-border: var(--line);
+  --color-fd-primary: var(--accent-text);
+  --color-fd-primary-foreground: var(--on-accent-strong);
+  --color-fd-secondary: var(--fill-1);
+  --color-fd-secondary-foreground: var(--text);
+  --color-fd-accent: var(--fill-1);
+  --color-fd-accent-foreground: var(--text);
+  --color-fd-ring: var(--focus);
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-code);
+}
+
+body {
+  font-family: var(--font-ui);
+}
+
+/* Fumadocs relies on Tailwind's reset for links; Alloy's link look (the accent, underlined) is for the landing's
+   running text. Outside the landing, links go back to the reset, and the docs' own components style them. */
+@layer docs-reset {
+  a:where(:not(.landing a)) {
+    color: inherit;
+    text-decoration: inherit;
+  }
+}
+
+/* The brand's own amber, for the mark, the wordmark and the prompt sign: the kit's tones, not the accent's solved
+   ones. One token, set once. */
+:root {
+  --brand-amber: light-dark(#c07c00, #c6922a);
+}
+
+.brand-amber {
+  fill: var(--brand-amber);
+}
+
+.docs-lockup {
+  block-size: 22px;
+  inline-size: auto;
+  color: var(--text);
+}
+
+/* Inline code that wraps keeps its box on both lines instead of opening at the break. */
+.prose :where(code):not(:where(pre *)) {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* A picture drawn twice, for the light and the dark theme. */
+.theme-image > * {
+  display: block;
+}
+
+/* The pictures draw their own rounded frame on a transparent ground, so the page adds no corner of its own. */
+.theme-image img {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+}
+
+.dark .only-light,
+:root:not(.dark) .only-dark {
+  display: none;
+}
+
+.not-found,
+.error-page {
+  display: grid;
+  gap: var(--space-4);
+  justify-items: start;
+  padding: var(--band-pad) var(--page-gutter);
+  max-inline-size: var(--column-page);
+  margin-inline: auto;
+}

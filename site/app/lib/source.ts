@@ -1,0 +1,11 @@
+import { loader } from 'fumadocs-core/source';
+import { defineDocs } from 'fumadocs-mdx/macro';
+import { i18n } from '#app/lib/i18n.ts';
+
+export const docs = defineDocs({ dir: 'content/docs' });
+
+export const source = loader({
+  source: docs.toFumadocsSource(),
+  baseUrl: '/docs',
+  i18n,
+});

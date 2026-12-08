@@ -1,0 +1,59 @@
+# Builds the website in site/ (landing and docs, every page prerendered) and publishes it to GitHub Pages at
+# chatrig.c0nn3ct.info. Alloy comes from GitHub Packages as @c0nn3ct-info/alloy, read with the workflow's own token,
+# so the package must grant this repository read access (package settings, Manage Actions access).
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+          registry-url: https://npm.pkg.github.com
+          scope: '@c0nn3ct-info'
+      # npm install rather than npm ci: the lock is written on macOS, and Linux needs the native optional packages
+      # (Rollup, Tailwind's oxide, lightningcss) that a macOS lock may leave out.
+      - run: npm install --no-audit --no-fund
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: npm run typecheck
+      - run: npm run build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/build/client
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

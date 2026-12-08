@@ -1,0 +1,62 @@
+.hero__backdrop {
+  --hero-lead-scrim: 38%;
+  position: absolute;
+  grid-area: 1 / 1 / 2 / -1;
+  inset-inline: calc(-1 * max(var(--page-gutter), (100cqi - var(--column-page)) / 2));
+  inset-block: calc(-1 * var(--hero-top)) calc(4px - var(--hero-gap));
+  overflow: clip;
+  pointer-events: none;
+  /* Shield the copy and dissolve the stage into the page above and below. */
+  mask-image:
+    radial-gradient(ellipse 56% 63% at 0% 48%, transparent 70%, #0004 86%, #000 100%),
+    radial-gradient(ellipse var(--hero-lead-scrim) 10% at 12% 52%, transparent 88%, #000 100%),
+    linear-gradient(to bottom, transparent, #000 11%, #000 81%, transparent);
+  mask-composite: intersect;
+}
+
+.hero-scene {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+@container page (width < 1360px) {
+  .hero__backdrop {
+    --hero-lead-scrim: 46%;
+  }
+}
+
+/* Beside the scene the copy keeps to the left half, so the lead never runs into the laptop. */
+@container page (width >= 1000px) {
+  .hero__lead {
+    max-inline-size: min(28em, 46cqi);
+  }
+}
+
+.hero__stage {
+  display: none;
+}
+
+/* Stacked, the way aria2t and Noctis hold their scenes on a phone: the copy first, then the scene as the subject in a
+   strip of its own under it. The same figure, framed to fit that strip (hero-scene-three.ts), on a backdrop that
+   starts a little above it and dissolves into the page at both ends. */
+@container page (width < 1000px) {
+  .hero__stage {
+    display: block;
+    grid-column: 1 / -1;
+    block-size: clamp(18rem, 72cqi, 28rem);
+    margin-block-start: calc(var(--space-2) - var(--hero-gap));
+  }
+
+  .hero__backdrop {
+    grid-area: 2 / 1 / 3 / -1;
+    inset-block: calc(-1 * var(--space-10)) calc(4px - var(--hero-gap));
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      #000 var(--space-12),
+      #000 calc(100% - var(--hero-gap) - var(--space-4)),
+      transparent
+    );
+  }
+}

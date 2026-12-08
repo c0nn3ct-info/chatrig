@@ -1,0 +1,3 @@
+{
+  "pages": ["index", "install", "---Клиенты---", "t3-code", "terminal", "openai-proxy", "---Работа с агентом---", "tools-and-permissions", "sessions", "accounts", "---Провайдеры---", "providers", "qwen", "gemini", "chatgpt", "claude-web", "---Справочник---", "configuration", "browser", "---Помощь---", "troubleshooting", "security"]
+}

@@ -1,0 +1,41 @@
+{
+  "name": "chatrig-site",
+  "private": true,
+  "type": "module",
+  "description": "chatrig.c0nn3ct.info: the landing page and the documentation",
+  "imports": {
+    "#app/*": "./app/*"
+  },
+  "scripts": {
+    "dev": "react-router dev",
+    "build": "node scripts/generate-info.ts && react-router build && cp build/client/__spa-fallback.html build/client/404.html",
+    "export-docs": "node scripts/export-docs.ts",
+    "preview": "npx serve build/client",
+    "typecheck": "react-router typegen && tsc --noEmit"
+  },
+  "dependencies": {
+    "@c0nn3ct-info/alloy": "^0.2.1",
+    "@react-router/node": "8.5.3",
+    "fumadocs-core": "16.20.0",
+    "fumadocs-mdx": "16.0.0",
+    "fumadocs-ui": "16.20.0",
+    "isbot": "^5.2.5",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "8.5.3",
+    "three": "0.185.1"
+  },
+  "devDependencies": {
+    "@fumadocs/language": "^0.2.22",
+    "@react-router/dev": "8.5.3",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/mdx": "^2.0.14",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "0.185.4",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}

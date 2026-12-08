@@ -1,0 +1,2266 @@
+/* chatrig's landing page on Alloy. The world: Alloy's warm neutrals, one amber accent for the main action and the
+   small marks, and the agent at work in the hero. The page is the
+   scroller; the nav is Alloy's pinned glass capsule. */
+
+.landing {
+  --lockup-h: 28px;
+  /* The nav's bar on Alloy's large controls: 48 with the bar's 4 round them, the anchors at label-l. Bands keep
+     clear of it when an anchor scrolls to them. */
+  --nav-marketing-h: calc(var(--control-lg) + 2 * var(--space-1) + 2 * var(--space-2));
+  container: page / inline-size;
+  position: relative;
+  isolation: isolate;
+  background: var(--surface-canvas);
+  color: var(--text);
+  overflow-x: clip;
+}
+
+/* The lockup is 124.39 by 32; its width is known, so the maker's link can stand beside it. */
+.landing__lockup {
+  display: block;
+  block-size: var(--lockup-h);
+  inline-size: calc(var(--lockup-h) * 124.39 / 32);
+  color: var(--text);
+}
+
+/* The nav is Alloy's MarketingNav on the large controls: the bar 48 + 2 × 4, the anchors 48 tall at label-l, the
+   actions lg buttons, the menu button the same. Only tokens change; the bar's shape and insets are Alloy's.
+   The pairing aria2t and Noctis wear: the product's name, a muted ×, then its maker, each a link of its own. The
+   name is a pill as tall as the anchors, its lockup on the bar's own start inset and the pill 4 from the bar's edge
+   like the button at the other end, tinted under the pointer as the anchors are. The maker's link joins the bar
+   beside it, in the name's column, and underlines on hover. When the bar runs short the maker goes first; the
+   footer carries it too. */
+.landing .al-marketing-nav__bar {
+  min-block-size: calc(var(--control-lg) + 2 * var(--space-1));
+  padding-inline-start: var(--space-5);
+}
+
+.landing .al-marketing-nav__link {
+  block-size: var(--control-lg);
+  padding-inline: var(--space-4);
+  font: var(--type-label-l);
+  letter-spacing: var(--tracking-label-l);
+}
+
+.landing .al-marketing-nav__menu .al-button {
+  --icon-stroke: var(--icon-stroke-label-l);
+  --button-h: var(--control-lg);
+  --button-pad: var(--space-5);
+  --ico: var(--icon-md);
+  font: var(--type-label-l);
+  letter-spacing: var(--tracking-label-l);
+}
+
+.landing .al-marketing-nav__name {
+  block-size: var(--control-lg);
+  padding-inline: var(--space-4);
+  margin-inline-start: calc(var(--space-1) - var(--space-5));
+  border-radius: var(--radius-pill);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .landing .al-marketing-nav__name:hover {
+    background: color-mix(in oklab, var(--text) var(--nav-hover), transparent);
+  }
+}
+
+.landing .al-marketing-nav__name:active {
+  background: color-mix(in oklab, var(--text) var(--nav-press), transparent);
+}
+
+/* With the maker's link placed in the name's cell, every part of the bar is placed too, or the grid would move the
+   name to the next free cell. */
+.landing .al-marketing-nav__bar > .al-marketing-nav__name {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.landing .al-marketing-nav__bar > :is(.al-marketing-nav__links, .al-marketing-nav__end) {
+  grid-row: 1;
+}
+
+.nav-maker {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  /* Past the name's pill (the lockup and the pill's 16), then the bar's own 8 between its parts. */
+  margin-inline-start: calc(var(--lockup-h) * 124.39 / 32 + var(--space-4) + var(--space-2));
+  white-space: nowrap;
+}
+
+.nav-maker__x {
+  font: var(--type-title-3);
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.nav-maker__link {
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.35em;
+  border-radius: var(--radius-xs);
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    text-decoration-color var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .nav-maker__link:hover {
+    color: var(--text);
+    text-decoration-color: currentColor;
+  }
+}
+
+.nav-maker__link:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
+/* The maker's link steps aside where the bar, with the anchors folded, is short of room for it beside the actions
+   (Russian's longer words need 700 of bar). */
+@container al-marketing-nav (width < 720px) {
+  .al-marketing-nav__bar > .nav-maker {
+    display: none;
+  }
+}
+
+/* Where the anchors have folded and the bar runs short (Russian's longer actions need 680 of it), the bar steps down
+   one size, to the medium controls (40, label); on a phone their insets narrow to the small ones too, so the name,
+   the one action and the menu fit in 312 of bar in either language. */
+@container al-marketing-nav (width < 680px) {
+  .landing .al-marketing-nav__bar {
+    --lockup-h: 24px;
+    min-block-size: calc(var(--control-md) + 2 * var(--space-1));
+    padding-inline-start: var(--space-4);
+  }
+
+  .landing .al-marketing-nav__bar .al-button {
+    --icon-stroke: var(--icon-stroke-label);
+    --button-h: var(--control-md);
+    --button-pad: var(--space-4);
+    --ico: var(--icon-sm);
+    font: var(--type-label);
+    letter-spacing: var(--tracking-label);
+  }
+
+  .landing .al-marketing-nav__name {
+    block-size: var(--control-md);
+    padding-inline: var(--space-3);
+    margin-inline-start: calc(var(--space-1) - var(--space-4));
+  }
+}
+
+@container al-marketing-nav (width < 480px) {
+  .landing .al-marketing-nav__bar {
+    --lockup-h: 22px;
+    padding-inline-start: var(--space-3);
+  }
+
+  .landing .al-marketing-nav__bar .al-button {
+    --button-pad: var(--space-3);
+  }
+
+  .landing .al-marketing-nav__name {
+    padding-inline: var(--space-2);
+    margin-inline-start: calc(var(--space-1) - var(--space-3));
+  }
+}
+
+/* Under 312 of bar (phones under 360 wide) the name keeps its mark only: the lockup is cut to its first 32 units, and
+   its role and label still name it. */
+@container al-marketing-nav (width < 312px) {
+  .landing .al-marketing-nav__bar .landing__lockup {
+    margin-inline-end: calc(var(--lockup-h) * (32 - 124.39) / 32);
+    clip-path: inset(0 calc(var(--lockup-h) * 92.39 / 32) 0 0);
+  }
+}
+
+@container page (width < 728px) {
+  .landing > main {
+    --nav-marketing-h: calc(var(--control-md) + 2 * var(--space-1) + 2 * var(--space-2));
+  }
+}
+
+.landing a:not([class]) {
+  color: var(--accent-text);
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Hero: the claim from the start edge, the main action under it, and the product at the page's width. */
+
+.hero {
+  --hero-gap: clamp(var(--space-10), 5cqi, var(--space-16));
+  --hero-top: clamp(var(--space-12), 1.5rem + 5cqi, 8.5rem);
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(160px, 17cqi, 256px);
+  gap: var(--hero-gap) var(--space-10);
+  padding: var(--hero-top) var(--page-gutter) var(--space-8);
+  max-inline-size: calc(var(--column-page) + 2 * var(--page-gutter));
+  margin-inline: auto;
+  box-sizing: border-box;
+}
+
+.hero__words {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+  justify-items: start;
+}
+
+.hero__product {
+  grid-column: 1 / -1;
+}
+
+@container page (width < 1000px) {
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* On a phone both actions take the full width, the main one first. */
+@container page (width < 480px) {
+  .hero__actions {
+    flex-direction: column;
+    align-items: stretch;
+    inline-size: 100%;
+  }
+
+  .hero__actions > * {
+    inline-size: 100%;
+  }
+}
+
+.hero__words .al-hero {
+  max-inline-size: 15ch;
+}
+
+.hero__lead {
+  color: var(--text-muted);
+  max-inline-size: 40em;
+  text-wrap: pretty;
+}
+
+.hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-block-start: var(--space-2);
+}
+
+/* The inline typography (rich.tsx). The name as its wordmark: "chat" in the text colour and "rig" in the brand
+   amber, both in the mono face, so a sentence that names it reads as the brand. Commands in running text as code on
+   a quiet fill. Headings keep one colour. */
+.wordmark {
+  font-family: var(--font-code);
+  font-size: 0.92em;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.wordmark__rig {
+  font-weight: 700;
+  color: var(--brand-amber);
+}
+
+.landing :is(p, dd, li, .al-lead) > code:not([class]) {
+  padding: 0.05em 0.3em;
+  border-radius: var(--radius-xs);
+  background: var(--fill-1);
+  font-family: var(--font-code);
+  /* A shade smaller than the words round it, never under Alloy's 13. */
+  font-size: max(0.8125rem, 0.88em);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* The command under the actions, as the preview sets it: the prompt sign in the brand amber. It is a control, so a
+   pill: a press copies the command, and the sign turns to a tick while the copy is fresh. The neutral fill and Alloy's
+   state layer, the body size in the code face. */
+.hero__command {
+  --state-bg: var(--fill-1);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-inline-size: 100%;
+  min-block-size: var(--control-lg);
+  box-sizing: border-box;
+  margin: 0;
+  padding-inline: var(--space-5);
+  border: 0;
+  border-radius: var(--radius-pill);
+  font: var(--type-body);
+  font-family: var(--font-code);
+  cursor: pointer;
+}
+
+.hero__command:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
+.hero__command svg {
+  inline-size: var(--icon-sm);
+  block-size: var(--icon-sm);
+}
+
+.hero__command code {
+  min-inline-size: 0;
+  font: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hero__prompt {
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--icon-sm);
+  color: var(--brand-amber);
+  font-weight: 700;
+}
+
+/* The headline rises word by word out of its own line, once; the blocks under it follow. From a visible default:
+   without animation nothing is hidden. */
+.rise {
+  display: inline-block;
+  overflow: clip;
+  padding-block: 0.08em 0.16em;
+  margin-block: -0.08em -0.16em;
+  vertical-align: top;
+}
+
+.rise > span {
+  display: inline-block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rise > span {
+    animation: word-rise var(--dur-slow) var(--ease-out) calc(var(--i, 0) * var(--stagger-step)) backwards;
+  }
+
+  .hero__words > :not(:first-child) {
+    animation: block-rise var(--dur-slow) var(--ease-out) backwards;
+  }
+
+  .hero__words > :nth-child(3) {
+    animation-delay: var(--stagger-step);
+  }
+
+  .hero__product {
+    animation: settle var(--dur-slow) var(--ease-out) calc(var(--stagger-step) * 3) backwards;
+  }
+}
+
+@keyframes word-rise {
+  from {
+    translate: 0 105%;
+  }
+}
+
+@keyframes block-rise {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}
+
+@keyframes settle {
+  from {
+    opacity: 0;
+    translate: 0 24px;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* The demo: an agent client beside the web chat it works through. Both panels hold one height whatever the task
+   does; new lines arrive at the foot and the older ones leave over the top, as in a chat. Inside the frames the type
+   is Alloy's app sizes (13 and 14): this is the product drawn, not the page. */
+
+/* Both panels are one height, --demo-h from their top edge to their bottom one: the agent's bar and foot and the
+   browser's address bar each take their share of it, and the thread and the chat fill the rest. */
+.demo {
+  --demo-h: 40rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: var(--space-6);
+  align-items: stretch;
+}
+
+.demo__agent {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  block-size: var(--demo-h);
+  border-radius: var(--radius-2xl);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+.demo__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  border-block-end: var(--hairline) solid var(--separator);
+}
+
+.demo__mark {
+  flex: none;
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+.demo__title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  font: var(--type-label);
+  letter-spacing: var(--tracking-label);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The model the lead agent runs on, as a client shows it next to the thread's title. */
+.demo__model {
+  flex: none;
+}
+
+/* A fixed window onto a column that grows at its foot. */
+.demo__thread,
+.chat__body {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--space-10));
+  animation: thread-in var(--dur-base) var(--ease-out);
+}
+
+.demo__thread {
+  min-block-size: 0;
+}
+
+.demo__flow {
+  display: grid;
+  align-content: end;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-5) var(--space-6);
+  font: var(--type-body);
+  letter-spacing: var(--tracking-body);
+}
+
+.demo__flow > *,
+.chat__flow > *,
+.code__line {
+  animation: row-in var(--dur-base) var(--ease-out);
+}
+
+@keyframes thread-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes row-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+.demo .demo__prompt {
+  justify-self: end;
+  max-inline-size: 88%;
+  background: var(--fill-2);
+}
+
+.demo__say,
+.demo__answer {
+  margin: 0;
+  text-wrap: pretty;
+}
+
+.demo__flow :is(.demo__say, .demo__answer) code {
+  padding: 0 0.2em;
+  border-radius: var(--radius-xs);
+  background: var(--fill-1);
+  font: var(--type-code);
+  font-size: max(0.8125rem, 0.9em);
+}
+
+/* A tool call as a client shows it: what it does, then its result once it has one. */
+.call {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.call__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  min-block-size: 1.5rem;
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.call__icon {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.call__title {
+  min-inline-size: 0;
+  overflow: hidden;
+  font: var(--type-label);
+  letter-spacing: var(--tracking-label);
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.call__arg {
+  flex: none;
+  min-inline-size: 0;
+  overflow: hidden;
+  font: var(--type-code);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.call__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+.call__meta {
+  font: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.call__check {
+  inline-size: 16px;
+  block-size: 16px;
+  color: var(--success);
+}
+
+.call__out {
+  margin: 0;
+  font: var(--type-body-s);
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+/* A file being written or edited: its path, then its lines, the added and removed ones on the success and danger
+   tints. Long lines are cut at the edge, as a code view does. */
+.code {
+  overflow: hidden;
+  border: var(--hairline) solid var(--separator);
+  border-radius: var(--radius-md);
+}
+
+.code__file {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-block-end: var(--hairline) solid var(--separator);
+  background: var(--fill-1);
+  font: var(--type-caption);
+  color: var(--text-muted);
+}
+
+.code__body {
+  margin: 0;
+  padding-block: var(--space-1);
+  overflow: hidden;
+  font: var(--type-code);
+  white-space: pre;
+}
+
+.code__line {
+  display: block;
+  padding-inline-end: var(--space-3);
+}
+
+.code__line[data-k='add'] {
+  background: color-mix(in oklab, var(--success) 13%, transparent);
+}
+
+.code__line[data-k='del'] {
+  background: color-mix(in oklab, var(--danger) 13%, transparent);
+}
+
+.code__sign {
+  display: inline-block;
+  inline-size: 1.75em;
+  text-align: center;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.code__line[data-k='add'] .code__sign {
+  color: var(--success-text);
+}
+
+.code__line[data-k='del'] .code__sign {
+  color: var(--danger-text);
+}
+
+.code__more {
+  margin: 0;
+  padding: var(--space-1) var(--space-3) var(--space-2);
+  border-block-start: var(--hairline) solid var(--separator);
+  font: var(--type-caption);
+  color: var(--text-muted);
+}
+
+/* Syntax, in the palette's own hues. */
+.tk-k {
+  color: var(--info-text);
+}
+
+.tk-s {
+  color: var(--success-text);
+}
+
+.tk-n {
+  color: var(--warning-text);
+}
+
+.tk-c {
+  color: var(--text-muted);
+}
+
+.tk-t {
+  color: color-mix(in oklab, var(--info-text) 45%, var(--text));
+}
+
+.tk-h {
+  font-weight: 600;
+}
+
+/* A command and what it printed. */
+.term {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--fill-1);
+  font: var(--type-code);
+  color: var(--text-muted);
+  white-space: pre;
+}
+
+.term > span {
+  display: block;
+}
+
+.term__cmd {
+  color: var(--text);
+}
+
+.term .term__ok {
+  color: var(--success-text);
+}
+
+.pic {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  margin: 0;
+}
+
+.pic img {
+  display: block;
+  inline-size: min(100%, 22rem);
+  block-size: auto;
+  border-radius: var(--radius-md);
+  animation: thread-in var(--dur-slow) var(--ease-out);
+}
+
+.pic figcaption {
+  font: var(--type-caption);
+  color: var(--text-muted);
+}
+
+/* The sub-agents of one call: each its task, then the tool it is on or its report. They fold away once the lead
+   agent has used their reports. */
+.subs {
+  display: grid;
+  grid-template-rows: 1fr;
+  overflow: hidden;
+  transition:
+    grid-template-rows var(--dur-base) var(--ease-out),
+    opacity var(--dur-base) var(--ease-out);
+}
+
+.subs[data-folded] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.subs__list {
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: var(--hairline) solid var(--separator);
+  border-radius: var(--radius-md);
+}
+
+.sub {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: var(--space-2);
+  row-gap: var(--space-half);
+  padding: var(--space-2) var(--space-3);
+}
+
+.sub + .sub {
+  border-block-start: var(--hairline) solid var(--separator);
+}
+
+.sub__mark {
+  display: grid;
+  place-items: center;
+  block-size: 1.25rem;
+}
+
+.sub__mark svg {
+  inline-size: 16px;
+  block-size: 16px;
+  color: var(--success);
+}
+
+.sub__head {
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sub__name {
+  font-weight: 600;
+}
+
+/* A sub-agent on another model than the lead's names it, as the call gave it: an Alloy Badge. */
+.sub__model {
+  margin-inline-start: var(--space-2);
+}
+
+.sub__line {
+  grid-column: 2;
+  min-block-size: 1.125rem;
+  font: var(--type-body-s);
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+.demo__status {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+/* The status keeps to one line and gives way to the Pause button, never the other way round. */
+.demo__status,
+.demo__status * {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.demo__status > * {
+  overflow: hidden;
+}
+
+.demo__foot > .al-button {
+  flex: none;
+}
+
+.demo__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-block-start: var(--hairline) solid var(--separator);
+}
+
+/* The frame's caption slot stays empty: the demo says what it is by itself. */
+.demo__browser .al-product-frame__caption:empty {
+  display: none;
+}
+
+.demo__browser.al-product-frame {
+  block-size: var(--demo-h);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.demo__browser .al-product-frame__screen {
+  block-size: 100%;
+  min-block-size: 0;
+}
+
+.demo__browser .al-product-frame__content {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  padding: 0;
+}
+
+/* The web chat: the open chat, under its service's mark and model, with what chatrig wrote there. */
+.chat {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  font: var(--type-body);
+  letter-spacing: var(--tracking-body);
+}
+
+.chat__logo {
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+.chat__main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.chat__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  animation: thread-in var(--dur-base) var(--ease-out);
+  margin: 0;
+  padding: var(--space-4) var(--space-5);
+  font: var(--type-label);
+}
+
+.chat__head > svg:last-child {
+  inline-size: 16px;
+  block-size: 16px;
+  color: var(--text-muted);
+}
+
+.chat__body {
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+
+.chat__flow {
+  display: grid;
+  align-content: end;
+  gap: var(--space-5);
+  padding: var(--space-3) var(--space-5) var(--space-6);
+}
+
+.chat__msg--user {
+  display: grid;
+  gap: var(--space-2);
+  justify-self: end;
+  max-inline-size: 90%;
+  min-inline-size: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--fill-1);
+}
+
+.chat__msg--model {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: start;
+}
+
+.chat__avatar {
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+.chat__reply {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+
+.chat__text {
+  margin: 0;
+  white-space: pre-line;
+  text-wrap: pretty;
+}
+
+/* What chatrig wrote, as the chat shows it: plain text, cut after a few lines. */
+.chat__raw {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--clamp, 4);
+  margin: 0;
+  overflow: hidden;
+  font: var(--type-code);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat__img {
+  display: block;
+  inline-size: min(100%, 20rem);
+  block-size: auto;
+  border-radius: var(--radius-md);
+}
+
+/* With less motion nothing travels: the rows arrive at once and a fold only fades. */
+@media (prefers-reduced-motion: reduce) {
+  .demo * {
+    animation: none !important;
+  }
+
+  .demo .subs {
+    transition: opacity var(--dur-base) var(--ease-out);
+  }
+}
+
+@container page (width < 960px) {
+  .demo {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container page (width < 640px) {
+  .demo {
+    --demo-h: 32rem;
+  }
+
+  .demo__bar {
+    flex-wrap: wrap;
+  }
+
+
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Bands. Running text on the page is Alloy's body large (17), its notes and captions body (14). */
+
+.diagram {
+  margin: 0;
+}
+
+/* The picture draws its own frame, 18 round at 1144 wide, on a transparent ground, so the page adds no corner of its
+   own: a larger one cut the frame's line at each corner. The hover ring follows the frame's corner. */
+.diagram a {
+  display: block;
+  border-radius: 1.5734% / 3.5019%;
+  cursor: zoom-in;
+  transition: box-shadow var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .diagram a:hover {
+    box-shadow: 0 0 0 1px var(--line-strong);
+  }
+}
+
+.diagram img {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* The agent: four chapters. Still by default, each a row of words and its piece; with room and motion, the words
+   pass on the left beside one pinned stage. The chapter in view is told by its words alone: the others fade back.
+   No icon over a heading and no coloured edge (the slop catalog's icon tile and side stripe). */
+
+.chapters {
+  display: grid;
+  gap: var(--space-12);
+}
+
+.chapters__main {
+  display: grid;
+}
+
+.chapters__list {
+  display: grid;
+  gap: var(--space-16);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chapter {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: var(--space-6) var(--space-12);
+  align-items: start;
+}
+
+.chapter__words {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+}
+
+.chapter__title {
+  margin: 0;
+  font: var(--type-title-2);
+  letter-spacing: var(--tracking-title-2);
+  text-wrap: balance;
+}
+
+.chapter__about {
+  margin: 0;
+  font: var(--type-lead);
+  letter-spacing: var(--tracking-lead);
+  color: var(--text-muted);
+  max-inline-size: 32em;
+  text-wrap: pretty;
+}
+
+.chapter__piece,
+.chapters__pieces {
+  min-inline-size: 0;
+  padding: var(--space-6);
+  border-radius: var(--radius-xl);
+  background: var(--surface-sunken);
+}
+
+.chapters__foot {
+  display: grid;
+  gap: var(--space-3);
+  padding-block-start: var(--space-6);
+  border-block-start: var(--hairline) solid var(--separator);
+}
+
+.chapters__also {
+  margin: 0;
+  font: var(--type-lead);
+  letter-spacing: var(--tracking-lead);
+  color: var(--text-muted);
+  max-inline-size: 52em;
+  text-wrap: pretty;
+}
+
+.chapters__caption {
+  margin: 0;
+  font: var(--type-body);
+  letter-spacing: var(--tracking-body);
+  color: var(--text-muted);
+}
+
+/* The pinned stage. The list and the stage share .chapters__main, so the stage stops where the last chapter ends
+   and never runs over what follows. Each chapter is a little over half a window tall; the last one holds the whole
+   stage with its caption, so the two end together. */
+.chapters[data-wide] {
+  --stage-h: 25rem;
+}
+
+.chapters[data-wide] .chapters__main {
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  column-gap: var(--space-12);
+  align-items: start;
+}
+
+.chapters[data-wide] .chapters__list {
+  gap: 0;
+}
+
+.chapters[data-wide] .chapter {
+  grid-template-columns: minmax(0, 1fr);
+  min-block-size: max(60vh, var(--stage-h));
+}
+
+.chapters[data-wide] .chapter:last-child {
+  min-block-size: calc(var(--stage-h) + var(--space-3) + 1.5rem);
+}
+
+/* The chapters away from the stage step back to the muted text, which still reads at 4.6:1; Alloy dims nothing by
+   opacity. */
+.chapters[data-wide] .chapter__title {
+  transition: color var(--dur-instant) var(--ease-out);
+}
+
+.chapters[data-wide] .chapter:not([data-active]) .chapter__title {
+  color: var(--text-muted);
+}
+
+.chapters__stage {
+  position: sticky;
+  inset-block-start: calc(var(--nav-marketing-h) + var(--space-10));
+  display: grid;
+  gap: var(--space-3);
+}
+
+.chapters__pieces {
+  display: grid;
+  align-items: center;
+  block-size: var(--stage-h);
+  box-sizing: border-box;
+}
+
+.chapters__piece {
+  grid-area: 1 / 1;
+  min-inline-size: 0;
+  opacity: 0;
+  translate: 0 8px;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    translate var(--dur-base) var(--ease-out);
+}
+
+.chapters__piece[data-on] {
+  opacity: 1;
+  translate: 0 0;
+}
+
+@container page (width < 900px) {
+  .chapter {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chapters__list {
+    gap: var(--space-12);
+  }
+}
+
+@container page (width < 560px) {
+  .chapter__piece {
+    padding: 0;
+    background: none;
+  }
+
+}
+
+/* The pieces on the stage. */
+.scene__card,
+.scene__list {
+  inline-size: 100%;
+}
+
+.diff {
+  margin: 0;
+  padding: var(--space-2) 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface-sunken);
+  font: var(--type-code);
+  letter-spacing: var(--tracking-code);
+  overflow-x: auto;
+}
+
+.diff__line {
+  display: block;
+  padding: var(--space-half) var(--space-4) var(--space-half) var(--space-3);
+  white-space: pre;
+}
+
+.diff__sign {
+  display: inline-block;
+  inline-size: 2ch;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.diff__line[data-kind='del'] {
+  background: var(--danger-soft);
+}
+
+.diff__line[data-kind='del'] .diff__sign {
+  color: var(--danger-text);
+}
+
+.diff__line[data-kind='ins'] {
+  background: var(--success-soft);
+}
+
+.diff__line[data-kind='ins'] .diff__sign {
+  color: var(--success-text);
+}
+
+.scene__actions,
+.scene__answer,
+.scene__rewind {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.scene__result {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font: var(--type-body);
+  letter-spacing: var(--tracking-body);
+  color: var(--text);
+  text-wrap: pretty;
+}
+
+.scene__result svg {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  margin-block-start: 1px;
+}
+
+.scene__result[data-tone='success'] svg,
+.scene__state[data-tone='success'] {
+  color: var(--success);
+}
+
+.scene__result[data-tone='danger'] svg {
+  color: var(--danger);
+}
+
+.scene__state {
+  inline-size: 20px;
+  block-size: 20px;
+  color: var(--text-muted);
+}
+
+.scene__label {
+  font: var(--type-body-s);
+  letter-spacing: var(--tracking-body-s);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.scene__rewind {
+  margin-block-start: var(--space-5);
+}
+
+.scene__command {
+  font: var(--type-code);
+  letter-spacing: var(--tracking-code);
+  color: var(--text-muted);
+}
+
+.scene__gauges {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+  justify-items: center;
+}
+
+@container page (width < 560px) {
+  .scene__gauges {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* The web chats: one card each at one size. Each shows what is its own: how a request reaches its page, and the
+   tools the agent gets there, written as the agent calls them. The place for the next one sits under them. */
+
+.services {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
+}
+
+.service-ghost {
+  grid-column: 1 / -1;
+}
+
+.service__head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    'logo name'
+    'logo meta';
+  align-items: center;
+  column-gap: var(--space-4);
+}
+
+.service__logo {
+  grid-area: logo;
+  inline-size: 40px;
+  block-size: 40px;
+  color: var(--text);
+}
+
+.service__name {
+  grid-area: name;
+  margin: 0;
+  font: var(--type-title-2);
+  letter-spacing: var(--tracking-title-2);
+}
+
+.service__meta {
+  grid-area: meta;
+  font: var(--type-code);
+  letter-spacing: var(--tracking-code);
+  color: var(--text-muted);
+}
+
+.service__how {
+  margin: var(--space-6) 0;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text);
+  text-wrap: pretty;
+  max-inline-size: 36em;
+}
+
+/* The service's own tools: its icon, its name, and the call the agent makes for it. Two to a row, so each name
+   and call reads whole. */
+.service__tools-label {
+  margin: 0 0 var(--space-3);
+  font: var(--type-body);
+  letter-spacing: var(--tracking-body);
+  color: var(--text-muted);
+}
+
+.service__tools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tool {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    'icon label'
+    'icon call';
+  align-items: center;
+  column-gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.tool__icon {
+  grid-area: icon;
+  inline-size: 24px;
+  block-size: 24px;
+  color: var(--text);
+}
+
+.tool__label {
+  grid-area: label;
+  font: var(--type-label-l);
+  letter-spacing: var(--tracking-label-l);
+}
+
+.tool__call {
+  grid-area: call;
+  font: var(--type-code);
+  letter-spacing: var(--tracking-code);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tool__call span {
+  color: var(--text-muted);
+}
+
+.service__note {
+  margin: var(--space-5) 0 0;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+.service-ghost {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  border: var(--hairline) dashed var(--line-strong);
+  border-radius: var(--radius-xl);
+}
+
+.service-ghost__plus {
+  inline-size: 24px;
+  block-size: 24px;
+  color: var(--text-muted);
+}
+
+.service-ghost__words {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.service-ghost__name {
+  margin: 0;
+  font: var(--type-headline);
+  letter-spacing: var(--tracking-headline);
+}
+
+.service-ghost__text {
+  margin: 0;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+@container page (width < 420px) {
+  .service__tools {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container page (width < 760px) {
+  .services {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .service-ghost {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .service-ghost > .al-text-link {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* The clients: a directory of rows, one per way to connect. What it is and its command on the left, the clients
+   (or the terminal's commands) on the right. Rows with a hairline, not cards, so no box stands half empty. */
+
+.connects {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.connect {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: var(--space-6) var(--space-12);
+  align-items: start;
+  padding-block: var(--space-10);
+  border-block-start: var(--hairline) solid var(--separator);
+}
+
+.connect:last-child {
+  padding-block-end: 0;
+}
+
+.connect__words {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+}
+
+.connect__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+  font: var(--type-title-2);
+  letter-spacing: var(--tracking-title-2);
+}
+
+.connect__command {
+  font: var(--type-code);
+  letter-spacing: var(--tracking-code);
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.connect__text {
+  margin: 0 0 var(--space-1);
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-wrap: pretty;
+  max-inline-size: 34em;
+}
+
+.client-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.client {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-block-size: 56px;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--surface-quiet);
+}
+
+.client__logo {
+  flex: none;
+  inline-size: 24px;
+  block-size: 24px;
+}
+
+.client__name {
+  font: var(--type-label-l);
+  letter-spacing: var(--tracking-label-l);
+}
+
+/* A mark that exists only as a picture, drawn as a mask so it takes the text colour. */
+.brand-mask {
+  display: inline-block;
+  background: currentColor;
+  mask-position: center;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+}
+
+@container page (width < 900px) {
+  .connect {
+    grid-template-columns: minmax(0, 1fr);
+    padding-block: var(--space-8);
+  }
+}
+
+@container page (width < 560px) {
+  .client-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Your account: three facts as rows of a list, each its name and what it means, then the permission modes side by
+   side. No icon tiles over the facts. */
+
+.safety {
+  display: grid;
+  gap: var(--space-12);
+}
+
+.facts {
+  display: grid;
+  margin: 0;
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: var(--space-2) var(--space-12);
+  padding-block: var(--space-6);
+  border-block-start: var(--hairline) solid var(--separator);
+}
+
+.fact:last-child {
+  border-block-end: var(--hairline) solid var(--separator);
+}
+
+.fact__title {
+  margin: 0;
+  font: var(--type-title-3);
+  letter-spacing: var(--tracking-title-3);
+}
+
+.fact__text {
+  margin: 0;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-wrap: pretty;
+  max-inline-size: 40em;
+}
+
+@container page (width < 900px) {
+  .fact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The modes are an Alloy Card at its hero size; the card sets the padding, the header and the gaps. The table's first
+   column starts on the card's padding edge, under the title, and its hairlines run from that edge to the other. The
+   head is two rows: the modes' names, then what each is for, muted, with one hairline under both. */
+.modes__table {
+  --cell-x: var(--space-4);
+  inline-size: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+/* The card's title names the table; the caption stays for a screen reader. */
+.modes__caption {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.modes__table th,
+.modes__table td {
+  padding: var(--space-4) var(--cell-x);
+  text-align: start;
+  vertical-align: middle;
+  border-block-end: var(--hairline) solid var(--separator);
+}
+
+.modes__table tr > :first-child {
+  padding-inline-start: 0;
+}
+
+.modes__table tbody tr:last-child > * {
+  border-block-end: 0;
+}
+
+/* The corner spans both rows of the head and sits on the names' baseline, so the head reads as one line of labels
+   with each mode's line under its name. */
+.modes__table .modes__corner {
+  inline-size: 28%;
+  padding-block-start: 0;
+  vertical-align: baseline;
+  font: var(--type-body);
+  letter-spacing: var(--tracking-body);
+  color: var(--text-muted);
+}
+
+.modes__table thead th.modes__name {
+  padding-block: 0 var(--space-1);
+  border-block-end: 0;
+  vertical-align: baseline;
+  font: var(--type-headline);
+  letter-spacing: var(--tracking-headline);
+}
+
+/* The second row of the head has no first cell of its own (the corner spans both), so every cell keeps its inset. */
+.modes__table thead td.modes__about {
+  padding: 0 var(--cell-x) var(--space-5);
+  vertical-align: top;
+  font: var(--type-body);
+  letter-spacing: var(--tracking-body);
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+.modes__table tbody th {
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+}
+
+.modes__verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+}
+
+.modes__verdict svg {
+  flex: none;
+  inline-size: var(--icon-md);
+  block-size: var(--icon-md);
+}
+
+.modes__table td[data-verdict='allowed'] svg {
+  color: var(--success);
+}
+
+.modes__table td[data-verdict='asks'] svg {
+  color: var(--warning);
+}
+
+.modes__table td[data-verdict='refused'] svg {
+  color: var(--danger);
+}
+
+/* Under 1000 wide a mode's column is too narrow for its line: the modes become rows of a list instead, each its name
+   and its line, as the facts above are set. */
+.modes__list {
+  display: none;
+  margin: 0;
+}
+
+.modes__row {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: var(--space-1) var(--space-6);
+  padding-block: var(--space-4);
+  border-block-start: var(--hairline) solid var(--separator);
+}
+
+.modes__row:first-child {
+  border-block-start: 0;
+  padding-block-start: 0;
+}
+
+.modes__row:last-child {
+  padding-block-end: 0;
+}
+
+.modes__row-name {
+  margin: 0;
+  font: var(--type-headline);
+  letter-spacing: var(--tracking-headline);
+}
+
+.modes__row-about {
+  margin: 0;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+@container page (width < 1000px) {
+  .modes__table {
+    display: none;
+  }
+
+  .modes__list {
+    display: grid;
+  }
+}
+
+@container page (width < 560px) {
+  .modes__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* Install: a timeline. Each step a numbered node on one rail, its words and what it leaves behind on the left,
+   its commands on the right. Alloy's GuideList draws a guide of labels only, so the steps are the page's own, drawn
+   as GuideList draws its guide: a 2px line of the track stopping 4 short of each marker, the marker a ring of the
+   strong line on the raised surface. The rail is drawn once and holds still: no scroll-driven fill, no glow. */
+
+.timeline {
+  --node: 40px;
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.timeline__step {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--node) minmax(0, 5fr) minmax(0, 7fr);
+  column-gap: var(--space-8);
+  padding-block-end: var(--space-16);
+}
+
+.timeline__step:last-child {
+  padding-block-end: 0;
+}
+
+/* The rail runs from 4 under this node to 4 above the next one. */
+.timeline__step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: calc(var(--node) / 2 - var(--space-half) / 2);
+  inset-block: calc(var(--node) + var(--space-1)) var(--space-1);
+  inline-size: var(--space-half);
+  background: var(--track);
+}
+
+.timeline__node {
+  display: grid;
+  place-items: center;
+  inline-size: var(--node);
+  block-size: var(--node);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  box-shadow: inset 0 0 0 1.5px var(--line-strong);
+  color: var(--text);
+  font: var(--type-label-l);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The words start on the node's middle: the title's first line is centred on it. */
+.timeline__words {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+  padding-block-start: calc((var(--node) - 2.125rem) / 2);
+}
+
+.timeline__title {
+  margin: 0;
+  font: var(--type-title-2);
+  letter-spacing: var(--tracking-title-2);
+}
+
+.timeline__text {
+  margin: 0;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-wrap: pretty;
+  max-inline-size: 30em;
+}
+
+.timeline__result {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text);
+  text-wrap: pretty;
+}
+
+.timeline__result svg {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  margin-block-start: 0.2em;
+  color: var(--success);
+}
+
+.timeline__work {
+  min-inline-size: 0;
+}
+
+.timeline__tab-text {
+  margin: var(--space-4) 0 var(--space-3);
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-wrap: pretty;
+  max-inline-size: var(--measure);
+}
+
+/* The client picker needs the width: under its step's words, across both columns. */
+.timeline__step--wide .timeline__work {
+  grid-column: 2 / -1;
+  margin-block-start: var(--space-6);
+}
+
+@container page (width < 900px) {
+  .timeline__step {
+    grid-template-columns: var(--node) minmax(0, 1fr);
+    column-gap: var(--space-5);
+    padding-block-end: var(--space-12);
+  }
+
+  .timeline__work {
+    grid-column: 2;
+    margin-block-start: var(--space-5);
+  }
+
+  .timeline__title {
+    font: var(--type-title-3);
+    letter-spacing: var(--tracking-title-3);
+  }
+
+  .timeline__words {
+    padding-block-start: calc((var(--node) - 1.75rem) / 2);
+  }
+}
+
+/* The questions beside the way out (Alloy's Landing template): an Alloy Band whose head (the heading, what the
+   questions cover and where to ask the next one) takes a third of the row on the left, the questions as plain rows
+   on the right. One column on a phone. */
+.faq .al-band__inner {
+  align-items: start;
+}
+
+.faq .al-band__head {
+  align-content: start;
+}
+
+.faq .al-band__actions > .faq__out {
+  flex: 1 1 100%;
+}
+
+.faq__out {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+  margin-block-start: var(--space-4);
+  padding-block-start: var(--space-6);
+  border-block-start: var(--hairline) solid var(--separator);
+}
+
+.faq__out-text {
+  margin: 0 0 var(--space-2);
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+}
+
+/* Each way out by where it goes, at a finger's height. */
+.faq__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-block-size: 44px;
+  max-inline-size: 100%;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  font-weight: 500;
+  color: var(--text);
+  text-decoration: none;
+  border-radius: var(--radius-xs);
+}
+
+.faq__link svg {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  color: var(--text-muted);
+}
+
+.faq__link span {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (hover: hover) {
+  .faq__link:hover span {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+}
+
+.faq__link:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
+/* A question is page text, so it is set at the page's size, not the list row's 14. */
+.faq .al-disclosure__title {
+  font: var(--type-label-l);
+  letter-spacing: var(--tracking-label-l);
+}
+
+.faq__a {
+  text-wrap: pretty;
+  margin: 0;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  max-inline-size: var(--measure);
+}
+
+@container page (width >= 900px) {
+  .faq .al-band__inner {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+    column-gap: var(--space-16);
+  }
+}
+
+
+/* The close: the hero's action once more, on Alloy's plain ground, inside the page's column. */
+.closing-wrap {
+  padding: 0 var(--page-gutter) var(--band-pad);
+  max-inline-size: calc(var(--column-page) + 2 * var(--page-gutter));
+  margin-inline: auto;
+  box-sizing: border-box;
+}
+
+/* The foot, as aria2t and Noctis set theirs: the pairing and what the product is, then three columns of links, each
+   with its glyph and an uppercase title; the legal line and the languages under a hairline. */
+.site-foot {
+  box-sizing: border-box;
+  max-inline-size: calc(var(--column-page) + 2 * var(--page-gutter));
+  margin-inline: auto;
+  padding: 0 var(--page-gutter) var(--space-12);
+}
+
+/* A hairline across the page's column closes the page before the foot. */
+.site-foot__row {
+  padding-block-start: var(--space-12);
+  border-block-start: var(--hairline) solid var(--separator);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
+  column-gap: var(--space-16);
+  row-gap: var(--space-10);
+  align-items: start;
+}
+
+.site-foot__brand {
+  display: grid;
+  gap: var(--space-5);
+  max-inline-size: 26rem;
+}
+
+.site-foot__pair {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin: 0;
+  white-space: nowrap;
+}
+
+/* The name links home in a pill under Alloy's state layer (.al-state on the link). */
+.site-foot__home {
+  display: inline-flex;
+  padding: var(--space-2) var(--space-3);
+  margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-3));
+  border-radius: var(--radius-pill);
+}
+
+.site-foot__home:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
+.site-foot__lockup {
+  display: block;
+  block-size: 26px;
+  inline-size: auto;
+}
+
+.site-foot__about {
+  margin: 0;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+.site-foot__title {
+  margin: 0 0 var(--space-3);
+  font: 600 0.875rem/1.25rem var(--font-ui);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.site-foot__list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.site-foot__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-block-size: 44px;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: color-mix(in oklab, var(--text) 82%, var(--text-muted));
+  text-decoration: none;
+  border-radius: var(--radius-xs);
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.site-foot__link svg {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  color: var(--text-muted);
+}
+
+@media (hover: hover) {
+  .site-foot__link:hover {
+    color: var(--text);
+  }
+
+  .site-foot__link:hover span {
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+  }
+}
+
+.site-foot__link:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
+.site-foot__bottom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-8);
+  margin-block-start: var(--space-10);
+  padding-block-start: var(--space-5);
+  border-block-start: var(--hairline) solid var(--separator);
+  font: var(--type-body);
+  letter-spacing: var(--tracking-body);
+  color: var(--text-muted);
+}
+
+.site-foot__legal {
+  margin: 0;
+  text-wrap: pretty;
+}
+
+.site-foot__langs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.site-foot__langs > svg {
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.site-foot__lang {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.site-foot__lang-link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 32px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.site-foot__lang-link[aria-current] {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 0.3em;
+}
+
+@media (hover: hover) {
+  .site-foot__lang-link:hover {
+    color: var(--text);
+  }
+}
+
+@container page (width < 900px) {
+  .site-foot__row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-6);
+  }
+
+  .site-foot__brand {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------ */
+/* The client picker in the install steps: the clients' marks by group, the way SDK docs pick a language, and the
+   chosen one's setup under them. The chosen tile is told by a neutral fill and a line, as Alloy marks the current
+   place; the accent stays with the main action. */
+
+.picker {
+  display: grid;
+  gap: var(--space-5);
+}
+
+.picker__group {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.picker__label {
+  margin: 0;
+  font: var(--type-body);
+  letter-spacing: var(--tracking-body);
+  color: var(--text-muted);
+}
+
+.picker__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+  gap: var(--space-2);
+}
+
+.picker__item {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--space-2);
+  min-block-size: 84px;
+  padding: var(--space-3) var(--space-2);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-sm);
+  --state-fg: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* Under the pointer and pressed, Alloy's state layer (.al-state on the button); picked, the neutral fill of a
+   current place, ringed in the text colour. */
+.picker__item[aria-pressed='true'] {
+  --state-bg: var(--fill-1);
+  --state-fg: var(--text);
+  border-color: var(--text);
+}
+
+.picker__item:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
+.picker__mark {
+  inline-size: 28px;
+  block-size: 28px;
+}
+
+.picker__name {
+  font: var(--type-label);
+  letter-spacing: var(--tracking-label);
+  text-align: center;
+}
+
+.picker__setup {
+  display: grid;
+  gap: var(--space-3);
+  padding-block-start: var(--space-2);
+}
+
+.picker__text {
+  margin: 0;
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+.picker__text strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.picker__note {
+  margin: 0;
+  font: var(--type-body);
+  letter-spacing: var(--tracking-body);
+  color: var(--text-muted);
+}
+
