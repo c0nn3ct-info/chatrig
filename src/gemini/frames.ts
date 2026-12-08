@@ -119,6 +119,16 @@ const IMAGE_PLACEHOLDER = /\n?https?:\/\/googleusercontent\.com\/image_generatio
 const IMAGE_LINK = /^https:\/\/lh3\.googleusercontent\.com\/gg(-dl)?\/[A-Za-z0-9_\-=]+$/;
 const MEDIA_LINK = /^https:\/\/contribution\.usercontent\.google\.com\/download\?\S+$/;
 
+/**
+ * A generated image's link at its original size. Without options the link serves a 512 px preview, even the
+ * download link (gg-dl/); `=s0` asks for the original (2048 px for a square image).
+ */
+export function originalImageUrl(url: string): string {
+  if (!IMAGE_LINK.test(url)) return url;
+  const options = url.indexOf("=", url.lastIndexOf("/"));
+  return `${options === -1 ? url : url.slice(0, options)}=s0`;
+}
+
 /** Every string field anywhere in a message that matches `pattern` exactly, in order. */
 function findStrings(buf: Uint8Array, pattern: RegExp, out: string[] = [], depth = 0): string[] {
   const fields = parseProto(buf);

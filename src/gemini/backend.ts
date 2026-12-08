@@ -34,7 +34,7 @@ import type {
   UploadedFile,
   UsageLimits,
 } from "../backend/types.js";
-import { cleanReplyText, GeminiReplyStream, isCannedReply, stripImagePlaceholders, type GeminiReplyFrame } from "./frames.js";
+import { cleanReplyText, GeminiReplyStream, isCannedReply, originalImageUrl, stripImagePlaceholders, type GeminiReplyFrame } from "./frames.js";
 import { GEMINI_DEFAULT_MODEL, GEMINI_MODELS, geminiModelId, geminiModelInfos } from "./models.js";
 import {
   batchRequestBody,
@@ -1994,7 +1994,8 @@ export class GeminiBackend implements ChatBackend {
   async downloadImage(url: string): Promise<Buffer> {
     const acquired = await this.ensureBrowser();
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
-    for (const candidate of [url, `${url}${url.includes("?") ? "&" : "?"}alr=yes`]) {
+    // The original size first; the link as given and its alr=yes form are the fallbacks.
+    for (const candidate of new Set([originalImageUrl(url), url, `${url}${url.includes("?") ? "&" : "?"}alr=yes`])) {
       let target = candidate;
       // Audio and video links answer with the address of the file as text first.
       for (let hop = 0; hop < 3; hop++) {

@@ -1628,7 +1628,7 @@ async function generateImageTool(
           const buf = await backend.downloadImage(url);
           const filePath = looksLikeFile
             ? resolvePathInCwd(cwd, i === 0 ? rawPath : rawPath.replace(/(\.[^.]+)$/, `-${i + 1}$1`))
-            : path.join(targetDir, `img-${stamp}-${i + 1}.png`);
+            : path.join(targetDir, `img-${stamp}-${i + 1}${mediaExtension(buf) === ".bin" ? ".png" : mediaExtension(buf)}`);
           fs.mkdirSync(path.dirname(filePath), { recursive: true });
           fs.writeFileSync(filePath, buf);
           savedPath = filePath;

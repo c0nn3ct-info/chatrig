@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Gemini Web's generated images are saved at their original size (2048 px for a square image) instead of the 512 px preview, under the extension of their real format.
 - After a native Qwen function call was stopped, an image or video request sent right away was stored without a parent and broke the chat (`INVALID_FIRST_MSG` on the next turn). The harness now waits until Qwen closes the stopped reply.
 - A stray closing `</tool_call>` tag no longer shows up in the agent's reply.
 - The harness marks its own chat.qwen.ai tab and keeps using it. Before, it took the first chat.qwen.ai tab in its Chrome, which could be a tab the person opened, and reloading that tab cut the harness's requests.

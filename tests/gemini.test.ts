@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { AgentSession } from "../src/agent/session.js";
-import { GeminiReplyStream, decodeReplyPayload, isCannedReply } from "../src/gemini/frames.js";
+import { GeminiReplyStream, decodeReplyPayload, isCannedReply, originalImageUrl } from "../src/gemini/frames.js";
 import { geminiChatUrl, GEMINI_MODELS } from "../src/gemini/backend.js";
 import { currentProvider, defaultModelFor, getDefaultModelId, harnessRoot, inService, isHeadlessMode, serviceOfChat, serviceOfModel } from "../src/config.js";
 import { instructionFileNames } from "../src/agent/instructions.js";
@@ -354,4 +354,13 @@ it("builds schedule updates, text sources and reads connectors", () => {
     { id: "notebooklm_mcp", name: "Gemini Notebook", description: "Gemini Notebook app", connected: true },
     { id: "airtable_mcp", name: "Airtable", description: "Airtable app", connected: false },
   ]);
+});
+
+it("asks for generated images at their original size", () => {
+  const token = "AHiVA1nMZervpxpCSsCOb8lm1AxVWIFZ";
+  expect(originalImageUrl(`https://lh3.googleusercontent.com/gg-dl/${token}`)).toBe(`https://lh3.googleusercontent.com/gg-dl/${token}=s0`);
+  expect(originalImageUrl(`https://lh3.googleusercontent.com/gg/${token}=s512`)).toBe(`https://lh3.googleusercontent.com/gg/${token}=s0`);
+  // Other links (videos, music) are left as they are.
+  const media = "https://contribution.usercontent.google.com/download?c=abc&filename=a.mp4";
+  expect(originalImageUrl(media)).toBe(media);
 });
