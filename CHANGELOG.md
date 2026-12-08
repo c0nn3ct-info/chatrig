@@ -6,10 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Added
 
 - Claude (experimental) joins the shared CLI, ACP agent and OpenAI-compatible proxy. It uses the signed-in web composer and reads responses as a stream. Includes projects, chat tools, attachments, Search, Research, Artifacts and usage windows. Its Chrome runs headless like Gemini Web's and ChatGPT's; `chatrig login claude` opens a window for sign-in and security checks. See `docs/claude-web.md`.
-
 - Website at [chatrig.c0nn3ct.info](https://chatrig.c0nn3ct.info): the landing page and the docs in English and Russian, built from `site/` and published to GitHub Pages. `docs/` is generated from the same sources.
 - Repository documentation: English and Russian READMEs, `docs/`, contributing and security guides, issue and pull request templates, CI and Dependabot.
 - Apache-2.0 license.
@@ -22,8 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The docs follow the usual order (getting started, clients, using the agent, providers, reference, help), with one page per web chat; Qwen Web's two pages are one, and permission modes are described in Tools and permissions.
+- CI, Pages and release workflows use actions that run on Node 24.
 - The system instructions tell the model that a chat app's own built-in tools cannot reach chatrig's tools, and name `gemini_web` and `chatgpt_web` next to `qwen_web`.
-
 - Gemini Web runs headless by default, presented as the same Chrome with a window, so no window shows on screen (`CHATRIG_HEADLESS=0` for a minimized window); its Chrome stays open for 60 idle minutes. Passkey prompts go to a virtual authenticator and a sign-in page ends the turn with a sign-in message. The default model is 4 Hydrogen on Google AI Pro and Ultra, model lists follow the account's plan, and a session that moves to another account keeps a model that plan offers. `CHATRIG_HEADLESS` now applies without `--headless`.
 - Gemini Web: tasks are followed to the end, and a question a task asks (such as permission to use a browser) is reported with its options and answered with `gemini_web` (`task`, `chat`, `answer`). `gemini_skills` manages the account's skills (which replaced Gems), `gemini_notebooks` manages notebook sources (websites and uploaded files), and `gemini_scheduled` lists, pauses, resumes, runs, edits and deletes scheduled tasks (created with a task); skills can also be added from Google's ready-made set and turned on and off, notebooks take pasted text as a source, and `gemini_account` reads connectors and the Daily brief. New tabs open in the background, so the minimized harness window no longer comes back on screen.
 - Renamed from Qwen Browser Harness to **chatrig** (repository `c0nn3ct-info/chatrig`, package and command `chatrig`) now that it drives more than one service. Environment variables are `CHATRIG_*`, the data directory is `~/.chatrig`, and settings, commands and skills live in `.chatrig/` and `~/.config/chatrig/`.
