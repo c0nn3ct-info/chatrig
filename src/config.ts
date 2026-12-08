@@ -182,6 +182,11 @@ export function serviceOfChat(chatId: string): HarnessProvider {
   return "qwen";
 }
 
+/** Whether a chat id is a provisional one, handed out before the service created the chat (or the branch). */
+export function isProvisionalChatId(chatId: string): boolean {
+  return /^(new:|chatgpt-new-|claude-new_)/i.test(chatId.trim());
+}
+
 /** The one command people type. */
 export function cliName(): string {
   return "chatrig";

@@ -205,6 +205,13 @@ export function parseChatGptHistory(
   };
 }
 
+/** Which turn of a conversation a message belongs to, counted from the newest (0) back, and how many turns it has. */
+export function turnFromEnd(response: unknown, messageId: string): { fromEnd: number; total: number } | undefined {
+  const turns = turnsOf(conversationPath(response));
+  const index = turns.findIndex((t) => t.user.id === messageId || t.replies.some((m) => m.id === messageId));
+  return index < 0 ? undefined : { fromEnd: turns.length - 1 - index, total: turns.length };
+}
+
 /** The newest of the last `turns` turns whose reply has images: its text and images. */
 export function latestImages(response: unknown, turns = 10): { text: string; images: string[] } {
   for (const turn of turnsOf(conversationPath(response)).slice(-turns).reverse()) {
@@ -337,25 +344,53 @@ export interface ChatGptTask {
   id: string;
   title: string;
   prompt: string;
+  /** The schedule in words ("daily at 09:00", "weekly on Sat at 10:00 (Europe/Moscow)"). */
   schedule: string;
+  /** The next run as ChatGPT gives it, in the task's own time zone ("2026-12-12T10:00:00+03:00"). */
+  nextRun?: string;
   active: boolean;
+  /** "scheduled", "paused" or "finished", as the Scheduled page groups them. */
+  state: string;
   nextRunAt?: number;
   chatId?: string;
 }
 
-/** Scheduled tasks of /backend-api/automations. */
-export function parseTasks(response: unknown): ChatGptTask[] {
+const WEEKDAYS: Record<string, string> = { MO: "Mon", TU: "Tue", WE: "Wed", TH: "Thu", FR: "Fri", SA: "Sat", SU: "Sun" };
+
+/** A task's schedule in words from its iCalendar text ("daily at 09:00", "weekly on Sat at 10:00 (Europe/Moscow)"). */
+export function scheduleText(ics: string, fallback = ""): string {
+  const rule = /RRULE:([^\n]+)/.exec(ics)?.[1];
+  if (!rule) return fallback;
+  const parts = Object.fromEntries(rule.split(";").map((p) => p.split("=") as [string, string]));
+  const tz = /TZID=([^:;\n]+)/.exec(ics)?.[1];
+  const interval = Number(parts.INTERVAL ?? 1);
+  const unit: Record<string, string> = { HOURLY: "hour", DAILY: "day", WEEKLY: "week", MONTHLY: "month", YEARLY: "year" };
+  const every = interval > 1 ? `every ${interval} ${unit[parts.FREQ] ?? "time"}s` : ({ HOURLY: "hourly", DAILY: "daily", WEEKLY: "weekly", MONTHLY: "monthly", YEARLY: "yearly" } as Record<string, string>)[parts.FREQ] ?? String(parts.FREQ ?? "").toLowerCase();
+  const days = parts.BYDAY ? ` on ${parts.BYDAY.split(",").map((d) => WEEKDAYS[d.replace(/^[-+\d]+/, "")] ?? d).join(", ")}` : "";
+  const monthDays = parts.BYMONTHDAY ? ` on day ${parts.BYMONTHDAY}` : "";
+  // The time is in the rule (BYHOUR) or in the first run (DTSTART ...T100000).
+  const start = /DTSTART[^:\n]*:\d{8}T(\d{2})(\d{2})/.exec(ics);
+  const at = parts.BYHOUR !== undefined
+    ? ` at ${parts.BYHOUR.split(",").map((h) => `${h.padStart(2, "0")}:${(parts.BYMINUTE ?? "0").split(",")[0].padStart(2, "0")}`).join(", ")}`
+    : start && parts.FREQ !== "HOURLY" ? ` at ${start[1]}:${start[2]}` : "";
+  return `${every}${days}${monthDays}${at}${tz ? ` (${tz})` : ""}`;
+}
+
+/** Scheduled tasks of /backend-api/automations (one filter's page, or several merged). */
+export function parseTasks(response: unknown, state = ""): ChatGptTask[] {
   const items = obj(response).items;
   return (Array.isArray(items) ? items : []).map((raw) => {
     const t = obj(raw);
-    const schedule = str(t.schedule) || str(obj(t.schedule_config).rrule) || str(t.rrule) || str(t.default_timezone);
+    const next = Array.isArray(t.next_run_times) ? t.next_run_times[0] : t.next_run_time ?? t.next_run_at;
     return {
       id: str(t.id),
-      title: str(t.title) || str(t.name),
+      title: str(t.title) || str(t.display_title) || str(t.name),
       prompt: str(t.prompt) || str(t.instructions),
-      schedule,
+      schedule: scheduleText(str(t.schedule), str(t.display_schedule)),
+      ...(typeof next === "string" && next ? { nextRun: next } : {}),
       active: t.is_enabled !== false && t.status !== "paused" && t.enabled !== false,
-      nextRunAt: apiTime(t.next_run_time ?? t.next_run_at),
+      state: state || (t.is_enabled === false ? "paused" : "scheduled"),
+      nextRunAt: apiTime(next),
       chatId: str(t.conversation_id) || undefined,
     };
   }).filter((t) => t.id);

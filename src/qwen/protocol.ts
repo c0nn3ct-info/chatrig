@@ -326,6 +326,8 @@ export interface QwenBackend {
   readonly canFork?: boolean;
   /** Deletes a web chat; without it, chats are deleted through the Qwen Web API. */
   deleteChat?(chatId: string, signal?: AbortSignal): Promise<void>;
+  /** Copies a chat from its latest reply (a forked sub-agent continues there); without it, the Qwen Web API clones. */
+  cloneChat?(chatId: string, signal?: AbortSignal): Promise<{ id: string; title: string }>;
   /** The service's projects (Gemini notebooks); without it, projects use the Qwen Web API. */
   readonly projectsApi?: BackendProjects;
   checkAuthStatus(opts?: { createTabIfMissing?: boolean }): Promise<QwenAuthStatus>;

@@ -173,7 +173,49 @@ export function cleanReplyText(text: string, references?: unknown): string {
   out = out.replace(/<\/?escape>/g, "").replace(/<\/?e(?:s(?:c(?:a(?:p(?:e)?)?)?)?)?$/, "");
   // Citations in the page's component markup point at the turn's search results, which only the page can show.
   out = out.replace(/ ?<Cite\s+refs=\{\[[^\]]*\]\}\s*\/>/g, "");
+  // The page's own components (weather cards, status badges) become plain text; code blocks stay as they are.
+  out = outsideCode(out, (part) =>
+    part
+      .replace(/<card\b[^>]*>([\s\S]*?)<\/card>/g, (_, body: string) => cardText(body))
+      .replace(/<badge(?:\s+[a-z-]+="[^"]*")*\s*>([^<]*)<\/badge>/g, "$1"));
   return out.replace(/\?utm_source=chatgpt\.com\)/g, ")").replace(/[?&]utm_source=chatgpt\.com/g, "");
+}
+
+/** Runs `fn` on the text outside fenced code blocks (a fence still open at the end counts as code). */
+function outsideCode(text: string, fn: (part: string) => string): string {
+  return text.split(/(```[\s\S]*?(?:```|$))/).map((part, i) => (i % 2 ? part : fn(part))).join("");
+}
+
+/** A component card of the page ('<card><row><icon/><title>1°C</title>...</row></card>') as lines of text; a row's (or grid item's) parts share a line. */
+function cardText(body: string): string {
+  const lines = (s: string) =>
+    s
+      .replace(/<(?:icon|divider|spacer|image|img)\b[^<>]*\/>/g, "")
+      .replace(/<\/(?:text|title|caption|label|col|column|stack|box|grid)>/g, "\n")
+      .replace(/<\/?[a-z][a-zA-Z-]*(?:\s[^<>]*)?\/?>/g, "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+  const rows = body.replace(/<(row|grid-item|item|cell)\b[^>]*>([\s\S]*?)<\/\1>/g, (_, _tag: string, row: string) => `\n${lines(row).join(" · ")}\n`);
+  return lines(rows).join("\n");
+}
+
+/**
+ * The part of a reply's text that can be shown while it streams: a page component still open at the end (a card or
+ * badge the page has not closed yet, or the start of its tag) waits until it is whole and reads as text.
+ */
+export function streamableText(text: string): string {
+  const fences = text.match(/```/g)?.length ?? 0;
+  if (fences % 2) return text;
+  const tail = text.lastIndexOf("```") + 1;
+  const open = (tag: string) => {
+    const at = text.lastIndexOf(`<${tag}`);
+    return at >= tail && !text.includes(`</${tag}>`, at) ? at : -1;
+  };
+  const cut = [open("card"), open("badge"), text.search(/<(?:c(?:a(?:r(?:d)?)?)?|b(?:a(?:d(?:g(?:e)?)?)?)?)?$/)]
+    .filter((i) => i >= tail)
+    .sort((a, b) => a - b)[0];
+  return cut === undefined ? text : text.slice(0, cut);
 }
 
 /** The model slug a message reports. */

@@ -38,6 +38,8 @@ import { readCachedModelsSync, writeCachedModelsSync } from "../qwen/browser-bac
 import {
   apiErrorText,
   CHATGPT_CHAT_ID,
+  conversationPath,
+  turnFromEnd,
   chatgptChatId,
   chatgptProjectId,
   deepResearchState,
@@ -68,7 +70,7 @@ import {
   type ChatGptModel,
   type PowerLevel,
 } from "./models.js";
-import { ChatGptReplyStream, type ChatGptReply } from "./stream.js";
+import { ChatGptReplyStream, streamableText, type ChatGptReply } from "./stream.js";
 
 export { CHATGPT_DEFAULT_MODEL, CHATGPT_MODELS } from "./models.js";
 
@@ -81,10 +83,27 @@ const PROJECT_MARK = "@";
 /** The web address of a chat (or of the page a new one starts on). */
 export function chatgptChatUrl(chatId: string): string {
   if (chatId.startsWith(CHATGPT_NEW_CHAT_PREFIX)) {
+    const branch = parseBranchChatId(chatId);
+    if (branch) return `${CHATGPT_ORIGIN}/c/${branch.chatId}`;
     const project = chatId.split(PROJECT_MARK)[1];
     return project ? `${CHATGPT_ORIGIN}/g/${project}/project` : `${CHATGPT_ORIGIN}/`;
   }
   return `${CHATGPT_ORIGIN}/c/${chatgptChatId(chatId)}`;
+}
+
+/** Separates the parts of a branch's provisional id ("chatgpt-new-<uuid>~<chat>~<message>"). */
+const BRANCH_MARK = "~";
+
+/** The provisional id of a branch of a chat from one of its messages; the branch's first turn makes it a chat. */
+export function branchChatId(chatId: string, messageId: string): string {
+  return `${CHATGPT_NEW_CHAT_PREFIX}${randomUUID()}${BRANCH_MARK}${chatgptChatId(chatId)}${BRANCH_MARK}${messageId}`;
+}
+
+/** The source chat and message of a branch's provisional id. */
+export function parseBranchChatId(chatId: string): { chatId: string; messageId: string } | undefined {
+  if (!chatId.startsWith(CHATGPT_NEW_CHAT_PREFIX)) return undefined;
+  const [, source, messageId] = chatId.split(BRANCH_MARK);
+  return source && messageId ? { chatId: source, messageId } : undefined;
 }
 
 /** Whether a chat id is a real ChatGPT conversation (not a provisional one). */
@@ -141,6 +160,8 @@ const LONG_STALL_MS = 15 * 60_000;
 const NO_START_MS = 45_000;
 /** How long to follow a reply that continues after its stream (images, deep research). */
 const FOLLOW_MS = 65 * 60_000;
+/** How long to follow a Work turn. */
+const WORK_MS = 30 * 60_000;
 /** The composer turns a single paste of 10,000 characters or more into an attachment; smaller pastes stay text. */
 const PASTE_CHUNK = 7_000;
 /** Tabs a process may use at once (parallel sub-agents). */
@@ -247,10 +268,10 @@ export class ChatGptBackend implements ChatBackend {
   readonly kind = "browser" as const;
   readonly provider = "chatgpt" as const;
   readonly account: string;
-  /** A turn continues from the chat's latest reply (branching would need the page's message editor). */
-  readonly canBranch = false;
-  /** Chats are not cloned; a "fork" sub-agent gets the conversation as text. */
-  readonly canFork = false;
+  /** A turn from an earlier reply continues in a branch of the chat ("Branch in new chat"). */
+  readonly canBranch = true;
+  /** A "fork" sub-agent continues in a branch of the chat from its latest reply. */
+  readonly canFork = true;
 
   private readonly cdpUrl?: string;
   private readonly headless: boolean;
@@ -753,6 +774,13 @@ export class ChatGptBackend implements ChatBackend {
   /** Opens the chat (or the page a new one starts on) unless the tab already shows it. */
   private async openChat(lane: Lane, chatId: string, opts?: { temporary?: boolean }): Promise<void> {
     const { page } = lane;
+    // A branch: the source chat, then its reply's "Branch in new chat".
+    const branch = parseBranchChatId(chatId);
+    if (branch) {
+      await this.openChat(lane, branch.chatId);
+      await this.branchInPage(lane, branch.chatId, branch.messageId);
+      return;
+    }
     const base = chatgptChatUrl(chatId);
     const target = opts?.temporary && chatId.startsWith(CHATGPT_NEW_CHAT_PREFIX) && !chatId.includes(PROJECT_MARK)
       ? `${CHATGPT_ORIGIN}/?temporary-chat=true`
@@ -1118,15 +1146,29 @@ export class ChatGptBackend implements ChatBackend {
     const model = chatgptModel(params.model) ?? chatgptModel(CHATGPT_DEFAULT_MODEL)!;
     const power = powerFor(params.thinking);
     const imageTurn = params.chatType === "t2i" || params.chatType === "image_edit";
-    const tool = params.webTool ? CHATGPT_WEB_TOOLS[params.webTool] : imageTurn ? IMAGE_TOOL : undefined;
-    if (params.webTool && !tool) throw new WebChatError(`Unknown ChatGPT tool "${params.webTool}". Tools: ${Object.keys(CHATGPT_WEB_TOOLS).join(", ")}.`);
+    // Work is a mode of the composer (ChatGPT's agent), not a tool pill.
+    const work = params.webTool === "work";
+    const tool = params.webTool && !work ? CHATGPT_WEB_TOOLS[params.webTool] : imageTurn ? IMAGE_TOOL : undefined;
+    if (params.webTool && !work && !tool) throw new WebChatError(`Unknown ChatGPT tool "${params.webTool}". Tools: ${[...Object.keys(CHATGPT_WEB_TOOLS), "work"].join(", ")}.`);
     // A chat that is not this account's (another service's id) cannot be continued here.
     if (!params.chatId.startsWith(CHATGPT_NEW_CHAT_PREFIX) && !isChatGptChat(params.chatId)) {
       throw new WebChatError(`Not a ChatGPT chat id: ${params.chatId}.`);
     }
-    await this.openChat(lane, params.chatId, { temporary: params.temporary && !imageTurn });
+    // A turn from an earlier reply than the chat's latest continues in a branch of the chat.
+    let chatId = params.chatId;
+    if (params.parentId && isChatGptChat(chatId)) {
+      const branch = await this.branchFor(chatId, params.parentId, signal);
+      if (branch) {
+        callbacks.onNotice?.("Continuing from an earlier reply in a new branch of the ChatGPT chat.");
+        chatId = branch;
+      }
+    }
+    await this.openChat(lane, chatId, { temporary: params.temporary && !imageTurn && !work });
+    // A new chat starts in Chat or Work mode; the page keeps the last choice.
+    if (chatId.startsWith(CHATGPT_NEW_CHAT_PREFIX) && !parseBranchChatId(chatId)) await this.ensureMode(lane, work ? "work" : "chat");
     await this.clearComposer(lane);
-    await this.selectModel(lane, model, power);
+    // Work runs on the account's own Work model and power.
+    if (!work) await this.selectModel(lane, model, power);
     signal?.throwIfAborted();
 
     let wake: () => void = () => {};
@@ -1145,10 +1187,12 @@ export class ChatGptBackend implements ChatBackend {
     lane.turn = turn;
     try {
       await this.send(lane, turn);
-      const longTool = params.webTool === "deep_research" || imageTurn;
-      const result = await this.collectReply(lane, turn, params, callbacks, signal, (fn) => { wake = fn; }, longTool ? LONG_STALL_MS : STALL_MS);
-      this.checkModel(turn, model, power, callbacks);
+      const longTool = params.webTool === "deep_research" || work || imageTurn;
+      const result = await this.collectReply(lane, turn, { ...params, chatId }, callbacks, signal, (fn) => { wake = fn; }, longTool ? LONG_STALL_MS : STALL_MS);
+      if (!work) this.checkModel(turn, model, power, callbacks);
       if (result.aborted) return result;
+      // Work keeps working after its stream (browsing, apps, schedules): follow the chat until it settles.
+      if (work && result.chatId && isChatGptChat(result.chatId)) return await this.followWork(result, callbacks, signal);
       // An agent turn the model answered with ChatGPT's own tools (its sandbox, functions.*), which cannot reach the
       // harness's tools: ask once more in the same chat for <local_tool_call> blocks.
       const native = turn.stream.reply().nativeTools;
@@ -1156,7 +1200,7 @@ export class ChatGptBackend implements ChatBackend {
       if (native.length && agentTurn && !params.webTool && !imageTurn && !(params as ChatGptTurnParams).nudged && !result.answer.includes("<local_tool_call>") && result.chatId && isChatGptChat(result.chatId)) {
         callbacks.onNotice?.(`ChatGPT used its own tools (${native.join(", ")}) instead of the harness's; asking it again.`);
         lane.turn = undefined;
-        const retry: ChatGptTurnParams = { ...params, chatId: result.chatId, content: NATIVE_TOOLS_NUDGE, files: undefined, nudged: true };
+        const retry: ChatGptTurnParams = { ...params, chatId: result.chatId, parentId: null, content: NATIVE_TOOLS_NUDGE, files: undefined, nudged: true };
         return await this.sendAndCollect(lane, retry, callbacks, signal);
       }
       // Images and deep research may finish after the stream.
@@ -1170,6 +1214,135 @@ export class ChatGptBackend implements ChatBackend {
     } finally {
       lane.turn = undefined;
     }
+  }
+
+  /** Switches a new chat's composer to Chat or Work (ChatGPT's agent); the page remembers the last choice. */
+  private async ensureMode(lane: Lane, mode: "chat" | "work"): Promise<void> {
+    const { page, pointer } = lane;
+    const label = mode === "work" ? "Work" : "Chat";
+    const toggle = visible(`document.querySelectorAll('button[aria-pressed]')`, `(el.innerText || '').trim() === ${JSON.stringify(label)}`);
+    if (!(await waitForFinder(page, toggle, 3_000))) {
+      if (mode === "work") throw new WebChatError("ChatGPT: Work mode is not available on this account.");
+      return;
+    }
+    if (await page.evaluate(`(${toggle}).getAttribute('aria-pressed') === 'true'`).catch(() => false)) return;
+    await pointer.click(toggle, `${label} mode`);
+    const workComposer = `(() => { const c = ${FIND.composer}; return !!c && /work/i.test(c.getAttribute('aria-label') || ''); })()`;
+    const done = mode === "work" ? workComposer : `!(${workComposer})`;
+    if (!(await waitForFinder(page, `(${toggle}).getAttribute('aria-pressed') === 'true' && ${done}`, 5_000))) {
+      throw new WebChatError(`ChatGPT: could not switch the composer to ${label} mode.`);
+    }
+    await sleep(400);
+    await this.dismissDialogs(lane);
+  }
+
+  /**
+   * The chat a turn continues in when its parent is an earlier reply than the
+   * chat's latest one (the session rewound): a branch of the chat from that
+   * reply, made in the page when the turn is sent. Undefined when the turn
+   * continues the chat as it is.
+   */
+  private async branchFor(chatId: string, parentId: string, signal?: AbortSignal): Promise<string | undefined> {
+    const conversation = await this.api("GET", `/backend-api/conversation/${chatgptChatId(chatId)}`, undefined, signal);
+    const path = conversationPath(conversation);
+    const at = path.findIndex((m) => m.id === parentId);
+    // An unknown parent (another branch, a deleted reply) or the latest turn's own messages: continue as it is.
+    if (at < 0 || !path.slice(at + 1).some((m) => m.author?.role === "user")) return undefined;
+    return branchChatId(chatId, parentId);
+  }
+
+  /**
+   * A copy of a chat from its latest reply, for a forked sub-agent: a branch
+   * id that the first turn turns into a real chat ("Branch in new chat").
+   */
+  async cloneChat(chatId: string, signal?: AbortSignal): Promise<{ id: string; title: string }> {
+    const conversation = await this.api<Record<string, unknown>>("GET", `/backend-api/conversation/${chatgptChatId(chatId)}`, undefined, signal);
+    const leaf = String(conversation.current_node ?? "");
+    if (!leaf) throw new WebChatError(`ChatGPT chat ${chatId} has no messages to branch from.`);
+    return { id: branchChatId(chatId, leaf), title: String(conversation.title ?? "") };
+  }
+
+  /**
+   * Branches the chat open in the page from one of its replies with the
+   * reply's own "Branch conversation" ("Branch in new chat" in Work) action. The page then shows a draft of
+   * the branch, which its next message saves as a chat of its own.
+   */
+  private async branchInPage(lane: Lane, chatId: string, messageId: string, signal?: AbortSignal): Promise<void> {
+    const { page, pointer } = lane;
+    // The page marks no message ids; each reply has its own "More actions" button, so the turn is found by its
+    // place counted from the newest one.
+    const conversation = await this.api("GET", `/backend-api/conversation/${chatgptChatId(chatId)}`, undefined, signal);
+    const place = turnFromEnd(conversation, messageId);
+    if (!place) throw new WebChatError(`ChatGPT: chat ${chatId} has no message ${messageId} to branch from.`);
+    const buttons = `[...document.querySelectorAll('main button[aria-label="More actions"], [role="main"] button[aria-label="More actions"]')].filter(b => b.getBoundingClientRect().width > 0 && !b.closest('form'))`;
+    const more = `(() => { const all = ${buttons}; return all.length > ${place.fromEnd} ? all[all.length - 1 - ${place.fromEnd}] : null; })()`;
+    // Older turns load as the conversation scrolls up.
+    await waitForFinder(page, `${buttons}.length > 0`, 8_000);
+    for (let i = 0; i < 15 && !(await page.evaluate(`!!(${more})`).catch(() => false)); i++) {
+      await page.evaluate(`(() => { const b = ${buttons}[0]; let s = b; while (s && s !== document.body && s.scrollHeight <= s.clientHeight + 1) s = s.parentElement; (s || document.scrollingElement).scrollTop = 0; })()`).catch(() => {});
+      await sleep(1_200);
+    }
+    if (!(await page.evaluate(`!!(${more})`).catch(() => false))) throw new WebChatError("ChatGPT: the reply to branch from is not on the page.");
+    await page.evaluate(`(${more}).scrollIntoView({ block: "center" })`).catch(() => {});
+    await sleep(300);
+    await pointer.click(more, "the reply's actions");
+    // "Branch in new chat" sits right in the menu, or under "Branch conversation" (next to "Branch into Work mode").
+    const item = visible(`document.querySelectorAll('[role="menuitem"]')`, `/^branch in new chat/i.test((el.innerText || '').trim())`);
+    const submenu = visible(`document.querySelectorAll('[role="menuitem"]')`, `/^branch conversation/i.test((el.innerText || '').trim())`);
+    if (!(await waitForFinder(page, `(${item}) || (${submenu})`, 3_000))) {
+      await page.keyboard.press("Escape").catch(() => {});
+      throw new WebChatError("ChatGPT: this reply cannot be branched.");
+    }
+    if (!(await page.evaluate(`!!(${item})`).catch(() => false))) {
+      await pointer.moveTo(submenu, "Branch conversation");
+      if (!(await waitForFinder(page, item, 3_000))) {
+        await page.keyboard.press("Escape").catch(() => {});
+        throw new WebChatError("ChatGPT: the branch menu has no \"Branch in new chat\".");
+      }
+      await sleep(250);
+    }
+    const before = page.url();
+    await pointer.click(item, "Branch in new chat", { sideways: true });
+    if (!(await waitForFinder(page, `location.href !== ${JSON.stringify(before)} && !!(${FIND.composer})`, 10_000))) {
+      throw new WebChatError("ChatGPT did not open the branch.");
+    }
+    await sleep(600);
+    await this.dismissDialogs(lane);
+  }
+
+  /**
+   * Follows a Work turn after its stream: ChatGPT's agent keeps working
+   * (browsing, apps, setting up schedules) and the page polls the chat. Reads
+   * the chat's stream status until it settles, then the turn's reply.
+   */
+  private async followWork(first: TurnResult, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
+    const chatId = first.chatId;
+    const deadline = Date.now() + WORK_MS;
+    let lastNotice = Date.now();
+    let settledReads = 0;
+    while (Date.now() < deadline) {
+      const status = await this.api<Record<string, unknown>>("GET", `/backend-api/conversation/${chatId}/stream_status`, undefined, signal).catch(() => undefined);
+      const state = String(status?.status ?? "");
+      const running = /progress|running|stream|active|pending|queued/i.test(state);
+      if (!running) {
+        // The stream status may say COMPLETE a moment before the reply is stored.
+        const latest = latestReply(await this.api("GET", `/backend-api/conversation/${chatId}`, undefined, signal));
+        if (latest.text.trim() || ++settledReads >= 3) {
+          const answer = latest.text.trim() ? latest.text : first.answer;
+          if (answer !== first.answer && answer.startsWith(first.answer)) callbacks.onTextDelta?.(answer.slice(first.answer.length));
+          else if (answer !== first.answer) callbacks.onTextDelta?.(`\n\n${answer}`);
+          return { ...first, responseId: latest.lastId ?? first.responseId, answer, ...(latest.images.length ? { images: latest.images.map((p) => this.imageUrl(p, chatId)) } : {}) };
+        }
+      }
+      if (Date.now() - lastNotice > 3 * 60_000) {
+        lastNotice = Date.now();
+        callbacks.onNotice?.("ChatGPT Work is still running.");
+      }
+      await sleep(running ? 10_000 : 3_000);
+      signal?.throwIfAborted();
+      touchBrowserActivity(Date.now(), this.account);
+    }
+    return { ...first, answer: `${first.answer}\n\nWork was still running after ${WORK_MS / 60_000} minutes; see ${chatgptChatUrl(chatId)}` };
   }
 
   /** Notes when the page sent another model or effort than the one asked for (the picker changed, or the plan lacks it). */
@@ -1217,13 +1390,15 @@ export class ChatGptBackend implements ChatBackend {
           callbacks.onThoughtDelta?.(`${line}\n`);
         }
         thoughtCount = reply.thoughts.length;
-        if (reply.text !== text) {
-          if (reply.text.startsWith(text)) callbacks.onTextDelta?.(reply.text.slice(text.length));
-          text = reply.text;
+        // What has been shown streams on; a page component still open waits until it reads as text.
+        const shown = streamableText(reply.text);
+        if (shown !== text) {
+          if (shown.startsWith(text)) callbacks.onTextDelta?.(shown.slice(text.length));
+          text = shown;
         }
         if (signal?.aborted) {
           await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
-          return { chatId: reply.conversationId ?? params.chatId, responseId: reply.responseId, thought, answer: text, aborted: true };
+          return { chatId: reply.conversationId ?? params.chatId, responseId: reply.responseId, thought, answer: reply.text, aborted: true };
         }
         if (turn.failure) throw await this.failure(turn.failure, turn.status, reply.conversationId);
         if (reply.error && !reply.text) throw await this.failure(reply.error, turn.status, reply.conversationId);
@@ -1437,6 +1612,12 @@ export class ChatGptBackend implements ChatBackend {
   }
 
   async getChatHistory(chatId: string, opts?: ChatHistoryOptions): Promise<ChatHistory> {
+    // A branch not yet saved: the source chat's history up to the branch point.
+    const branch = parseBranchChatId(chatId);
+    if (branch) {
+      const source = await this.getChatHistory(branch.chatId, opts);
+      return { ...source, chatId, currentId: branch.messageId, currentResponseIds: [branch.messageId] };
+    }
     const id = chatgptChatId(chatId);
     if (!isChatGptChat(id)) throw new WebChatError(`Not a ChatGPT chat id: ${chatId}.`);
     const conversation = await this.api("GET", `/backend-api/conversation/${id}`);
@@ -1554,8 +1735,69 @@ export class ChatGptBackend implements ChatBackend {
     return parseCustomInstructions(await this.api("GET", "/backend-api/user_system_messages", undefined, signal));
   }
 
+  /** The account's scheduled tasks, as the Scheduled page lists them (active, paused, finished). */
   async scheduledTasks(signal?: AbortSignal): Promise<ChatGptTask[]> {
-    return parseTasks(await this.api("GET", "/backend-api/automations", undefined, signal));
+    const out: ChatGptTask[] = [];
+    for (const state of ["scheduled", "paused", "finished"]) {
+      const res = await this.api("GET", `/backend-api/automations?filter=${state}&limit=50`, undefined, signal);
+      for (const task of parseTasks(res, state)) if (!out.some((t) => t.id === task.id)) out.push(task);
+    }
+    return out;
+  }
+
+  /** A scheduled task by id or title. */
+  private async findTask(key: string, signal?: AbortSignal): Promise<ChatGptTask> {
+    const tasks = await this.scheduledTasks(signal);
+    const k = key.trim().toLowerCase();
+    const found = tasks.find((t) => t.id.toLowerCase() === k) ?? tasks.find((t) => t.title.toLowerCase() === k);
+    if (!found) throw new WebChatError(`No scheduled task "${key}". Tasks: ${tasks.map((t) => t.title).join(", ") || "none"}.`);
+    return found;
+  }
+
+  /** Pauses or resumes a scheduled task. */
+  async setTaskActive(key: string, active: boolean, signal?: AbortSignal): Promise<ChatGptTask> {
+    const task = await this.findTask(key, signal);
+    await this.api("POST", "/backend-api/automations/set_status", { jawbone_id: task.id, is_enabled: active }, signal);
+    return { ...task, active, state: active ? "scheduled" : "paused" };
+  }
+
+  async deleteTask(key: string, signal?: AbortSignal): Promise<ChatGptTask> {
+    const task = await this.findTask(key, signal);
+    await this.api("POST", "/backend-api/automations/remove", { automation_id: task.id }, signal);
+    return task;
+  }
+
+  /**
+   * Runs a scheduled task now with the Scheduled page's own "Run now" (the
+   * page starts the run in the task's chat); returns the task and its chat.
+   */
+  async runTask(key: string, signal?: AbortSignal): Promise<ChatGptTask> {
+    const task = await this.findTask(key, signal);
+    const lane = await this.acquireLane();
+    try {
+      const { page, pointer } = lane;
+      await page.goto(`${CHATGPT_ORIGIN}/scheduled`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      await this.passChallenge(page);
+      if (task.state === "paused") {
+        const tab = visible(`document.querySelectorAll('button, [role="tab"]')`, `/^paused/i.test((el.innerText || '').trim())`);
+        if (await waitForFinder(page, tab, 5_000)) await pointer.click(tab, "Paused");
+      }
+      // The task's row: the smallest element with its title and its own actions button.
+      const more = `(() => { const rows = [...document.querySelectorAll('button[aria-label="More task actions"]')].filter(b => b.getBoundingClientRect().width > 0); for (const b of rows) { let el = b; for (let i = 0; i < 6 && el; i++) { el = el.parentElement; if (el && (el.innerText || '').includes(${JSON.stringify(task.title)})) return b; } } return null; })()`;
+      if (!(await waitForFinder(page, more, 10_000))) throw new WebChatError(`ChatGPT: the task "${task.title}" is not on the Scheduled page.`);
+      await pointer.click(more, "the task's actions");
+      const run = visible(`document.querySelectorAll('[role="menuitem"]')`, `/^run now/i.test((el.innerText || '').trim())`);
+      if (!(await waitForFinder(page, run, 3_000))) {
+        await page.keyboard.press("Escape").catch(() => {});
+        throw new WebChatError(`ChatGPT: the task "${task.title}" cannot be run now.`);
+      }
+      signal?.throwIfAborted();
+      await pointer.click(run, "Run now");
+      await sleep(3_000);
+      return task;
+    } finally {
+      this.releaseLane(lane);
+    }
   }
 
   // ---------- files and images ----------

@@ -6,17 +6,18 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { AgentSession } from "../src/agent/session.js";
 import { builtinToolSpecs, executeBuiltinTool, serviceTools } from "../src/agent/tools.js";
-import { chatgptChatId, deepResearchState, parseChatGptHistory, parseChatList, parseProjectList, userText } from "../src/chatgpt/api.js";
-import { chatgptChatUrl, isChatGptChat, pasteChunks } from "../src/chatgpt/backend.js";
+import { chatgptChatId, deepResearchState, parseChatGptHistory, parseChatList, parseProjectList, parseTasks, scheduleText, turnFromEnd, userText } from "../src/chatgpt/api.js";
+import { branchChatId, chatgptChatUrl, isChatGptChat, parseBranchChatId, pasteChunks } from "../src/chatgpt/backend.js";
 import { chatgptLimitReached, parseChatGptUsage } from "../src/chatgpt/limits.js";
 import { chatgptModelId, expectedSlugs, parseChatGptModels, powerFor, CHATGPT_MODELS } from "../src/chatgpt/models.js";
-import { ChatGptReplyStream, cleanReplyText } from "../src/chatgpt/stream.js";
+import { ChatGptReplyStream, cleanReplyText, streamableText } from "../src/chatgpt/stream.js";
 import {
   currentProvider,
   defaultModelFor,
   harnessRoot,
   inService,
   isHeadlessMode,
+  isProvisionalChatId,
   serviceName,
   serviceOfChat,
   serviceOfModel,
@@ -25,7 +26,7 @@ import { instructionFileNames } from "../src/agent/instructions.js";
 import { scopedBackend } from "../src/backends.js";
 import { AccountPool, chatRef, parseChatRef } from "../src/qwen/accounts.js";
 import { toT3Quota } from "../src/qwen/limits.js";
-import { MockQwenBackend, type QwenStreamCallbacks, type QwenStreamTurnParams, type QwenTurnResult } from "../src/qwen/protocol.js";
+import { MockQwenBackend, type QwenChatHistory, type QwenStreamCallbacks, type QwenStreamTurnParams, type QwenTurnResult } from "../src/qwen/protocol.js";
 
 let home: string;
 beforeEach(() => {
@@ -108,6 +109,20 @@ it("reports a stream error and replaces citation markers with their links", () =
   expect(cleanReplyText("<escape><local_tool_call>{}</local_tool_call></escape>")).toBe("<local_tool_call>{}</local_tool_call>");
   expect(cleanReplyText("<escape>done</esc")).toBe("done");
   expect(cleanReplyText('SQLite is public domain. <Cite refs={["turn1search0","turn1search1"]}/>\n<Button />')).toBe("SQLite is public domain.\n<Button />");
+  // Status badges keep their text, outside code only.
+  expect(cleanReplyText('**Red**\n<badge color="warning">Image not completed</badge>\n```html\n<badge color="x">kept</badge>\n```'))
+    .toBe('**Red**\nImage not completed\n```html\n<badge color="x">kept</badge>\n```');
+  // A weather card of the page reads as lines, a row's items on one line.
+  const card = '<card gap={2}>\n  <caption>Oslo · 8:40 AM</caption>\n  <row align="center">\n    <icon name="sun" size="3xl"/>\n    <title size="2xl" tabularNums={true}>1°C</title>\n    <text color="secondary">34°F</text>\n  </row>\n  **Mostly clear**\n  <divider/>\n  <row justify="between">\n    <text>High: **2°C**</text>\n    <text>Low: **−4°C**</text>\n  </row>\n</card>\n\nSunny today.';
+  expect(cleanReplyText(card)).toBe("Oslo · 8:40 AM\n1°C · 34°F\n**Mostly clear**\nHigh: **2°C** · Low: **−4°C**\n\nSunny today.");
+  expect(cleanReplyText("<card>\n<grid columns={2}>\n<grid-item>\nToday's high\n**2°C**\n</grid-item>\n<grid-item>\nLow\n**−4°C**\n</grid-item>\n</grid>\n</card>"))
+    .toBe("Today's high · **2°C**\nLow · **−4°C**");
+  // While it streams, an open card or badge (or the start of its tag) waits; code blocks never do.
+  expect(streamableText("Weather:\n<card gap={2}>\n  <row>")).toBe("Weather:\n");
+  expect(streamableText("Weather:\n<ca")).toBe("Weather:\n");
+  expect(streamableText('Status <badge color="ok">Do')).toBe("Status ");
+  expect(streamableText("```html\n<card>")).toBe("```html\n<card>");
+  expect(streamableText("```\n<card>\n```\nDone")).toBe("```\n<card>\n```\nDone");
 });
 
 // ---------- history, list, projects ----------
@@ -216,6 +231,62 @@ it("reads chat ids and links, and tells ChatGPT's chats from Qwen Web's", () => 
   expect(parseChatRef("new:1234")).toMatchObject({ account: "default", chatId: "new:1234" });
   expect(parseChatRef(chatRef("work", "new:1234"))).toMatchObject({ account: "work", chatId: "new:1234" });
   expect(userText("[$deep-research](app://connector_openai_deep_research) Compare licenses")).toBe("Compare licenses");
+});
+
+it("finds a message's turn from the end, and keeps a branch's source chat and message in its provisional id", () => {
+  const user = (id: string, parent: string, child: string) => node(id, parent, [child], { author: { role: "user" }, content: { content_type: "text", parts: [id] } });
+  const reply = (id: string, parent: string, child?: string) =>
+    node(id, parent, child ? [child] : [], { author: { role: "assistant" }, channel: "final", recipient: "all", content: { content_type: "text", parts: [id] } });
+  const conversation = {
+    current_node: "a3",
+    mapping: {
+      root: node("root", null, ["u1"]),
+      u1: user("u1", "root", "a1"), a1: reply("a1", "u1", "u2"),
+      u2: user("u2", "a1", "a2"), a2: reply("a2", "u2", "u3"),
+      u3: user("u3", "a2", "a3"), a3: reply("a3", "u3"),
+    },
+  };
+  expect(turnFromEnd(conversation, "a1")).toEqual({ fromEnd: 2, total: 3 });
+  expect(turnFromEnd(conversation, "u3")).toEqual({ fromEnd: 0, total: 3 });
+  expect(turnFromEnd(conversation, "gone")).toBeUndefined();
+
+  const branch = branchChatId(`https://chatgpt.com/c/${CHAT}`, "a1");
+  expect(parseBranchChatId(branch)).toEqual({ chatId: CHAT, messageId: "a1" });
+  // The branch opens from its source chat; until its first turn it is not a chat of its own.
+  expect(chatgptChatUrl(branch)).toBe(`https://chatgpt.com/c/${CHAT}`);
+  expect(isChatGptChat(branch)).toBe(false);
+  expect(isProvisionalChatId(branch)).toBe(true);
+  expect(isProvisionalChatId(CHAT)).toBe(false);
+  expect(serviceOfChat(branch)).toBe("chatgpt");
+  expect(parseChatRef(branch)).toMatchObject({ account: "default", chatId: branch });
+  expect(parseBranchChatId("chatgpt-new-1@g-p-abc")).toBeUndefined();
+  expect(chatgptChatUrl("chatgpt-new-1@g-p-abc")).toBe("https://chatgpt.com/g/g-p-abc/project");
+});
+
+it("reads scheduled tasks, with their iCalendar schedules in words", () => {
+  expect(scheduleText("DTSTART;TZID=Europe/Moscow:20261212T100000\nRRULE:FREQ=WEEKLY;BYDAY=SA")).toBe("weekly on Sat at 10:00 (Europe/Moscow)");
+  expect(scheduleText("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0")).toBe("daily at 09:00");
+  expect(scheduleText("DTSTART:20261208T070000\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH")).toBe("every 2 weeks on Mon, Thu at 07:00");
+  expect(scheduleText("DTSTART:20261208T070500\nRRULE:FREQ=HOURLY;INTERVAL=3")).toBe("every 3 hours");
+  expect(scheduleText("DTSTART:20261208T080000\nRRULE:FREQ=MONTHLY;BYMONTHDAY=1")).toBe("monthly on day 1 at 08:00");
+  expect(scheduleText("", "Once")).toBe("Once");
+
+  const tasks = parseTasks({
+    items: [
+      {
+        id: "auto_1", title: "Weekly reading", prompt: "Suggest a book", is_enabled: false,
+        schedule: "DTSTART;TZID=Europe/Moscow:20261212T100000\nRRULE:FREQ=WEEKLY;BYDAY=SA",
+        next_run_times: ["2026-12-12T10:00:00+03:00"], conversation_id: CHAT,
+      },
+      { title: "no id" },
+    ],
+  }, "paused");
+  expect(tasks).toHaveLength(1);
+  expect(tasks[0]).toMatchObject({
+    id: "auto_1", title: "Weekly reading", prompt: "Suggest a book", active: false, state: "paused",
+    schedule: "weekly on Sat at 10:00 (Europe/Moscow)", nextRun: "2026-12-12T10:00:00+03:00", chatId: CHAT,
+  });
+  expect(tasks[0].nextRunAt).toBe(Date.parse("2026-12-12T10:00:00+03:00"));
 });
 
 // ---------- limits and models ----------
@@ -333,7 +404,7 @@ class ServiceBackend extends MockQwenBackend {
 const call = (name: string, args: Record<string, unknown>) => `<local_tool_call>${JSON.stringify({ name, arguments: args })}</local_tool_call>`;
 
 it("offers ChatGPT's tools as ChatGPT's own and routes ask_chatgpt there in a temporary chat", async () => {
-  expect([...serviceTools("chatgpt")]).toEqual(expect.arrayContaining(["chatgpt_web", "ask_chatgpt", "chatgpt_chats", "chatgpt_projects", "chatgpt_account"]));
+  expect([...serviceTools("chatgpt")]).toEqual(expect.arrayContaining(["chatgpt_web", "ask_chatgpt", "chatgpt_chats", "chatgpt_projects", "chatgpt_account", "chatgpt_scheduled"]));
   expect(builtinToolSpecs().map((t) => t.name)).toEqual(expect.arrayContaining(["chatgpt_web", "ask_chatgpt"]));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "chatrig-chatgpt-cwd-"));
   const qwen = new ServiceBackend("qwen", (content) =>
@@ -361,6 +432,63 @@ it("moves the conversation to ChatGPT with a gpt model, thinking at Medium", asy
   const res = await session.runTurn("Which word?", {});
   expect(res.text).toContain("ChatGPT here");
   expect(chatgpt.sent[0].content).toContain("Remember the word amber");
+});
+
+it("runs Work in a chat of its own, apart from the conversation's chat", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "chatrig-chatgpt-cwd-"));
+  const chatgpt = new ServiceBackend("chatgpt", () => "Plan ready.");
+  const created: string[] = [];
+  const out = await executeBuiltinTool("chatgpt_web", { tool: "work", prompt: "Plan the release" }, cwd, undefined, {
+    backend: chatgpt, model: "gpt-6.2", chatId: CHAT, parentId: "a1", onChatCreated: (id) => created.push(id),
+  });
+  expect(out.ok).toBe(true);
+  expect(out.output).toContain("Plan ready.");
+  expect(chatgpt.sent).toHaveLength(1);
+  expect(chatgpt.sent[0]).toMatchObject({ webTool: "work", parentId: null });
+  expect(chatgpt.sent[0].chatId).not.toBe(CHAT);
+  expect(created).toEqual([chatgpt.sent[0].chatId]);
+});
+
+/** A backend whose turns may land in another chat (a branch), as ChatGPT's turns from an earlier reply do. */
+class BranchingBackend extends ServiceBackend {
+  constructor(private readonly target: (params: QwenStreamTurnParams) => string) {
+    super("chatgpt", () => "ok");
+  }
+  async streamTurn(params: QwenStreamTurnParams, callbacks: QwenStreamCallbacks, signal?: AbortSignal): Promise<QwenTurnResult> {
+    const chatId = this.target(params);
+    const res = await super.streamTurn(params, { ...callbacks, onResponseCreated: (info) => callbacks.onResponseCreated?.({ ...info, chatId }) }, signal);
+    return { ...res, chatId };
+  }
+  async cloneChat(chatId: string): Promise<{ id: string; title: string }> {
+    return { id: `chatgpt-new-1~${chatId}~a2`, title: "copy" };
+  }
+  async getChatHistory(chatId: string): Promise<QwenChatHistory> {
+    return { chatId, title: "copy", chatType: "t2t", models: ["gpt-6.2"], currentId: "a2", currentResponseIds: ["a2"], messages: [], hasMoreOlder: false };
+  }
+}
+
+it("owns the branch a rewound turn lands in, and a fork's branch once it is a chat", async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "chatrig-chatgpt-cwd-"));
+  let first: string | undefined;
+  const backend = new BranchingBackend((params) => {
+    first ??= params.chatId;
+    if (params.chatId.startsWith("chatgpt-new-1~")) return "fork-branch";
+    return params.chatId === first && params.parentId && params.content.includes("again") ? "rewind-branch" : params.chatId;
+  });
+  const session = new AgentSession({ cwd, backend, model: "gpt-6.2", mode: "full-access" });
+  await session.runTurn("one", {});
+  await session.runTurn("two", {});
+  session.rewind(2);
+  await session.runTurn("one again", {});
+  expect(session.chatId).toBe("rewind-branch");
+  expect(session.ownedChatIds).toEqual([chatRef("default", first!), chatRef("default", "rewind-branch")]);
+
+  const fork = new AgentSession({ cwd, backend, model: "gpt-6.2", mode: "full-access" });
+  await fork.forkFrom(first!);
+  await fork.runTurn("continue", {});
+  // The provisional id gives way to the chat ChatGPT made of the branch.
+  expect(fork.chatId).toBe("fork-branch");
+  expect(fork.ownedChatIds).toEqual([chatRef("default", "fork-branch")]);
 });
 
 it("says ChatGPT is not available when its tool is called without a signed-in account", async () => {

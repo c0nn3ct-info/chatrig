@@ -353,6 +353,8 @@ export class OpenAiProxyServer {
             content: prompt,
             thinking,
             autoSearch: false,
+            // Each request carries its whole conversation: keep its chat out of the service's history where it can.
+            temporary: true,
           },
           {
             onThoughtDelta: (delta) => {
@@ -415,6 +417,8 @@ export class OpenAiProxyServer {
           content: prompt,
           thinking,
           autoSearch: false,
+          // Each request carries its whole conversation: keep its chat out of the service's history where it can.
+          temporary: true,
         },
         {},
         ac.signal,

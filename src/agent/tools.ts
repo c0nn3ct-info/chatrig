@@ -477,14 +477,15 @@ const GEMINI_TOOL_SPECS: ToolSpec[] = [
 ];
 
 /** Tools of the ChatGPT web app that chatgpt_web can switch on. */
-export const CHATGPT_WEB_TOOL_NAMES = ["search", "deep_research", "study"] as const;
+export const CHATGPT_WEB_TOOL_NAMES = ["search", "deep_research", "study", "work"] as const;
 
 const CHATGPT_TOOL_SPECS: ToolSpec[] = [
   {
     name: "chatgpt_web",
     kind: "execute",
     description:
-      "Run a ChatGPT web app tool: search (web search with sources), deep_research (a multi-step web research report with sources; takes minutes, up to an hour; ChatGPT may first ask what to focus on: answer with the same tool, its chat and your answer as prompt), study (step-by-step tutoring). " +
+      "Run a ChatGPT web app tool: search (web search with sources), deep_research (a multi-step web research report with sources; takes minutes, up to an hour; ChatGPT may first ask what to focus on: answer with the same tool, its chat and your answer as prompt), study (step-by-step tutoring), " +
+      "work (ChatGPT's Work agent in a chat of its own: multi-step jobs on the web and the account's apps, and scheduled tasks, e.g. \"every Saturday at 9:00 send me ...\"; set those up only when the user asks; when it asks something back, answer with tool work, its chat and your answer as prompt). " +
       "Files ChatGPT makes in its own sandbox and links in the reply are downloaded. From a conversation on another service the tool runs in a ChatGPT chat of its own. For local workspace actions use the local tools.",
     parameters: {
       type: "object",
@@ -1826,17 +1827,18 @@ async function chatgptWebTool(
   if (!backend || backend.provider !== "chatgpt") {
     return { ok: false, output: "chatgpt_web needs ChatGPT: sign in with `chatrig login chatgpt`." };
   }
-  const given = typeof args.chat === "string" ? args.chat.trim() : "";
+  const given = typeof args.chat === "string" ? args.chat.trim().replace(/^https?:\/\/chatgpt\.com\/(?:g\/[^/]+\/)?c\//, "") : "";
   const model = context.model ?? defaultModelFor("chatgpt");
-  // A given chat (answering deep research's questions), else this conversation's chat, else one of its own.
-  const ownChat = !given && !context.chatId;
-  const chatId = given || context.chatId || (await backend.createChat(model, "t2t", context.projectId));
-  const long = tool === "deep_research";
+  // A given chat (answering deep research's or Work's questions), else this conversation's chat, else one of its own.
+  // Work always starts in a chat of its own: it is a mode of a new chat.
+  const ownChat = !given && (!context.chatId || tool === "work");
+  const chatId = given || (ownChat ? await backend.createChat(model, "t2t", context.projectId) : context.chatId!);
+  const long = tool === "deep_research" || tool === "work";
   const combined = combineWithTimeout(signal, long ? 70 * 60_000 : 20 * 60_000);
   try {
     const files = await collectInputImages(cwd, args.images, backend, combined);
     let advanced: string | undefined;
-    const sameChat = !given || given === context.chatId;
+    const sameChat = !ownChat && (!given || given === context.chatId);
     const res = await backend.streamTurn({
       chatId,
       parentId: ownChat || !sameChat ? null : context.parentId ?? null,
@@ -2096,6 +2098,7 @@ export async function executeBuiltinTool(
         return await chatgptWebTool(cwd, args, signal, context);
       case "chatgpt_chats":
       case "chatgpt_projects":
+      case "chatgpt_scheduled":
       case "chatgpt_account":
         return await executeChatGptAccountTool(name, args, cwd, signal, context);
       case "gemini_web":

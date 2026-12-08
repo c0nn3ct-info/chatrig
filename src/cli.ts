@@ -891,7 +891,8 @@ async function main(): Promise<void> {
         headless: boolean;
         model?: string;
       }) => {
-        const model = runModel(cmdOpts.model);
+        // `-m` before or after `serve` (the root command has an option of the same name).
+        const model = runModel(cmdOpts.model ?? program.opts().model);
         const backend = createBackend({
           service: serviceOfModel(model),
           cdp: cmdOpts.cdp,

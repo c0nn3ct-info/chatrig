@@ -28,7 +28,7 @@ Supported request fields: `model`, `messages`, `stream`, `tools`, and `reasoning
 
 Tool calling works both ways: `tools` are described to the model, and its calls come back as standard `tool_calls` with `finish_reason: "tool_calls"`. Send results back as `role: "tool"` messages.
 
-A request's `model` picks the provider. Each request starts a new chat there that contains the whole message list, so the client stays in charge of the conversation history. The proxy never deletes those chats; they stay in the web chat's history.
+A request's `model` picks the provider. Each request starts a new chat there that contains the whole message list, so the client stays in charge of the conversation history. On Gemini Web, ChatGPT and Claude that chat is a temporary one, which the service keeps out of the account's history (and ChatGPT out of its memory). Qwen Web has no temporary chats, so its chats stay in the history; the proxy never deletes them.
 
 Limits worth knowing:
 

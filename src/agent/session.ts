@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DEFAULT_ACCOUNT, DEFAULT_PERMISSION_MODE, defaultModelFor, inService, serviceName, serviceOfModel, SERVICES, type AgentPermissionMode, type HarnessProvider, type ThinkingSetting } from "../config.js";
+import { DEFAULT_ACCOUNT, DEFAULT_PERMISSION_MODE, defaultModelFor, inService, isProvisionalChatId, serviceName, serviceOfModel, SERVICES, type AgentPermissionMode, type HarnessProvider, type ThinkingSetting } from "../config.js";
 import { isQwenLimitReached, isQwenOverloaded, QwenApiError } from "../errors.js";
 import {
   DEFAULT_IMAGE_MODEL,
@@ -911,8 +911,12 @@ export class AgentSession {
         {
           onNotice: (text) => callbacks.onNotice?.(text),
           onResponseCreated: (info) => {
-            // Some services name the chat only once it has its first reply.
-            if (info.chatId !== chatId) this.renameOwnedChat(chatId, info.chatId);
+            // Some services name the chat only once it has its first reply; a turn from an earlier reply may
+            // continue in a branch of the chat, which the session then owns as well.
+            if (info.chatId !== chatId) {
+              if (parentId === null || isProvisionalChatId(chatId)) this.renameOwnedChat(chatId, info.chatId);
+              else this.noteChatCreated(info.chatId);
+            }
             this.chatId = info.chatId;
             this.chatModel = this.model;
             this.lastResponseId = info.responseId;

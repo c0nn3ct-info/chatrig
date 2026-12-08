@@ -292,6 +292,7 @@ export async function cloneChat(
   signal?: AbortSignal,
 ): Promise<{ id: string; title: string }> {
   const id = requireId(chatId, "chat_id");
+  if (backend.cloneChat) return backend.cloneChat(id, signal);
   const data = obj(await call(backend, "POST", `/chats/${enc(id)}/clone`, undefined, signal));
   const cloneId = str(data.id);
   if (!cloneId) throw new QwenApiError("Qwen Web did not return the cloned chat id.");

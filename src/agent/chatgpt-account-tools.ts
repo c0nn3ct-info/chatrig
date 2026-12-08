@@ -50,6 +50,21 @@ export const CHATGPT_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: "chatgpt_scheduled",
+    kind: "execute",
+    description:
+      "Manage the ChatGPT account's scheduled tasks (prompts ChatGPT runs on its own on a schedule, posting each run to the task's chat). Read: list. Changes: pause, resume, run (now), delete, by id or title. " +
+      "To create one, use chatgpt_web with tool \"work\" and a prompt such as \"Every weekday at 8:00 AM, send me ...\". Change or create tasks only when the user asks.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { enum: ["list", "pause", "resume", "run", "delete"] },
+        task: { type: "string", description: "The task's id (Automation_...) or title." },
+      },
+      required: ["action"],
+    },
+  },
+  {
     name: "chatgpt_account",
     kind: "read",
     description:
@@ -94,6 +109,7 @@ export async function executeChatGptAccountTool(
   try {
     if (name === "chatgpt_projects") return await projectsTool(args, backend, context, signal);
     if (name === "chatgpt_account") return await accountTool(args, backend, signal);
+    if (name === "chatgpt_scheduled") return await scheduledTool(args, backend, signal);
     return await chatsTool(args, backend, cwd, context, signal);
   } catch (err) {
     return { ok: false, output: `${name} failed: ${(err as Error).message}` };
@@ -119,16 +135,39 @@ async function accountTool(args: Record<string, unknown>, backend: ChatGptBacken
           `${ci.aboutUser ? `About the user: ${ci.aboutUser}\n` : ""}${ci.aboutModel ? `How to respond: ${ci.aboutModel}` : ""}`.trim(),
       };
     }
-    case "scheduled": {
-      const tasks = await backend.scheduledTasks(signal);
-      if (!tasks.length) return { ok: true, output: "No scheduled tasks. The user creates them in the ChatGPT web app." };
-      return {
-        ok: true,
-        output: tasks.map((t) => `${t.id}  ${t.title || t.prompt.slice(0, 60)}  [${t.active ? "active" : "paused"}]${t.schedule ? `  ${t.schedule}` : ""}${t.nextRunAt ? `  next ${time(t.nextRunAt)}` : ""}`).join("\n"),
-      };
-    }
+    case "scheduled":
+      return { ok: true, output: formatTasks(await backend.scheduledTasks(signal)) };
     default:
       return { ok: true, output: formatLimits(await backend.getUsageLimits(signal)) };
+  }
+}
+
+function formatTasks(tasks: Awaited<ReturnType<ChatGptBackend["scheduledTasks"]>>): string {
+  if (!tasks.length) return "No scheduled tasks. Create one with chatgpt_web tool \"work\" when the user asks.";
+  return tasks.map((t) => `${t.id}  ${t.title || t.prompt.slice(0, 60)}  [${t.state}]${t.schedule ? `  ${t.schedule}` : ""}${t.active && (t.nextRun || t.nextRunAt) ? `  next ${t.nextRun ? t.nextRun.replace("T", " ").replace(/:00(?=[+-]\d\d:\d\d$|Z$)/, "") : time(t.nextRunAt)}` : ""}${t.chatId ? `  chat ${t.chatId}` : ""}\n  ${t.prompt.slice(0, 200)}`).join("\n");
+}
+
+async function scheduledTool(args: Record<string, unknown>, backend: ChatGptBackend, signal?: AbortSignal): Promise<ToolExecutionResult> {
+  const action = String(args.action ?? "list");
+  if (action === "list") return { ok: true, output: formatTasks(await backend.scheduledTasks(signal)) };
+  const key = typeof args.task === "string" ? args.task.trim() : "";
+  if (!key) return { ok: false, output: "task (id or title) is required." };
+  switch (action) {
+    case "pause":
+    case "resume": {
+      const task = await backend.setTaskActive(key, action === "resume", signal);
+      return { ok: true, output: `${action === "pause" ? "Paused" : "Resumed"} "${task.title}".` };
+    }
+    case "run": {
+      const task = await backend.runTask(key, signal);
+      return { ok: true, output: `Started "${task.title}"; its reply appears in its chat${task.chatId ? ` (${chatgptChatUrl(task.chatId)})` : ""}.` };
+    }
+    case "delete": {
+      const task = await backend.deleteTask(key, signal);
+      return { ok: true, output: `Deleted the scheduled task "${task.title}".` };
+    }
+    default:
+      return { ok: false, output: `Unknown action "${action}".` };
   }
 }
 
