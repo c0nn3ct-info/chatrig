@@ -162,7 +162,7 @@ chatrig reads project instructions from `AGENTS.md` (and `QWEN.md`). It looks fo
 | [Qwen Web](./docs/qwen.md) | Modes, images, `ask_qwen`, projects, chat and account tools, limits, usage and cost |
 | [Gemini Web (experimental)](./docs/gemini.md) | gemini.google.com: models, notebooks, tools, sign-in, limits |
 | [ChatGPT (experimental)](./docs/chatgpt.md) | chatgpt.com: models and power, projects, tools, sign-in, limits |
-| [Claude (experimental)](./docs/claude-web.md) | claude.ai models, projects, search, artifacts and usage limits |
+| [Claude (experimental)](./docs/claude-web.md) | claude.ai: models and effort, projects, tools, sign-in, limits |
 | [Configuration](./docs/configuration.md) | Environment variables, configuration files, MCP servers, data directory |
 | [Browser and session](./docs/browser.md) | Chrome lifecycle, idle shutdown, browserless requests, headless mode, your own Chrome |
 | [Troubleshooting](./docs/troubleshooting.md) | Common errors and how to get past them |
