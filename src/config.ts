@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -134,21 +135,52 @@ function envFlag(name: EnvName): boolean {
   return /^(1|true|yes)$/i.test(envValue(name) ?? "");
 }
 
+// One agent works over both services: a backend, the work it does and the files it keeps belong to one service, and
+// the code that runs for it reads that service from the scope it runs in (inService). Outside any scope the service
+// is the one a helper daemon was started for (CHATRIG_PROVIDER, set by the process that starts it), else Qwen Web.
+const serviceScope = new AsyncLocalStorage<HarnessProvider>();
+
+/** Both web chat services, in the order chatrig offers them. */
+export const SERVICES: readonly HarnessProvider[] = ["qwen", "gemini"];
+
+/** The service of the work in hand. */
 export function currentProvider(): HarnessProvider {
+  const scoped = serviceScope.getStore();
+  if (scoped) return scoped;
   const v = envValue("CHATRIG_PROVIDER")?.toLowerCase();
   if (!v || v === "qwen") return "qwen";
   if (v === "gemini") return "gemini";
-  throw new Error(`Unknown provider "${v}": use qwen or gemini.`);
+  throw new Error(`Unknown service "${v}": qwen or gemini.`);
 }
 
-/** The command name people type for this provider. */
+/** Runs `fn`, and everything it awaits, as work of `service`. */
+export function inService<T>(service: HarnessProvider, fn: () => T): T {
+  return serviceScope.run(service, fn);
+}
+
+/** The service a model belongs to: Gemini Web's ids start with "gemini-", every other one is Qwen Web's. */
+export function serviceOfModel(model: string): HarnessProvider {
+  return /^gemini-/i.test(model.trim()) ? "gemini" : "qwen";
+}
+
+/** The service a web chat id belongs to: Gemini Web's are "c_" and hex digits, Qwen Web's are UUIDs. */
+export function serviceOfChat(chatId: string): HarnessProvider {
+  return /^c_[0-9a-f]+$/i.test(chatId.trim()) ? "gemini" : "qwen";
+}
+
+/** The one command people type. */
 export function cliName(): string {
-  return currentProvider() === "gemini" ? "gemini-web" : "chatrig";
+  return "chatrig";
 }
 
-/** The web chat service's name as people know it. */
-export function serviceName(): string {
-  return currentProvider() === "gemini" ? "Gemini Web" : "Qwen Web";
+/** A command line people can run: `chatrig <args>`. */
+export function cliCommand(args: string): string {
+  return `chatrig ${args}`;
+}
+
+/** A web chat service's name as people know it (the service in hand by default). */
+export function serviceName(service: HarnessProvider = currentProvider()): string {
+  return service === "gemini" ? "Gemini Web" : "Qwen Web";
 }
 
 function configHome(): string {
@@ -253,8 +285,16 @@ export function getChromePathOverride(): string | undefined {
   return envValue("CHATRIG_CHROME_PATH");
 }
 
+/** The model a new session starts on: CHATRIG_DEFAULT_MODEL, else Qwen Web's default. */
 export function getDefaultModelId(): string {
-  return envValue("CHATRIG_DEFAULT_MODEL") || (currentProvider() === "gemini" ? geminiDefaultModel() : "qwen3.7-plus");
+  return envValue("CHATRIG_DEFAULT_MODEL") || "qwen3.7-plus";
+}
+
+/** A service's own default model, for work that moves to it (a sub-agent, a tool, failover). */
+export function defaultModelFor(service: HarnessProvider, account?: string): string {
+  const configured = envValue("CHATRIG_DEFAULT_MODEL");
+  if (configured && serviceOfModel(configured) === service) return configured;
+  return service === "gemini" ? inService("gemini", () => geminiDefaultModel(account)) : "qwen3.7-plus";
 }
 
 /**

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { AgentSession } from "../src/agent/session.js";
 import { GeminiReplyStream, decodeReplyPayload, isCannedReply } from "../src/gemini/frames.js";
 import { geminiChatUrl, GEMINI_MODELS } from "../src/gemini/backend.js";
-import { currentProvider, getDefaultModelId, harnessRoot, isHeadlessMode } from "../src/config.js";
+import { currentProvider, defaultModelFor, getDefaultModelId, harnessRoot, inService, isHeadlessMode, serviceOfChat, serviceOfModel } from "../src/config.js";
 import { instructionFileNames } from "../src/agent/instructions.js";
 import {
   MockQwenBackend,
@@ -128,30 +128,41 @@ afterEach(() => {
   }
 });
 
-it("selects the provider from CHATRIG_PROVIDER, with its own home and default model", () => {
+it("keeps each service's home and default model, and tells a service by its model or chat id", () => {
   delete process.env.CHATRIG_HOME;
   delete process.env.CHATRIG_DEFAULT_MODEL;
   delete process.env.CHATRIG_PROVIDER;
   expect(currentProvider()).toBe("qwen");
   expect(getDefaultModelId()).toBe("qwen3.7-plus");
-  process.env.CHATRIG_PROVIDER = "gemini";
-  expect(harnessRoot()).toBe(path.join(os.homedir(), ".chatrig", "providers", "gemini"));
+  expect(inService("gemini", () => harnessRoot())).toBe(path.join(os.homedir(), ".chatrig", "providers", "gemini"));
   process.env.CHATRIG_HOME = home;
-  expect(harnessRoot()).toBe(path.join(home, "providers", "gemini"));
+  expect(harnessRoot()).toBe(home);
+  const geminiRoot = inService("gemini", () => harnessRoot());
+  expect(geminiRoot).toBe(path.join(home, "providers", "gemini"));
   // Auto without a plan reading or on a free plan; Hydrogen with Google AI Pro or Ultra.
-  expect(getDefaultModelId()).toBe("gemini-auto");
-  fs.mkdirSync(harnessRoot(), { recursive: true });
-  const cache = (type: string) => fs.writeFileSync(path.join(harnessRoot(), "limits-cache.json"), JSON.stringify({ fetchedAt: 1, limits: { plan: { name: "x", type }, pools: [], errors: [] } }));
+  expect(defaultModelFor("gemini")).toBe("gemini-auto");
+  fs.mkdirSync(geminiRoot, { recursive: true });
+  const cache = (type: string) => fs.writeFileSync(path.join(geminiRoot, "limits-cache.json"), JSON.stringify({ fetchedAt: 1, limits: { plan: { name: "x", type }, pools: [], errors: [] } }));
   cache("TIER0");
-  expect(getDefaultModelId()).toBe("gemini-auto");
+  expect(defaultModelFor("gemini")).toBe("gemini-auto");
   cache("TIER1");
-  expect(getDefaultModelId()).toBe("gemini-4-hydrogen");
+  expect(defaultModelFor("gemini")).toBe("gemini-4-hydrogen");
+  // A configured default counts for its own service only.
   process.env.CHATRIG_DEFAULT_MODEL = "gemini-4-neon";
-  expect(getDefaultModelId()).toBe("gemini-4-neon");
+  expect(defaultModelFor("gemini")).toBe("gemini-4-neon");
+  expect(defaultModelFor("qwen")).toBe("qwen3.7-plus");
   delete process.env.CHATRIG_DEFAULT_MODEL;
-  expect(instructionFileNames()).toEqual(["AGENTS.md", "GEMINI.md"]);
+  expect(serviceOfModel("gemini-4-hydrogen")).toBe("gemini");
+  expect(serviceOfModel("qwen3.7-plus")).toBe("qwen");
+  expect(serviceOfChat("c_3c651aef1e0978b3")).toBe("gemini");
+  expect(serviceOfChat("8f3a5c1e-4c1e-9a2b-3aea-e21f6c47aa01")).toBe("qwen");
+  expect(inService("gemini", () => instructionFileNames())).toEqual(["AGENTS.md", "GEMINI.md"]);
+  // A helper daemon learns its service from CHATRIG_PROVIDER.
+  process.env.CHATRIG_PROVIDER = "gemini";
+  expect(currentProvider()).toBe("gemini");
   process.env.CHATRIG_PROVIDER = "other";
-  expect(() => currentProvider()).toThrow(/Unknown provider/);
+  expect(() => currentProvider()).toThrow(/Unknown service/);
+  delete process.env.CHATRIG_PROVIDER;
 });
 
 // ---------- session behaviour with a Gemini-like backend ----------
@@ -195,7 +206,7 @@ it("owns the chat under its real id and leaves out the tools the backend cannot 
 import { chatListRequest, chatUpdateRequest, notebookWebSourceRequest, parseBatchResponse, parseChatHistory, parseChatList, parseConnectors, parseNotebookSources, parseSchedules, parseSkills, notebookTextSourceRequest, scheduleStatusRequest, scheduleUpdateRequest } from "../src/gemini/rpc.js";
 import { geminiLimitReached, parseGeminiUsage } from "../src/gemini/limits.js";
 import { toT3Quota } from "../src/qwen/limits.js";
-import { builtinToolSpecs } from "../src/agent/tools.js";
+import { builtinToolSpecs, serviceTools } from "../src/agent/tools.js";
 
 function batch(rpc: string, payload: unknown): string {
   const line = JSON.stringify([["wrb.fr", rpc, JSON.stringify(payload), null, null, null, "generic"], ["di", 120]]);
@@ -256,14 +267,16 @@ it("maps Gemini's usage windows to limits and T3 Code usage bars", () => {
   expect(geminiLimitReached(spent)).toMatch(/5-hour usage is used up/);
 });
 
-it("offers Gemini's own tools instead of Qwen Web's in a Gemini process", () => {
-  process.env.CHATRIG_PROVIDER = "gemini";
-  const names = builtinToolSpecs().map((t) => t.name);
-  expect(names).toEqual(expect.arrayContaining(["gemini_web", "ask_gemini", "gemini_chats", "gemini_account", "generate_image", "read_file"]));
-  expect(names).not.toEqual(expect.arrayContaining(["qwen_web"]));
-  expect(names.filter((n) => n.startsWith("qwen_") || n === "ask_qwen")).toEqual([]);
-  delete process.env.CHATRIG_PROVIDER;
-  expect(builtinToolSpecs().map((t) => t.name)).toContain("qwen_web");
+it("offers both services' tools in one list, each routed to its own service", () => {
+  const specs = builtinToolSpecs();
+  const names = specs.map((t) => t.name);
+  expect(names).toEqual(expect.arrayContaining(["qwen_web", "ask_qwen", "gemini_web", "ask_gemini", "gemini_chats", "qwen_chats", "generate_image", "read_file"]));
+  // One image tool, drawn by either service.
+  expect(names.filter((n) => n === "generate_image")).toHaveLength(1);
+  const image = specs.find((t) => t.name === "generate_image")!;
+  expect((image.parameters as { properties: Record<string, { enum?: string[] }> }).properties.service.enum).toEqual(["qwen", "gemini"]);
+  expect(serviceTools("gemini").has("gemini_web")).toBe(true);
+  expect(serviceTools("qwen").has("qwen_web")).toBe(true);
 });
 
 it("cleans Gemini's rendering artifacts from reply text", async () => {

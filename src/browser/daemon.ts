@@ -2,11 +2,12 @@ import { spawn } from "node:child_process";
 import net from "node:net";
 import { currentProvider, envValue, isMockBackendEnabled } from "../config.js";
 
-// The helper daemon (`chatrig quota-server`): serves Qwen Web limits to T3
-// Code and closes the harness Chrome after it has been idle.
+// The helper daemons (`chatrig quota-server`), one per service: each serves its
+// service's limits to T3 Code and closes that service's Chrome after it has been
+// idle. A backend starts its service's daemon on demand.
 
 export const DEFAULT_QUOTA_PORT = 8788;
-/** Each provider runs its own helper daemon. */
+/** Gemini Web's helper daemon. */
 export const GEMINI_QUOTA_PORT = 8789;
 
 export function quotaPort(): number {
@@ -39,10 +40,11 @@ export async function ensureHelperDaemon(): Promise<void> {
   if (await portInUse(port)) return;
   const script = process.argv[1];
   if (!script || !/cli\.(c|m)?js$/.test(script)) return;
+  // Each service has its own daemon; the child learns which one it serves from CHATRIG_PROVIDER.
   const child = spawn(process.execPath, [script, "quota-server", "--port", String(port)], {
     detached: true,
     stdio: "ignore",
-    env: process.env,
+    env: { ...process.env, CHATRIG_PROVIDER: currentProvider() },
   });
   child.unref();
 }

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { accountHome, getHarnessPaths, listAccounts, validateAccountName } from "../src/config.js";
+import { accountHome, getHarnessPaths, listAccounts, validateAccountName, inService } from "../src/config.js";
 import { AccountPool, chatRef, knownExhausted, parseChatRef } from "../src/qwen/accounts.js";
 import { deleteChats } from "../src/agent/chat-cleanup.js";
 import { AgentSession } from "../src/agent/session.js";
@@ -70,7 +70,8 @@ it("keeps the default account in the harness home and named accounts under accou
 it("addresses chats of other accounts by account and deletes each through its own backend", async () => {
   expect(chatRef("default", "c1")).toBe("c1");
   expect(chatRef("work", "c1")).toBe("work:c1");
-  expect(parseChatRef("work:c1")).toEqual({ account: "work", chatId: "c1" });
+  expect(parseChatRef("work:c1")).toEqual({ account: "work", chatId: "c1", service: "qwen" });
+  expect(parseChatRef("work:c_3c651aef1e0978b3")).toMatchObject({ account: "work", service: "gemini" });
   const main = new AccountBackend("default");
   const work = new AccountBackend("work");
   const a = await main.createChat("qwen3.7-plus");
@@ -86,15 +87,25 @@ it("addresses chats of other accounts by account and deletes each through its ow
 it("picks the next signed-in account, skipping one whose cached limits are used up", () => {
   const pool = new AccountPool(new AccountBackend("default"), {
     create: (account) => new AccountBackend(account),
-    accounts: () => ["default", "alt", "work"],
+    accounts: (service) => (service === "qwen" ? ["default", "alt", "work"] : []),
   });
-  expect(pool.next("default", "qwen4-max", new Set(["default"]))).toBe("alt");
+  const qwen = (account: string) => ({ service: "qwen" as const, account });
+  expect(pool.next(qwen("default"), "qwen4-max", new Set(["qwen:default"]))).toEqual(qwen("alt"));
   saveLimitsCache(limitsWith(100), Date.now(), "alt");
   expect(knownExhausted("alt", "qwen4-max")).toBe(true);
-  expect(pool.next("default", "qwen4-max", new Set(["default"]))).toBe("work");
-  expect(pool.next("work", "qwen4-max", new Set(["work"]))).toBe("default");
+  expect(pool.next(qwen("default"), "qwen4-max", new Set(["qwen:default"]))).toEqual(qwen("work"));
+  expect(pool.next(qwen("work"), "qwen4-max", new Set(["qwen:work"]))).toEqual(qwen("default"));
   process.env.CHATRIG_ACCOUNT_FAILOVER = "0";
-  expect(pool.next("default", "qwen4-max", new Set(["default"]))).toBeUndefined();
+  expect(pool.next(qwen("default"), "qwen4-max", new Set(["qwen:default"]))).toBeUndefined();
+});
+
+it("moves to the other web chat once every account of this one is used up", () => {
+  const pool = new AccountPool(new AccountBackend("default"), {
+    create: (account) => new AccountBackend(account),
+    accounts: (service) => (service === "qwen" ? ["default"] : ["default"]),
+  });
+  expect(pool.next({ service: "qwen", account: "default" }, "qwen3.7-plus", new Set(["qwen:default"]))).toEqual({ service: "gemini", account: "default" });
+  expect(pool.next({ service: "gemini", account: "default" }, "gemini-auto", new Set(["qwen:default", "gemini:default"]))).toBeUndefined();
 });
 
 it("continues on another account in a new chat when the account runs out of limits", async () => {
@@ -125,7 +136,8 @@ it("moves a Gemini session to another account with a model that account's plan o
   const gemini = (backend: AccountBackend) => Object.assign(backend, { provider: "gemini" as const });
   const main = gemini(new AccountBackend("default", true));
   const free = gemini(new AccountBackend("free"));
-  saveLimitsCache({ plan: { name: "Free", type: "TIER0" }, pools: [], errors: [] } as unknown as QwenUsageLimits, Date.now(), "free");
+  // Gemini's limits live in Gemini's own home.
+  inService("gemini", () => saveLimitsCache({ plan: { name: "Free", type: "TIER0" }, pools: [], errors: [] } as unknown as QwenUsageLimits, Date.now(), "free"));
   const pool = new AccountPool(main, { create: () => free, accounts: () => ["default", "free"] });
   const session = new AgentSession({ cwd, backend: main, model: "gemini-4-hydrogen", accounts: pool, mode: "full-access" });
   const notices: string[] = [];

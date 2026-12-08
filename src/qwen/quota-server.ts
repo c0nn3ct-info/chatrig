@@ -11,7 +11,7 @@ import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import { quotaPort } from "../browser/daemon.js";
 import { currentAccount, currentProvider, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, listAccounts, validateAccountName } from "../config.js";
 import { readCachedModelsSync } from "./browser-backend.js";
-import { cliName, createBrowserBackend, serviceName } from "../backends.js";
+import { cliCommand, cliName, createBrowserBackend, serviceName } from "../backends.js";
 import { DirectQwenClient, USAGE_LIMIT_REQUESTS } from "./direct-client.js";
 import { buildUsageLimits, readLimitsCache, saveLimitsCache, toT3Quota, type QwenUsageLimits } from "./limits.js";
 import { parseChatRef } from "./accounts.js";
@@ -109,7 +109,7 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
         cache = readLimitsCache(account);
       }
       if (!cache) {
-        const login = account === DEFAULT_ACCOUNT ? `${cliName()} login` : `${cliName()} --account ${account} login`;
+        const login = cliCommand(account === DEFAULT_ACCOUNT ? "login" : `--account ${account} login`);
         send(503, { error: `No ${serviceName()} limits yet for account "${account}". Run \`${login}\` and sign in.` });
         return;
       }
@@ -215,7 +215,8 @@ export async function cleanupDeletedChats(opts: {
   }
   if (backends.size === 0) return { removedSessions: removed, pending: pending.length };
   try {
-    const left = await drainPendingDeletions((account) => backends.get(account), AbortSignal.timeout(60_000));
+    // This daemon serves one service; the other service's chats wait in that service's own queue.
+    const left = await drainPendingDeletions((account, service) => (service === currentProvider() ? backends.get(account) : undefined), AbortSignal.timeout(60_000));
     return { removedSessions: removed, pending: left };
   } finally {
     for (const backend of backends.values()) await backend.close?.().catch(() => {});

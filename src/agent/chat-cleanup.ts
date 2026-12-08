@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { envValue, getHarnessPaths } from "../config.js";
-import { backendAccount, parseChatRef } from "../qwen/accounts.js";
+import { envValue, getHarnessPaths, inService, SERVICES, serviceOfChat, type HarnessProvider } from "../config.js";
+import { backendAccount, backendService, parseChatRef } from "../qwen/accounts.js";
 import type { QwenBackend } from "../qwen/protocol.js";
 import { deleteChat } from "../qwen/workspace-api.js";
 
@@ -15,12 +15,12 @@ export function isMissingChat(err: unknown): boolean {
   return /not.?found|404|does not exist|不存在/i.test((err as Error)?.message ?? "");
 }
 
-/** The backend for an account's chats, or undefined when it cannot be reached now. */
-export type ChatBackends = QwenBackend | ((account: string) => QwenBackend | undefined);
+/** The backend for an account's chats on a service, or undefined when it cannot be reached now. */
+export type ChatBackends = QwenBackend | ((account: string, service: HarnessProvider) => QwenBackend | undefined);
 
-function resolveBackend(backends: ChatBackends, account: string): QwenBackend | undefined {
-  if (typeof backends === "function") return backends(account);
-  return backendAccount(backends) === account ? backends : undefined;
+function resolveBackend(backends: ChatBackends, account: string, service: HarnessProvider): QwenBackend | undefined {
+  if (typeof backends === "function") return backends(account, service);
+  return backendAccount(backends) === account && backendService(backends) === service ? backends : undefined;
 }
 
 /**
@@ -37,8 +37,8 @@ export async function deleteChats(
   const failed: Array<{ id: string; error: string }> = [];
   const skipped: string[] = [];
   for (const ref of new Set(refs)) {
-    const { account, chatId } = parseChatRef(ref);
-    const backend = resolveBackend(backends, account);
+    const { account, chatId, service } = parseChatRef(ref);
+    const backend = resolveBackend(backends, account, service);
     if (!backend) {
       skipped.push(ref);
       continue;
@@ -97,15 +97,21 @@ export function readPendingDeletions(): string[] {
   return readQueue().map(({ id }) => id);
 }
 
-/** Best effort: never throws. */
+/** Best effort: never throws. Each service's chats wait in that service's queue, for its own helper daemon. */
 export function queueChatDeletions(ids: readonly string[]): void {
   if (ids.length === 0) return;
-  try {
-    const queue = readQueue();
-    const known = new Set(queue.map(({ id }) => id));
-    writeQueue([...queue, ...ids.filter((id) => !known.has(id)).map((id) => ({ id, attempts: 0 }))]);
-  } catch {
-    // the chats stay in the account; nothing else depends on this
+  for (const service of SERVICES) {
+    const mine = ids.filter((id) => serviceOfChat(parseChatRef(id).chatId) === service);
+    if (mine.length === 0) continue;
+    try {
+      inService(service, () => {
+        const queue = readQueue();
+        const known = new Set(queue.map(({ id }) => id));
+        writeQueue([...queue, ...mine.filter((id) => !known.has(id)).map((id) => ({ id, attempts: 0 }))]);
+      });
+    } catch {
+      // the chats stay in the account; nothing else depends on this
+    }
   }
 }
 

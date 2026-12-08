@@ -1,6 +1,8 @@
+<!-- Generated from site/content/docs by `npm run export-docs` in site/. Edit the .mdx source, not this file. -->
+
 # OpenAI-compatible proxy
 
-`chatrig serve` exposes Qwen Web as a minimal OpenAI Chat Completions API on your machine, for tools such as [Qwen Code](https://github.com/QwenLM/qwen-code) that speak that protocol.
+`chatrig serve` exposes your web chats as a minimal OpenAI Chat Completions API on your machine, for tools such as [Qwen Code](https://github.com/QwenLM/qwen-code) that speak that protocol.
 
 ```bash
 chatrig serve                     # http://127.0.0.1:8787/v1
@@ -18,15 +20,22 @@ chatrig serve --port 9000 -m qwen4-max
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /v1/models` (`/models`) | Qwen Web models |
+| `GET /v1/models` (`/models`) | The models of every signed-in provider |
 | `POST /v1/chat/completions` (`/chat/completions`) | Chat completions, streaming (`"stream": true`) or not |
 | `GET /health` | Liveness check |
 
-Supported request fields: `model`, `messages`, `stream`, `tools`, and `reasoning_effort` or `thinking` (`none`/`off` disables thinking, `auto` lets Qwen decide, anything else enables it). Other fields are ignored. Responses include token `usage` when Qwen reports it.
+Supported request fields: `model`, `messages`, `stream`, `tools`, and `reasoning_effort` or `thinking` (`auto` lets the model decide). Other fields are ignored.
 
 Tool calling works both ways: `tools` are described to the model, and its calls come back as standard `tool_calls` with `finish_reason: "tool_calls"`. Send results back as `role: "tool"` messages.
 
-Each request starts a new Qwen Web chat that contains the whole message list, so the client stays in charge of the conversation history.
+A request's `model` picks the provider. Each request starts a new chat there that contains the whole message list, so the client stays in charge of the conversation history. The proxy never deletes those chats; they stay in the web chat's history.
+
+Limits worth knowing:
+
+- Messages are text only: image parts are dropped.
+- The client runs its own tools; the proxy has no agent loop, permissions or MCP of its own.
+- Token `usage` comes back on non-streaming responses when the web chat reports it.
+- `reasoning_effort` or `thinking` set to `none`, `off`, `disabled` or `false` turns thinking off.
 
 ## Client setup
 
@@ -42,4 +51,4 @@ curl http://127.0.0.1:8787/v1/chat/completions \
   -d '{"model":"qwen3.7-plus","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-The proxy has no authentication. Anyone who can reach the port can use your Qwen account, so do not bind it to a public interface.
+The proxy has no authentication. Anyone who can reach the port can use your web chat accounts, so do not bind it to a public interface.

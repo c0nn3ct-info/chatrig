@@ -1,7 +1,7 @@
 {
   "name": "chatrig",
   "version": "0.1.0",
-  "description": "Coding agent on your web chat subscription (Qwen Web, Gemini Web): terminal UI, ACP provider for T3 Code and an OpenAI-compatible proxy, driven through your own signed-in Chrome",
+  "description": "Coding agent that works through AI web chats (Qwen Web, Gemini Web): ACP agent for T3 Code and other clients, one-shot CLI and an OpenAI-compatible proxy, driven through a Chrome profile you sign in to",
   "keywords": [
     "chatrig",
     "qwen",
@@ -31,9 +31,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "chatrig": "./bin/chatrig",
-    "qwen-web": "./bin/qwen-web",
-    "gemini-web": "./bin/gemini-web"
+    "chatrig": "./bin/chatrig"
   },
   "files": [
     "bin/",

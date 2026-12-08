@@ -1,3 +1,5 @@
+<!-- Generated from site/content/docs by `npm run export-docs` in site/. Edit the .mdx source, not this file. -->
+
 # T3 Code
 
 `chatrig acp` is an [Agent Client Protocol](https://agentclientprotocol.com/) server, so [T3 Code](https://t3.codes) can use it as a local provider.
@@ -7,19 +9,19 @@
 1. Run `chatrig login` once and sign in.
 2. In T3 Code open **Settings → Providers → Add provider → Show more → Local ACP command**.
 3. Fill in:
-   - **Display Name**: `Qwen Web`
+   - **Display Name**: `chatrig`
    - **Executable path/name**: the full path printed by `which chatrig`
    - **Arguments**: `acp`
-4. Choose **Qwen Web**, a model and, if you like, a project, a chat, the thinking mode, search, the sandbox and the permission mode.
+4. Choose **chatrig**, a model of either web chat (Qwen Web or Gemini Web) and, if you like, a project, a chat, the thinking mode, search, the sandbox and the permission mode.
 
 The same provider can also be added by editing `~/.t3/userdata/settings.json`:
 
 ```json
 {
   "providerInstances": {
-    "qwen_web": {
+    "chatrig": {
       "driver": "acpRegistry",
-      "displayName": "Qwen Web",
+      "displayName": "chatrig",
       "enabled": true,
       "config": { "source": "local", "commandPath": "/full/path/to/chatrig", "commandArgs": ["acp"] }
     }
@@ -29,25 +31,31 @@ The same provider can also be added by editing `~/.t3/userdata/settings.json`:
 
 ## Sessions
 
-- **Settings → Providers → Qwen Web → List sessions** lists your Qwen Web chats page by page (`session/list`). Importing one loads its last 10 messages, including image links.
+- **Settings → Providers → chatrig → List sessions** lists your Qwen Web chats page by page (`session/list`). Importing one loads its last 10 messages, including image links.
 - The **Chat** option and `/resume` load another web chat into the current thread; T3 then shows its last 10 messages as one message.
-- T3 restarts the ACP process before turns and reconnects with `session/load`; the harness restores the saved branch, so the conversation continues in the same web chat.
-- Deleting a thread deletes its web chats. T3 closes the ACP session the same way as on every restart, so the harness reads the thread's `deleted_at` from T3's state database (`~/.t3/userdata/statev2.sqlite`, read-only; `CHATRIG_T3_STATE_DB` to override). It then deletes the chats the thread created, including subagent chats; an existing chat that the thread only attached to is kept. The helper daemon checks once a minute for deletions it missed. This needs Node.js 22.13 or newer for `node:sqlite`.
+- T3 restarts the ACP process before turns and reconnects with `session/load`; chatrig restores the saved branch, so the conversation continues in the same web chat.
+- Deleting a thread deletes its web chats. T3 closes the ACP session the same way as on every restart, so chatrig reads the thread's `deleted_at` from T3's state database (`~/.t3/userdata/statev2.sqlite`, read-only; `CHATRIG_T3_STATE_DB` to override). It then deletes the chats the thread created, including subagent chats; an existing chat that the thread only attached to is kept. The helper daemon checks once a minute for deletions it missed. This needs Node.js 22.13 or newer for `node:sqlite`.
 - Deleting a native session from the session list uses `session/delete`, which deletes that web chat.
 
 See [Sessions and chats](./sessions.md) for turn controls.
 
 ## Usage bars
 
-T3 Code polls "HTTP quota sources" and draws their limits as usage bars next to the provider. The harness serves one from its helper daemon (`chatrig quota-server` on `127.0.0.1:8788`), which `chatrig acp` starts automatically. Add the source to `~/.t3/userdata/settings.json`:
+T3 Code polls "HTTP quota sources" and draws their limits as usage bars next to the provider. chatrig serves one per web chat from its helper daemons (`chatrig quota-server`, Qwen Web on `127.0.0.1:8788`, Gemini Web on `127.0.0.1:8789`), which `chatrig acp` starts automatically. Add both sources to `~/.t3/userdata/settings.json`:
 
 ```json
 {
   "usageLimitSources": {
-    "qwen_web": {
+    "chatrig_qwen": {
       "kind": "http",
       "label": "Qwen Web",
-      "url": "http://127.0.0.1:8788/t3/quota?instance=qwen_web",
+      "url": "http://127.0.0.1:8788/t3/quota?instance=chatrig",
+      "enabled": true
+    },
+    "chatrig_gemini": {
+      "kind": "http",
+      "label": "Gemini Web",
+      "url": "http://127.0.0.1:8789/t3/quota?instance=chatrig",
       "enabled": true
     }
   }
@@ -59,12 +67,12 @@ T3 Code polls "HTTP quota sources" and draws their limits as usage bars next to 
 Check it with:
 
 ```bash
-curl http://127.0.0.1:8788/t3/quota?instance=qwen_web
+curl http://127.0.0.1:8788/t3/quota?instance=chatrig
 ```
 
 ## Gemini Web
 
-Add a second Local ACP provider for Gemini Web: executable `bin/gemini-web` (or `chatrig` with the arguments `--provider gemini acp`), arguments `acp`, display name `Gemini Web`. Its usage bars come from the Gemini helper daemon: add an HTTP usage source with the URL `http://127.0.0.1:8789/t3/quota?instance=<provider id>`. The 5-hour window shows as a session bar and the weekly cap as a weekly bar. See [Gemini Web](./gemini.md).
+Gemini models are in the same provider's Model list once you have signed in with `chatrig login gemini`; picking one moves the conversation to Gemini Web. Gemini's usage bars come from its own helper daemon: add a second HTTP usage source for the same provider, with the URL `http://127.0.0.1:8789/t3/quota?instance=<provider id>`. The 5-hour window shows as a session bar and the weekly cap as a weekly bar. See [Gemini Web](./gemini.md).
 
 ## Tools from T3
 
@@ -74,6 +82,6 @@ ACP attachments (images, audio, binary resources) are uploaded to Qwen. In an im
 
 ## Diagnostics
 
-The harness records incoming ACP requests (method, option and value) in `~/.chatrig/logs/acp-trace.ndjson`. Prompt text is included only with `CHATRIG_TRACE_PROMPTS=1`.
+chatrig records incoming ACP requests (method, option and value) in `~/.chatrig/logs/acp-trace.ndjson`. Prompt text is included only with `CHATRIG_TRACE_PROMPTS=1`.
 
 Context usage shown by T3 comes from Qwen's token counts.

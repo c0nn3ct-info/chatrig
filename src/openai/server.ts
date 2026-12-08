@@ -2,12 +2,15 @@ import crypto from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { extractToolCalls, ToolStreamFilter } from "../agent/tool-parser.js";
-import { getDefaultModelId, type ThinkingSetting } from "../config.js";
+import { getDefaultModelId, serviceOfModel, SERVICES, type HarnessProvider, type ThinkingSetting } from "../config.js";
 import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
 import type { QwenBackend } from "../qwen/protocol.js";
 
 export interface OpenAiServerOptions {
+  /** The backend of the default model's service. */
   backend: QwenBackend;
+  /** The backend of a service, for a request whose model is the other service's; undefined when it cannot be reached. */
+  backendFor?: (service: HarnessProvider) => QwenBackend | undefined;
   host?: string;
   port?: number;
   defaultModel?: string;
@@ -160,6 +163,7 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
 
 export class OpenAiProxyServer {
   private readonly backend: QwenBackend;
+  private readonly backendFor?: (service: HarnessProvider) => QwenBackend | undefined;
   private readonly host: string;
   private readonly port: number;
   private readonly defaultModel: string;
@@ -167,9 +171,16 @@ export class OpenAiProxyServer {
 
   constructor(opts: OpenAiServerOptions) {
     this.backend = opts.backend;
+    this.backendFor = opts.backendFor;
     this.host = opts.host ?? "127.0.0.1";
     this.port = opts.port ?? 8787;
     this.defaultModel = opts.defaultModel ?? getDefaultModelId();
+  }
+
+  /** The backend of a service: the default one's, or one from backendFor. */
+  private serviceBackend(service: HarnessProvider): QwenBackend | undefined {
+    if ((this.backend.provider ?? "qwen") === service || this.backend.kind === "mock") return this.backend;
+    return this.backendFor?.(service);
   }
 
   async start(): Promise<{ host: string; port: number; baseUrl: string }> {
@@ -220,7 +231,11 @@ export class OpenAiProxyServer {
 
     if (req.method === "GET" && (url.pathname === "/v1/models" || url.pathname === "/models")) {
       try {
-        const models = (await this.backend.listModels()).filter(
+        // Both services' models: the request's model picks the service.
+        const lists = this.backend.kind === "mock"
+          ? [await this.backend.listModels()]
+          : await Promise.all(SERVICES.map((service) => this.serviceBackend(service)?.listModels().catch(() => []) ?? []));
+        const models = lists.flat().filter(
           (m) => !m.chatTypes || m.chatTypes.length === 0 || m.chatTypes.includes("t2t"),
         );
         sendJson(res, 200, {
@@ -294,8 +309,14 @@ export class OpenAiProxyServer {
       }
     });
 
+    const backend = this.serviceBackend(serviceOfModel(model));
+    if (!backend) {
+      sendJson(res, 400, { error: { message: `The model ${model} is not available: its web chat is not signed in.`, type: "invalid_request_error" } });
+      return;
+    }
+
     try {
-      const chatId = await this.backend.createChat(model);
+      const chatId = await backend.createChat(model);
 
       if (stream) {
         res.writeHead(200, {
@@ -324,7 +345,7 @@ export class OpenAiProxyServer {
         writeChunk({ role: "assistant" }, null);
 
         const filter = tools && tools.length > 0 ? new ToolStreamFilter() : null;
-        const result = await this.backend.streamTurn(
+        const result = await backend.streamTurn(
           {
             chatId,
             parentId: null,
@@ -386,7 +407,7 @@ export class OpenAiProxyServer {
         return;
       }
 
-      const result = await this.backend.streamTurn(
+      const result = await backend.streamTurn(
         {
           chatId,
           parentId: null,

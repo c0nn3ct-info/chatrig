@@ -1,10 +1,10 @@
 # AGENTS.md
 
-Guidance for AI coding agents (and humans) working in this repository. User documentation is in `README.md` and `docs/`; contribution rules are in `CONTRIBUTING.md`.
+Guidance for AI coding agents (and humans) working in this repository. User documentation is in `README.md`, `site/content/docs` (the source) and `docs/` (generated from it); contribution rules are in `CONTRIBUTING.md`.
 
 ## What this is
 
-`chatrig` is a coding agent harness for web chat services: Qwen Web (chat.qwen.ai) by default and Gemini Web (gemini.google.com, `gemini-web`). It drives a real Chrome tab over CDP (Playwright `connectOverCDP`), runs an agent loop with local tools on top of the service's chats, and serves it as an ACP server (T3 Code and other ACP clients), a one-shot CLI and an OpenAI-compatible proxy. See `docs/providers.md` for how providers fit in.
+`chatrig` is one coding agent over two web chat services, Qwen Web (chat.qwen.ai) and Gemini Web (gemini.google.com). There is one command, `chatrig`; a conversation runs on the service of its model, and tools and subagents of the other service run there in chats of their own. It drives a real Chrome tab over CDP (Playwright `connectOverCDP`), runs an agent loop with local tools on top of the service's chats, and serves it as an ACP server (T3 Code and other ACP clients), a one-shot CLI and an OpenAI-compatible proxy. See `docs/providers.md` for how providers fit in.
 
 ## Commands
 
@@ -28,8 +28,8 @@ Run all three checks before you finish; build before testing, since some tests r
 | `src/agent/*.ts` | Permissions, sandbox, background jobs, hooks, instructions, commands and skills, history state |
 | `src/qwen/protocol.ts` | `QwenBackend` interface, stream parsing, `MockQwenBackend` |
 | `src/qwen/browser-backend.ts` | Real backend: in-page `fetch` through the Qwen tab, streaming, retries, uploads |
-| `src/gemini/` | Gemini Web backend (`--provider gemini`, `gemini-web`): composer input over CDP, reply decoded from the `processSession` downstream |
-| `src/backends.ts` | Picks the backend of the provider this process runs |
+| `src/gemini/` | Gemini Web backend: composer input over CDP, reply decoded from the `processSession` downstream |
+| `src/backends.ts` | Creates a service's backend and runs its calls in that service's scope (`inService`) |
 | `src/backend/types.ts` | Provider-neutral names of the backend interface (`ChatBackend`, `TurnParams`, ...); new provider code uses these |
 | `src/qwen/direct-client.ts` | Requests from Node with the saved session (token refresh, account services, read-only chat API) |
 | `src/qwen/limits.ts`, `usage-ledger.ts`, `quota-server.ts` | Limits, usage statistics, the helper daemon (T3 usage bars, idle Chrome shutdown) |
@@ -45,7 +45,8 @@ Run all three checks before you finish; build before testing, since some tests r
 - **Secrets.** Never log or commit cookies, tokens or prompt text. Files with session data are written with mode `0600`.
 - **Gemini Web is driven through its page.** Turns are typed and sent with CDP input in a tab that one process claims at a time (window.name plus a lock file); replies are read from the network. Do not inject scripts into Gemini's page or call its generation endpoint directly; reads (chat list, history, limits) may use its batchexecute and GraphQL calls from the page.
 - **Several processes share one Chrome and one Qwen tab per account** (ACP clients, the proxy, the daemon). Avoid per-client CDP state such as `exposeBinding` or request interception on the shared tab.
+- **Two services, one agent.** Code that reads paths, limits or the browser through `src/config.ts` works for the service in scope (`inService`, `currentProvider()`). A backend made by `createBrowserBackend()` runs every call in its own service's scope; code outside a backend that needs a service passes it explicitly (`serviceName(service)`, `defaultModelFor(service)`). Sessions, jobs and checkpoints are shared; Chrome profiles, limits and statistics are per service.
 - **Accounts.** Everything tied to a Qwen sign-in (Chrome profile, `session.json`, caches, ACP sessions) takes an account and lives in `accountHome(account)`; logs, jobs, checkpoints and the usage log stay in the shared home. Code that runs for another account than the process's own (failover, the helper daemon) passes the account explicitly.
 - **T3 Code restarts `chatrig acp`** around turns and reconnects with `session/load`; keep session state in `~/.chatrig/sessions/`, not in memory only.
-- **Docs move with behavior.** Update `README.md`, `README.ru.md`, `docs/` and `CHANGELOG.md` when options or behavior change. Write `README.ru.md` in natural Russian with the same facts as `README.md`, not as a line-by-line translation. Keep the prose plain: no em dashes, no emoji in headings, no bold labels on list items.
+- **Docs move with behavior.** Update `README.md`, `README.ru.md`, the docs pages and `CHANGELOG.md` when options or behavior change. The docs source is `site/content/docs` (`<page>.mdx` in English, `<page>.ru.mdx` in Russian); `docs/` and `docs/ru/` are generated from it with `npm run export-docs` in `site/`, so never edit them by hand. Write the Russian pages and `README.ru.md` as native Russian text with the same facts as the English ones, not as a line-by-line translation. Keep the prose plain: no em dashes, no emoji in headings, no bold labels on list items.
 - **Commits** follow Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`).

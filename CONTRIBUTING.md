@@ -47,7 +47,7 @@ Live checks against chat.qwen.ai are welcome but stay manual; mention them in th
 User-facing changes need documentation in the same pull request:
 
 - `README.md` (English) and `README.ru.md` (Russian) for the overview. Write the Russian README in Russian with the same facts, not as a line-by-line translation;
-- `docs/` for details;
+- `site/content/docs` for details: `<page>.mdx` in English and `<page>.ru.mdx` in Russian, written natively. Then run `npm run export-docs` in `site/` to regenerate `docs/` and `docs/ru/`;
 - `CHANGELOG.md` under "Unreleased".
 
 ## Commits and pull requests

@@ -15,12 +15,15 @@ import { ToolStreamFilter } from "../agent/tool-parser.js";
 import { McpTools } from "./mcp.js";
 import { SessionStore, sessionsDir } from "./session-store.js";
 import { deleteChats, deletedT3Sessions, queueChatDeletions } from "../agent/chat-cleanup.js";
-import { AccountPool, backendAccount, chatRef, parseChatRef } from "../qwen/accounts.js";
+import { AccountPool, backendAccount, chatRef, parseChatRef, startingModel } from "../qwen/accounts.js";
 import { executeClientTerminal } from "./terminal.js";
 import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import {
-  currentProvider,
   DEFAULT_PERMISSION_MODE,
+  inService,
+  SERVICES,
+  serviceOfModel,
+  type HarnessProvider,
   envValue,
   getCdpUrlOverride,
   getDefaultModelId,
@@ -33,7 +36,7 @@ import {
 } from "../config.js";
 import { AuthRequiredError, isQwenOverloaded, QwenApiError, VerificationRequiredError } from "../errors.js";
 import { readCachedModelsSync } from "../qwen/browser-backend.js";
-import { cliName, createBrowserBackend, serviceName } from "../backends.js";
+import { cliCommand, cliName, createBrowserBackend, serviceName } from "../backends.js";
 import { createProject, getProject, listProjectChats, listProjects, type QwenProject } from "../qwen/workspace-api.js";
 import {
   asCompletionFile,
@@ -73,12 +76,12 @@ interface AcpSessionRecord {
   notifyChain: Promise<void>;
 }
 
-/** Built-in commands plus the user's custom commands for this workspace. */
-function availableCommands(cwd: string): acp.AvailableCommand[] {
+/** Built-in commands for the session's service plus the user's custom commands for this workspace. */
+function availableCommands(cwd: string, service: HarnessProvider): acp.AvailableCommand[] {
   const custom = loadCustomCommands(cwd)
     .filter((c) => !BUILTIN_COMMAND_NAMES.has(c.name))
     .map((c) => ({ name: c.name, description: c.description, ...(c.argumentHint ? { input: { hint: c.argumentHint } } : {}) }));
-  return [...providerCommands(), ...custom];
+  return [...providerCommands(service), ...custom];
 }
 
 const ACP_COMMANDS: acp.AvailableCommand[] = [
@@ -127,10 +130,10 @@ function makeFileTracer(file: string): (event: Record<string, unknown>) => void 
 /** Commands for Qwen Web features that other providers do not have. */
 const QWEN_ONLY_COMMANDS = new Set(["image-model", "video-model", "web-mode", "search"]);
 
-/** The slash commands of the provider this process runs, worded for its service. */
-function providerCommands(): acp.AvailableCommand[] {
-  if (currentProvider() === "qwen") return ACP_COMMANDS;
-  const service = serviceName();
+/** The slash commands of the service a session runs on, worded for it. */
+function providerCommands(provider: HarnessProvider): acp.AvailableCommand[] {
+  if (provider === "qwen") return ACP_COMMANDS;
+  const service = serviceName(provider);
   return ACP_COMMANDS
     .filter((c) => !QWEN_ONLY_COMMANDS.has(c.name))
     .map((c) => {
@@ -157,6 +160,17 @@ function redirectConsoleToStderr(): void {
   console.debug = writeErr;
 }
 
+/** A service's chat models from its cache, each saying which service it runs on. */
+function serviceModels(service: HarnessProvider): QwenModelInfo[] {
+  return inService(service, () => readCachedModelsSync().models).map((m) => ({ ...m, description: m.description ?? serviceName(service) }));
+}
+
+/** The models of both services: a service's only once one of its accounts is signed in, or when the session is on it. */
+function allModels(accounts: AccountPool, current?: HarnessProvider): QwenModelInfo[] {
+  const reachable = (service: HarnessProvider) => service === current || (accounts.canCreate && accounts.accountsOf(service).length > 0);
+  return SERVICES.filter(reachable).flatMap(serviceModels);
+}
+
 function mergeCurrentModel(models: QwenModelInfo[], currentModel: string): QwenModelInfo[] {
   if (models.some((m) => m.id === currentModel)) {
     return models;
@@ -176,11 +190,10 @@ function mergeCurrentModel(models: QwenModelInfo[], currentModel: string): QwenM
 /** Config options of Qwen Web features that other providers do not have. */
 const QWEN_ONLY_OPTIONS = new Set(["image_model", "web_mode", "video_model", "search"]);
 
-/** The session options for a provider other than Qwen Web, worded for its service. */
-function providerConfigOptions(options: acp.SessionConfigOption[]): acp.SessionConfigOption[] {
-  const service = serviceName();
+/** The session options for a session on a service other than Qwen Web, worded for it. */
+function providerConfigOptions(options: acp.SessionConfigOption[], provider: HarnessProvider): acp.SessionConfigOption[] {
+  const service = serviceName(provider);
   return options.filter((o) => !QWEN_ONLY_OPTIONS.has(o.id)).map((o) => {
-    if (o.id === "model") return { ...o, description: `${service} model` };
     if (o.id === "chat") return { ...o, description: `Continue an existing ${service} chat or start a new one` };
     if (o.id === "project") return { ...o, name: "Notebook", description: "New chats are created in this Gemini notebook and use its instructions" };
     if (o.id === "thinking" && o.type === "select") {
@@ -223,7 +236,7 @@ function buildConfigOptions(
     {
       value: session.chatId ? `new:${session.chatId}` : "",
       name: "New chat",
-      description: "Start a fresh chat.qwen.ai conversation",
+      description: `Start a fresh ${serviceName(session.service)} conversation`,
     },
   ];
   const listed = chats.slice(0, 15);
@@ -249,7 +262,7 @@ function buildConfigOptions(
     {
       id: "model",
       name: "Model",
-      description: "Qwen Web model",
+      description: "Qwen Web and Gemini Web models; one of the other service moves the conversation there",
       category: "model",
       type: "select",
       currentValue: session.model,
@@ -371,7 +384,7 @@ function buildConfigOptions(
       ],
     },
   ];
-  return currentProvider() === "qwen" ? options : providerConfigOptions(options);
+  return session.service === "qwen" ? options : providerConfigOptions(options, session.service);
 }
 
 function buildSessionModeState(currentMode: AgentPermissionMode): acp.SessionModeState {
@@ -510,19 +523,22 @@ async function maybeRefreshModelsInBackground(
   client: acp.AgentContext,
 ): Promise<void> {
   if (backend.kind === "browser") {
+    const service = backend.provider ?? "qwen";
     const cdpOverride = getCdpUrlOverride();
-    const state = readSavedBrowserState();
+    const state = inService(service, () => readSavedBrowserState());
     const target = cdpOverride ?? state?.cdpUrl;
     if (!target) return;
     const alive = await probeCdpEndpoint(target, 1000);
     if (!alive) return;
 
     try {
-      const live = await backend.listModels(false);
+      // This service's live list, beside the other service's cached one.
+      const live = (await backend.listModels(false)).map((m) => ({ ...m, description: m.description ?? serviceName(service) }));
+      const next = [...live, ...record.models.filter((m) => serviceOfModel(m.id) !== service)];
       const prevIds = record.models.map((m) => m.id).join(",");
-      const nextIds = live.map((m) => m.id).join(",");
+      const nextIds = next.map((m) => m.id).join(",");
       if (live.length > 0 && prevIds !== nextIds) {
-        record.models = live;
+        record.models = next;
         queueSessionUpdate(record, client, {
           sessionUpdate: "config_option_update",
           configOptions: buildConfigOptions(record.session, record.models, record.chats, record.projects),
@@ -555,7 +571,7 @@ async function refreshWorkspaceChoices(
   const { backend, projectId } = record.session;
   if (backend.kind === "browser") {
     // The settings probe should not launch Chrome just to fill a picker.
-    const target = getCdpUrlOverride() ?? readSavedBrowserState()?.cdpUrl;
+    const target = getCdpUrlOverride() ?? inService(record.session.service, () => readSavedBrowserState())?.cdpUrl;
     if (!target || !(await probeCdpEndpoint(target, 1_000))) return;
   }
   const canApply = () => !signal.aborted && !record.closed && projectId === record.session.projectId;
@@ -606,8 +622,20 @@ async function configureSession(
 ): Promise<void> {
   switch (configId) {
     case "model": {
-      record.session.model = val;
+      const before = record.session.service;
+      try {
+        record.session.setModel(val);
+      } catch (err) {
+        throw acp.RequestError.invalidParams({ configId, value: val }, (err as Error).message);
+      }
       record.models = mergeCurrentModel(record.models, val);
+      if (record.session.service !== before) {
+        // The chats, the projects and the commands are the new service's now.
+        record.chats = [];
+        record.projects = [];
+        await loadWorkspaceChoices(record, signal);
+        queueSessionUpdate(record, client, { sessionUpdate: "available_commands_update", availableCommands: availableCommands(record.session.cwd, record.session.service) });
+      }
       break;
     }
     case "image_model": {
@@ -761,7 +789,7 @@ async function runSlashCommand(
     record.chats = await listWorkspaceChats(record.session.backend, record.session.projectId, signal);
     publishConfig(record, client);
     return record.chats.slice(0, 20).map((chat, index) => `${index + 1}. ${chat.title} (${chat.id})`).join("\n")
-      || `No ${serviceName()} chats found.`;
+      || `No ${serviceName(record.session.service)} chats found.`;
   }
   if (command.name === "projects") {
     const backend = record.session.backend;
@@ -787,17 +815,17 @@ async function runSlashCommand(
   }
   if (command.name === "limits") {
     const backend = record.session.backend;
-    if (!backend.getUsageLimits) return `This backend cannot read ${serviceName()} limits.`;
+    if (!backend.getUsageLimits) return `This backend cannot read ${serviceName(record.session.service)} limits.`;
     try {
       return formatLimits(await backend.getUsageLimits(signal));
     } catch (err) {
-      return `Could not read ${serviceName()} limits: ${(err as Error).message}`;
+      return `Could not read ${serviceName(record.session.service)} limits: ${(err as Error).message}`;
     }
   }
   if (command.name === "compact") {
     try {
       const summary = await record.session.compactNow(signal);
-      return `Compacted. The next request starts a new ${serviceName()} chat with this summary:\n\n${summary}`;
+      return `Compacted. The next request starts a new ${serviceName(record.session.service)} chat with this summary:\n\n${summary}`;
     } catch (err) {
       return (err as Error).message;
     }
@@ -876,7 +904,7 @@ async function runSlashCommand(
     record.projects = [{ id: projectId, name: value, icon: "", instruction: "" }, ...record.projects];
     record.chats = [];
     publishConfig(record, client);
-    return `Created ${currentProvider() === "gemini" ? "Gemini notebook" : "Qwen Web project"} "${value}". The next message will start a chat in it.`;
+    return `Created ${record.session.service === "gemini" ? "Gemini notebook" : "Qwen Web project"} "${value}". The next message will start a chat in it.`;
   }
 
   const chatAction = command.name === "resume" || command.name === "new";
@@ -933,7 +961,7 @@ export function createAcpAgentApp(opts: {
     signal: AbortSignal,
     initial?: ReturnType<AgentSession["snapshot"]>,
   ): Promise<AcpSessionRecord> {
-    const models = backend.kind === "mock" ? await backend.listModels(false) : readCachedModelsSync().models;
+    const models = backend.kind === "mock" ? await backend.listModels(false) : allModels(accounts, initial ? serviceOfModel(initial.model) : backend.provider ?? "qwen");
     const model = initial?.model ?? (models.some((item) => item.id === defaultModel) ? defaultModel : models[0]?.id ?? defaultModel);
     try {
       const tools = await mcp.discover([...requestedServers, ...(opts.mcpServers ?? [])], cwd, signal, id);
@@ -961,7 +989,7 @@ export function createAcpAgentApp(opts: {
   const save = (record: AcpSessionRecord) => store.save(record.session.id, record.session.cwd, record.session.snapshot());
   /** Deletes a session's own web chats (queued for later when that fails) and its local state. */
   const removeSession = async (id: string, ownedChats: readonly string[]) => {
-    const { failed, skipped } = await deleteChats((account) => accounts.get(account), ownedChats, AbortSignal.timeout(30_000))
+    const { failed, skipped } = await deleteChats((account, service) => accounts.get(account, service), ownedChats, AbortSignal.timeout(30_000))
       .catch((err: Error) => ({ failed: ownedChats.map((chat) => ({ id: chat, error: err.message })), skipped: [] as string[] }));
     queueChatDeletions([...failed.map((chat) => chat.id), ...skipped]);
     store.remove(id);
@@ -969,7 +997,7 @@ export function createAcpAgentApp(opts: {
   };
   const ready = (record: AcpSessionRecord, client: acp.AgentContext, replay = false) => {
     setImmediate(() => {
-      queueSessionUpdate(record, client, { sessionUpdate: "available_commands_update", availableCommands: availableCommands(record.session.cwd) });
+      queueSessionUpdate(record, client, { sessionUpdate: "available_commands_update", availableCommands: availableCommands(record.session.cwd, record.session.service) });
       if (replay) replaySessionHistory(record, client);
     });
   };
@@ -1064,7 +1092,7 @@ export function createAcpAgentApp(opts: {
         },
         agentInfo: {
           name: cliName(),
-          title: `chatrig (${serviceName()})`,
+          title: "chatrig",
           version: "0.1.0",
         },
       };
@@ -1077,7 +1105,7 @@ export function createAcpAgentApp(opts: {
       try {
         if (!resume && opts.continueLatest) resume = (await backend.listChats?.())?.[0]?.id;
         if (resume) await record.session.attachChat(resume, opts.webMode);
-        else if (opts.continueLatest) throw acp.RequestError.invalidParams(undefined, `No existing ${serviceName()} chats found.`);
+        else if (opts.continueLatest) throw acp.RequestError.invalidParams(undefined, `No existing ${serviceName(record.session.service)} chats found.`);
         await loadWorkspaceChoices(record, signal);
         signal.throwIfAborted();
         save(record);
@@ -1102,7 +1130,7 @@ export function createAcpAgentApp(opts: {
       const known = new Set([...all.map(({ id }) => id), ...saved.map(({ entry }) => entry.state.chatId)]);
       const local = page === 1 ? saved.map(({ id, entry }) => ({
         sessionId: id, cwd: entry.cwd, updatedAt: entry.updatedAt,
-        title: entry.state.checkpoints[0]?.prompt ?? `New ${serviceName()} chat`,
+        title: entry.state.checkpoints[0]?.prompt ?? `New ${serviceName(serviceOfModel(entry.state.model))} chat`,
       })) : [];
       let web: QwenChatSummary[];
       try {
@@ -1468,7 +1496,7 @@ export function createAcpAgentApp(opts: {
             sessionUpdate: "agent_message_chunk",
             content: {
               type: "text",
-              text: `\n\n**${serviceName()} Login / Verification Required**\n\n${err.message}\n\nRun \`${cliName()} login\` in your terminal (or complete sign-in/verification directly in the Chrome window), then retry your message.\n`,
+              text: `\n\n**${serviceName(record.session.service)} Login / Verification Required**\n\n${err.message}\n\nRun \`${cliCommand(`login ${record.session.service}`)}\` in your terminal (or complete sign-in/verification directly in the Chrome window), then retry your message.\n`,
             },
           });
           await record.notifyChain;
@@ -1482,8 +1510,8 @@ export function createAcpAgentApp(opts: {
           content: {
             type: "text",
             text: isQwenOverloaded(err)
-              ? `\n\n**${serviceName()} is still overloaded after several retries.** Send the request again in a minute; the conversation continues from the last reply.\n`
-              : `\n\n**${serviceName()} error:** ${(err as Error).message}\n`,
+              ? `\n\n**${serviceName(record.session.service)} is still overloaded after several retries.** Send the request again in a minute; the conversation continues from the last reply.\n`
+              : `\n\n**${serviceName(record.session.service)} error:** ${(err as Error).message}\n`,
           },
         });
         await record.notifyChain;
@@ -1515,15 +1543,17 @@ export async function runAcpServer(
   },
 ): Promise<void> {
   redirectConsoleToStderr();
-  // Feeds T3 Code's usage bars and closes idle Chrome; never blocks startup.
-  void ensureHelperDaemon().catch(() => {});
+  // Feed T3 Code's usage bars and close idle Chrome, one daemon per service; never block startup.
+  for (const service of SERVICES) void inService(service, () => ensureHelperDaemon()).catch(() => {});
 
+  // Sessions start on the default model, or on the other service when only that one is signed in.
+  const defaultModel = isMockBackendEnabled() ? opts?.defaultModel : startingModel(opts?.defaultModel ?? getDefaultModelId());
   const backend: QwenBackend = isMockBackendEnabled()
     ? new MockQwenBackend()
-    : createBrowserBackend({ cdpUrl: opts?.cdpUrl, headless: opts?.headless });
+    : createBrowserBackend({ service: serviceOfModel(defaultModel ?? getDefaultModelId()), cdpUrl: opts?.cdpUrl, headless: opts?.headless });
 
   const accounts = new AccountPool(backend, backend.kind === "browser"
-    ? { create: (account) => createBrowserBackend({ account, headless: opts?.headless }) }
+    ? { create: (account, service) => createBrowserBackend({ service, account, headless: opts?.headless }) }
     : {});
   const mcp = new McpTools();
   const persistent = backend.kind === "browser" || envValue("CHATRIG_HOME");
@@ -1531,7 +1561,7 @@ export async function runAcpServer(
   const trace = persistent ? makeFileTracer(path.join(getHarnessPaths().logsDir, "acp-trace.ndjson")) : undefined;
   const checkpointRoot = persistent ? path.join(getHarnessPaths().home, "checkpoints") : undefined;
   const jobsDir = persistent ? path.join(getHarnessPaths().home, "jobs") : undefined;
-  const app = createAcpAgentApp({ ...opts, backend, accounts, mcp, store, trace, checkpointRoot, jobsDir, cleanupDeletedT3Threads: backend.kind === "browser" });
+  const app = createAcpAgentApp({ ...opts, defaultModel: defaultModel ?? opts?.defaultModel, backend, accounts, mcp, store, trace, checkpointRoot, jobsDir, cleanupDeletedT3Threads: backend.kind === "browser" });
 
   const stdoutWeb = Writable.toWeb(process.stdout) as unknown as WritableStream<Uint8Array>;
   const stdinWeb = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>;

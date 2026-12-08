@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DEFAULT_ACCOUNT, DEFAULT_PERMISSION_MODE, type AgentPermissionMode, type ThinkingSetting } from "../config.js";
+import { DEFAULT_ACCOUNT, DEFAULT_PERMISSION_MODE, defaultModelFor, inService, serviceName, serviceOfModel, SERVICES, type AgentPermissionMode, type HarnessProvider, type ThinkingSetting } from "../config.js";
 import { isQwenLimitReached, isQwenOverloaded, QwenApiError } from "../errors.js";
 import {
   DEFAULT_IMAGE_MODEL,
@@ -15,7 +15,7 @@ import { DEFAULT_VIDEO_MODEL, WEB_MODES, type VideoModel, type WebMode } from ".
 import { buildAgentSystemPreamble, buildToolFollowUpMessage, toolsForMode } from "./prompt.js";
 import { cloneChat } from "../qwen/workspace-api.js";
 import { deleteChats } from "./chat-cleanup.js";
-import { AccountPool, backendAccount, chatRef } from "../qwen/accounts.js";
+import { AccountPool, backendAccount, backendService, chatRef, seatId } from "../qwen/accounts.js";
 import { readLimitsCache } from "../qwen/limits.js";
 import { geminiModelForPlan } from "../gemini/models.js";
 import {
@@ -38,6 +38,7 @@ import {
   getToolSpec,
   isWorkspacePath,
   resolvePathInCwd,
+  serviceTools,
   type ExternalTool,
   type PlanEntry,
   type ToolKind,
@@ -142,10 +143,15 @@ const COMPACT_PROMPT = [
 /** Messages loaded and shown when an existing web chat is resumed. */
 export const RESUME_HISTORY_MESSAGES = 10;
 
+/** A service's default thinking: Gemini's "enabled" means the High level, which uses up limits fast, so it keeps the account's setting. */
+function defaultThinking(service: HarnessProvider): ThinkingSetting {
+  return service === "gemini" ? "auto" : "enabled";
+}
+
 export class AgentSession {
   readonly id: string;
   readonly cwd: string;
-  /** Changes only when the session continues on another account (account failover). */
+  /** Changes when the session continues on another account or service (failover, or a model of the other service). */
   backend: QwenBackend;
 
   model: string;
@@ -200,8 +206,7 @@ export class AgentSession {
     this.backend = opts.backend;
     this.accounts = opts.accounts;
     this.model = opts.model;
-    // Gemini's "enabled" means the High level, which uses up limits fast: keep the account's setting.
-    this.thinking = opts.thinking ?? (opts.backend.provider === "gemini" ? "auto" : "enabled");
+    this.thinking = opts.thinking ?? defaultThinking(backendService(opts.backend));
     this.autoSearch = opts.autoSearch ?? false;
     this.mode = opts.mode ?? DEFAULT_PERMISSION_MODE;
     this.maxSteps = opts.maxSteps ?? 40;
@@ -281,10 +286,11 @@ export class AgentSession {
     this.transcript = [...state.transcript];
     this.checkpoints = [...state.checkpoints];
     this.ownedChatIds = [...(state.ownedChatIds ?? [])];
-    // A session that continued on another account keeps working there.
+    // A session that continued on another account or service keeps working there; its model says which service.
     const account = state.account ?? DEFAULT_ACCOUNT;
-    if (account !== this.account) {
-      const backend = this.accounts?.get(account);
+    const service = serviceOfModel(state.model);
+    if (account !== this.account || service !== this.service) {
+      const backend = this.accounts?.get(account, service);
       if (backend) this.backend = backend;
     }
     // Model-facing tools may be different after a reconnect.
@@ -497,9 +503,31 @@ export class AgentSession {
     return { messages: page.messages, hasMore: Boolean(page.olderCursor) };
   }
 
-  /** The Qwen account this session's requests go to. */
+  /** The account this session's requests go to. */
   get account(): string {
     return backendAccount(this.backend);
+  }
+
+  /** The web chat service this session's lead agent runs on. */
+  get service(): HarnessProvider {
+    return backendService(this.backend);
+  }
+
+  /**
+   * Changes the model. A model of the other service moves the conversation there: a new chat on that service,
+   * opened with a summary of this one, as account failover does. Throws when that service cannot be reached.
+   */
+  setModel(model: string): void {
+    const service = serviceOfModel(model);
+    if (service !== this.service) {
+      const backend = this.backendFor(this.account, service) ?? this.backendFor(DEFAULT_ACCOUNT, service);
+      if (!backend) throw new Error(`${serviceName(service)} is not available in this session.`);
+      const from = this.service;
+      this.continueOnAccount(backend);
+      // Each service has its own default thinking; a session still on the old one takes the new one's.
+      if (this.thinking === defaultThinking(from)) this.thinking = defaultThinking(service);
+    }
+    this.model = model;
   }
 
   private noteChatCreated(chatId: string): void {
@@ -524,7 +552,7 @@ export class AgentSession {
    * already gone count as deleted.
    */
   async deleteOwnedChats(signal?: AbortSignal): Promise<{ deleted: string[]; failed: Array<{ id: string; error: string }>; skipped: string[] }> {
-    const result = await deleteChats((account) => this.backendFor(account), this.ownedChatIds, signal);
+    const result = await deleteChats((account, service) => this.backendFor(account, service), this.ownedChatIds, signal);
     this.ownedChatIds = this.ownedChatIds.filter((id) => !result.deleted.includes(id));
     return result;
   }
@@ -551,9 +579,18 @@ export class AgentSession {
     this.initializedPreamble = false;
   }
 
-  /** Built-in tools left out of the tool list: those the backend cannot serve, plus `extra`. */
+  /**
+   * Built-in tools left out of the tool list: those the backend cannot serve, the tools of a service this session
+   * cannot reach (no signed-in account of it), plus `extra`.
+   */
   private excludedTools(extra: string[]): Set<string> {
-    return new Set([...(this.backend.excludedTools ?? []), ...extra]);
+    const out = new Set([...(this.backend.excludedTools ?? []), ...extra]);
+    for (const service of SERVICES) {
+      if (service === this.service) continue;
+      const reachable = Boolean(this.accounts?.canCreate) && this.accounts!.accountsOf(service).length > 0;
+      if (!reachable) for (const name of serviceTools(service)) out.add(name);
+    }
+    return out;
   }
 
   /** The web address of a chat on this session's service. */
@@ -572,8 +609,13 @@ export class AgentSession {
     const mode: AgentPermissionMode = task.access === "full" && this.mode !== "plan" ? this.mode : "plan";
     const available = this.subagentToolNames(task.access);
     const tools = task.tools?.filter((t) => available.includes(t));
+    // A sub-agent may run on the other service: its model says which.
+    const model = task.model ?? this.model;
+    const service = serviceOfModel(model);
+    const backend = service === this.service ? this.backend : this.backendFor(this.account, service) ?? this.backendFor(DEFAULT_ACCOUNT, service);
+    if (!backend) throw new Error(`${model} runs on ${serviceName(service)}, which is not available in this session.`);
     const child = new AgentSession({
-      cwd: this.cwd, backend: this.backend, model: task.model ?? this.model, thinking: task.thinking ?? this.thinking, mode,
+      cwd: this.cwd, backend, model, thinking: task.thinking ?? (service === this.service ? this.thinking : defaultThinking(service)), mode,
       maxSteps: Math.min(this.maxSteps, 25), projectId: this.projectId, sandbox: this.sandbox,
       jobsDir: this.jobsDir, subagent: true, tools: [...this.externalTools.values()], accounts: this.accounts,
       subagentContext: { instructions: task.instructions, skills: task.skills, tools, system: task.system },
@@ -705,7 +747,8 @@ export class AgentSession {
   }
 
   formatContextReplayPrompt(nextMessage: string): string {
-    const preamble = buildAgentSystemPreamble(
+    // The service's own instruction file (QWEN.md or GEMINI.md) joins AGENTS.md.
+    const preamble = inService(this.service, () => buildAgentSystemPreamble(
       this.cwd, this.mode, [...this.externalTools.values()], this.excludedTools(this.isSubagent ? ["agent"] : []),
       this.subagentContext && {
         instructions: this.subagentContext.instructions,
@@ -713,7 +756,7 @@ export class AgentSession {
         allowedTools: this.allowedTools,
         system: this.subagentContext.system,
       },
-    );
+    ));
     if (this.transcript.length === 0) {
       return `${preamble}\n\n${nextMessage}`;
     }
@@ -739,8 +782,8 @@ export class AgentSession {
     ].join("\n");
   }
 
-  private backendFor(account: string): QwenBackend | undefined {
-    return account === this.account ? this.backend : this.accounts?.get(account);
+  private backendFor(account: string, service: HarnessProvider = this.service): QwenBackend | undefined {
+    return account === this.account && service === this.service ? this.backend : this.accounts?.get(account, service);
   }
 
   /**
@@ -760,24 +803,33 @@ export class AgentSession {
         return await this.ensureChatAndStream(messageText, callbacks, signal, files);
       } catch (err) {
         if (!isQwenLimitReached(err) || signal?.aborted || !this.accounts) throw err;
-        tried.add(this.account);
-        const next = this.accounts.next(this.account, this.model, tried);
-        const backend = next ? this.accounts.get(next) : undefined;
+        const from = { service: this.service, account: this.account };
+        tried.add(seatId(from));
+        const next = this.accounts.next(from, this.model, tried);
+        const backend = next ? this.accounts.get(next.account, next.service) : undefined;
         if (!next || !backend) throw err;
-        const from = this.account;
+        // Never the same seat twice in one turn, whatever the backend there reports itself as.
+        tried.add(seatId(next));
         this.continueOnAccount(backend);
         let modelNote = "";
-        if (backend.provider === "gemini") {
+        if (next.service !== from.service) {
+          // The other service has its own models and thinking levels.
+          const model = defaultModelFor(next.service, next.account);
+          modelNote = ` It continues with ${model}.`;
+          if (this.thinking === defaultThinking(from.service)) this.thinking = defaultThinking(next.service);
+          this.model = model;
+        } else if (next.service === "gemini") {
           // The next account's plan may not offer the model (a free plan has only Auto).
-          const fitted = geminiModelForPlan(this.model, readLimitsCache(next)?.limits.plan?.type);
+          const fitted = geminiModelForPlan(this.model, inService("gemini", () => readLimitsCache(next.account))?.limits.plan?.type);
           if (fitted !== this.model) {
             modelNote = ` Its plan does not offer ${this.model}; continuing with ${fitted}.`;
             this.model = fitted;
           }
         }
+        const where = next.service === from.service ? `account "${next.account}"` : `${serviceName(next.service)}${next.account === DEFAULT_ACCOUNT ? "" : ` (account "${next.account}")`}`;
         callbacks.onNotice?.(
-          `Account "${from}" has used up its ${backend.provider === "gemini" ? "Gemini Web" : "Qwen Web"} limit (${(err as Error).message.replace(/^.*?:\s*/, "")}). ` +
-            `Continuing in a new chat on account "${next}" with a summary of this conversation.${modelNote}`,
+          `Account "${from.account}" has used up its ${serviceName(from.service)} limit (${(err as Error).message.replace(/^.*?:\s*/, "")}). ` +
+            `Continuing in a new chat on ${where} with a summary of this conversation.${modelNote}`,
         );
         // Files were uploaded to the first account's storage; the summary carries the context.
         files = undefined;
@@ -1138,7 +1190,7 @@ export class AgentSession {
         }
         const meta = externalTool
           ? { title: externalTool.title, kind: externalTool.kind, locations: undefined }
-          : describeToolCall(call.name, call.arguments, this.cwd);
+          : describeToolCall(call.name, call.arguments, this.cwd, this.service);
         const editsFile = !externalTool && (call.name === "write_file" || call.name === "edit_file");
         const targetPath = editsFile && typeof call.arguments.path === "string"
           ? resolvePathInCwd(this.cwd, call.arguments.path)
@@ -1211,6 +1263,7 @@ export class AgentSession {
         } else {
           execRes = await executeBuiltinTool(call.name, call.arguments, this.cwd, signal, {
             backend: this.backend,
+            backendFor: (service) => this.backendFor(this.account, service) ?? this.backendFor(DEFAULT_ACCOUNT, service),
             model: this.model,
             imageModel: this.imageModel,
             chatId: this.chatId,

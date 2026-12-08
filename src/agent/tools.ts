@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { currentProvider, getDefaultModelId } from "../config.js";
+import { currentProvider, getDefaultModelId, defaultModelFor, serviceName, type HarnessProvider } from "../config.js";
 import { executeGeminiAccountTool, GEMINI_ACCOUNT_TOOL_SPECS } from "./gemini-account-tools.js";
 import {
   asCompletionFile,
@@ -47,6 +47,8 @@ export interface ToolExecutionResult {
 
 export interface ToolExecutionContext {
   backend?: QwenBackend;
+  /** The backend of a service, for a tool of the other service than the session's (gemini_web from a Qwen Web chat). */
+  backendFor?: (service: HarnessProvider) => QwenBackend | undefined;
   model?: string;
   imageModel?: string;
   chatId?: string;
@@ -187,7 +189,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
     name: "agent",
     kind: "think",
     description:
-      "Delegate self-contained sub-tasks to sub-agents. Each runs in its own Qwen Web chat and returns only its final report, " +
+      "Delegate self-contained sub-tasks to sub-agents. Each runs in its own web chat, on the service of its model (Qwen Web or Gemini Web), and returns only its final report, " +
       "which keeps this conversation short. Several tasks run in parallel (up to 3 at a time). " +
       "You decide exactly what each sub-agent sees: it gets the tool-call protocol, the tools it may call and the context you pass, nothing else. " +
       "By default that is only the task text: no AGENTS.md, no skills, none of this conversation. " +
@@ -228,7 +230,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
           },
         },
         access: { enum: ["read_only", "full"], description: "Default for tasks; read_only if omitted." },
-        model: { type: "string", description: "Default Qwen model for the sub-agents (the current model if omitted)." },
+        model: { type: "string", description: "Default model for the sub-agents, of either service: a Qwen Web model such as qwen3.7-plus, or a Gemini Web model such as gemini-4-hydrogen (the current model if omitted). Pick the service that suits the task: Gemini for Google Search grounding and long documents, Qwen when its limits are fuller." },
         thinking: { enum: ["enabled", "auto", "disabled"], description: "Default thinking setting for the sub-agents." },
         dry_run: { type: "boolean", description: "Return the exact first message of each sub-agent instead of running them." },
       },
@@ -298,11 +300,12 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
     name: "generate_image",
     kind: "execute",
     description:
-      "Create a NEW image or an edited copy with Qwen Web image models (never use it just to view an image; use read_file) inside the CURRENT chat.qwen.ai conversation (no new chat is created), then download it to a local file. Use for pictures, illustrations, diagrams, mockups, and for editing existing images (pass them via images). Returns local file paths and source URLs. Takes up to a few minutes.",
+      "Create a NEW image or an edited copy with a web chat's image generation (never use it just to view an image; use read_file), then download it to a local file. service picks who draws it: qwen (Qwen Web image models, chosen with model) or gemini (Gemini's image generation); by default the service this conversation runs on, in its current chat. The other service draws in a chat of its own. Use for pictures, illustrations, diagrams, mockups, and for editing existing images (pass them via images). Returns local file paths and source URLs. Takes up to a few minutes.",
     parameters: {
       type: "object",
       properties: {
         prompt: { type: "string", description: "Detailed image description or edit instruction (any language)." },
+        service: { enum: ["qwen", "gemini"], description: "Which web chat draws it (default: the one this conversation runs on)." },
         size: {
           type: "string",
           description:
@@ -310,18 +313,18 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
         },
         model: {
           type: "string",
-          description: `Image model id: ${IMAGE_MODELS.map((m) => m.id).join(", ")} (default ${DEFAULT_IMAGE_MODEL}).`,
+          description: `Qwen Web image model id: ${IMAGE_MODELS.map((m) => m.id).join(", ")} (default ${DEFAULT_IMAGE_MODEL}). Gemini picks its own.`,
         },
         images: {
           type: "array",
           items: { type: "string" },
           description:
-            "Input images to edit: local file paths or http(s) URLs. They are uploaded to Qwen Web and attached to the turn (image_edit mode).",
+            "Input images to edit: local file paths or http(s) URLs. They are uploaded to the web chat and attached to the turn.",
         },
         path: {
           type: "string",
           description:
-            "Local directory or .png file path to save into (defaults to qwen-images/ inside cwd).",
+            "Local directory or .png file path to save into (defaults to qwen-images/ or gemini-images/ inside cwd).",
         },
       },
       required: ["prompt"],
@@ -370,7 +373,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
     name: "browser",
     kind: "execute",
     description:
-      "Drive a test browser tab (Chrome, separate from the Qwen tab) to check a web app, e.g. a local dev server. " +
+      "Drive a test browser tab (Chrome, separate from the web chat tabs) to check a web app, e.g. a local dev server. " +
       "Actions: open {url}, snapshot (numbered interactive elements, page text, console errors), click {ref|selector|target_text}, " +
       "type {ref|selector, text, submit}, press {key}, wait_for {target_text|ms}, back, screenshot {full_page} (attached so you can see it), close. " +
       "Every action returns a fresh snapshot; refs change after each snapshot.",
@@ -465,47 +468,53 @@ const GEMINI_TOOL_SPECS: ToolSpec[] = [
   },
 ];
 
-const GEMINI_IMAGE_SPEC: ToolSpec = {
-  name: "generate_image",
-  kind: "execute",
-  description:
-    "Create a NEW image or an edited copy with Gemini's image generation (never use it just to view an image; use read_file) inside the current chat, then download it to a local file. Use for pictures, illustrations, diagrams, mockups, and for editing existing images (pass them via images). Returns local file paths. Takes up to a minute or two.",
-  parameters: {
-    type: "object",
-    properties: {
-      prompt: { type: "string", description: "Detailed image description or edit instruction (any language)." },
-      size: { type: "string", description: "Aspect ratio such as 1:1, 3:4, 4:3, 16:9, 9:16 (optional)." },
-      images: { type: "array", items: { type: "string" }, description: "Input images to edit: local file paths or http(s) URLs." },
-      path: { type: "string", description: "Local directory or .png file path to save into (defaults to gemini-images/ inside cwd)." },
-    },
-    required: ["prompt"],
-  },
-};
-
-/** The name of the web chat service this process runs. */
-function serviceLabel(): string {
-  return currentProvider() === "gemini" ? "Gemini Web" : "Qwen Web";
+/** The name of the web chat service a backend drives. */
+function serviceLabel(backend?: QwenBackend): string {
+  return serviceName(backend?.provider ?? "qwen");
 }
 
-let geminiSpecs: ToolSpec[] | undefined;
+/** Tools that belong to one service: they always run there, whichever service the conversation is on. */
+const GEMINI_ONLY_TOOLS = new Set(["gemini_web", "ask_gemini", ...GEMINI_ACCOUNT_TOOL_SPECS.map((t) => t.name)]);
 
-/** The built-in tools of the provider this process runs. */
+/** The names of the tools that belong to a service. */
+export function serviceTools(service: HarnessProvider): ReadonlySet<string> {
+  return service === "gemini" ? GEMINI_ONLY_TOOLS : QWEN_ONLY_TOOLS;
+}
+
+/** The service a call of a tool runs on: its own for a service's tools, the one asked for an image, else none. */
+function toolService(name: string, args: Record<string, unknown>): HarnessProvider | undefined {
+  if (QWEN_ONLY_TOOLS.has(name)) return "qwen";
+  if (GEMINI_ONLY_TOOLS.has(name)) return "gemini";
+  if (name === "generate_image" && (args.service === "qwen" || args.service === "gemini")) return args.service;
+  return undefined;
+}
+
+/**
+ * The context for a tool of another service than the conversation's: that service's backend, no chat of its own
+ * (the tool opens one), and its default model. The conversation's chat is not advanced.
+ */
+function contextOn(service: HarnessProvider, context: ToolExecutionContext | undefined): ToolExecutionContext | { error: string } {
+  if (!context?.backend || (context.backend.provider ?? "qwen") === service) return context ?? {};
+  const backend = context.backendFor?.(service);
+  if (!backend) return { error: `${serviceName(service)} is not available: sign in with \`chatrig login ${service}\`.` };
+  return {
+    ...context,
+    backend,
+    model: defaultModelFor(service, (backend as { account?: string }).account),
+    imageModel: service === "qwen" ? context.imageModel : undefined,
+    chatId: undefined,
+    parentId: null,
+    projectId: undefined,
+    onWebTurn: undefined,
+  };
+}
+
+/** Every built-in tool: the local ones and both services' own. */
 export function builtinToolSpecs(): ToolSpec[] {
-  if (currentProvider() !== "gemini") return BUILTIN_TOOL_SPECS;
-  geminiSpecs ??= [
-    ...BUILTIN_TOOL_SPECS
-      .filter((t) => !QWEN_ONLY_TOOLS.has(t.name))
-      .map((t) => (t.name === "generate_image"
-        ? GEMINI_IMAGE_SPEC
-        // The shared tools' wording, names and parameter notes, for Gemini.
-        : JSON.parse(JSON.stringify(t)
-          .replace(/Qwen Web/g, "Gemini Web").replace(/chat\.qwen\.ai/g, "gemini.google.com").replace(/\bQwen\b/g, "Gemini")
-          .replace(/qwen_web/g, "gemini_web").replace(/ask_qwen/g, "ask_gemini").replace(/QWEN\.md/g, "GEMINI.md")) as ToolSpec)),
-    ...GEMINI_TOOL_SPECS,
-    ...GEMINI_ACCOUNT_TOOL_SPECS,
-  ];
-  return geminiSpecs;
+  return ALL_TOOL_SPECS;
 }
+
+const ALL_TOOL_SPECS: ToolSpec[] = [...BUILTIN_TOOL_SPECS, ...GEMINI_TOOL_SPECS, ...GEMINI_ACCOUNT_TOOL_SPECS];
 
 export function getToolSpec(name: string): ToolSpec | undefined {
   return builtinToolSpecs().find((t) => t.name === name);
@@ -544,7 +553,8 @@ export function isWorkspacePath(cwd: string, target: string): boolean {
   }
 }
 
-export function describeToolCall(name: string, args: Record<string, unknown>, cwd: string): {
+/** A tool call's title, kind and files for the client; `service` is the conversation's, where uploads go. */
+export function describeToolCall(name: string, args: Record<string, unknown>, cwd: string, service: HarnessProvider = "qwen"): {
   title: string;
   kind: ToolKind;
   locations?: ToolLocation[];
@@ -562,7 +572,7 @@ export function describeToolCall(name: string, args: Record<string, unknown>, cw
       // Images and documents are uploaded to Qwen Web, which is not a local read.
       if (resolved && VIEWABLE_MIME_BY_EXT[path.extname(resolved).toLowerCase()]) {
         return {
-          title: `Upload ${path.basename(resolved)} to ${serviceLabel()}`,
+          title: `Upload ${path.basename(resolved)} to ${serviceName(service)}`,
           kind: "execute",
           locations: [{ path: resolved }],
         };
@@ -682,7 +692,7 @@ async function attachFileForViewing(
   }
   const backend = context?.backend;
   if (!backend?.uploadFile) {
-    return { ok: false, output: `Error: viewing a ${kind} requires the ${serviceLabel()} backend: ${absPath}` };
+    return { ok: false, output: `Error: viewing a ${kind} requires a web chat backend: ${absPath}` };
   }
   const uploaded = await backend.uploadFile({
     name: path.basename(absPath), mime, data: fs.readFileSync(absPath), signal,
@@ -1131,7 +1141,7 @@ async function browserTool(
   context?: ToolExecutionContext,
 ): Promise<ToolExecutionResult> {
   const backend = context?.backend;
-  if (!backend?.browserAction) return { ok: false, output: `The browser tool needs the ${serviceLabel()} browser backend.` };
+  if (!backend?.browserAction) return { ok: false, output: `The browser tool needs the ${serviceLabel(backend)} browser backend.` };
   try {
     const result = await backend.browserAction(context?.browserKey ?? "default", args, signal);
     let shot = "";
@@ -1393,7 +1403,7 @@ async function generateImageTool(
 
   const imageModel =
     typeof args.model === "string" && args.model.trim() ? args.model.trim() : context?.imageModel ?? DEFAULT_IMAGE_MODEL;
-  const chatModel = context?.model ?? getDefaultModelId();
+  const chatModel = context?.model ?? defaultModelFor(backend.provider ?? "qwen");
   const combined = combineWithTimeout(signal, 300_000);
 
   try {
@@ -1406,10 +1416,7 @@ async function generateImageTool(
     const chatType = files.length > 0 ? "image_edit" : "t2i";
     const reuseSessionChat = Boolean(context?.chatId);
     let chatId = context?.chatId;
-    if (!chatId) {
-      chatId = await backend.createChat(chatModel, "t2i", context?.projectId);
-      context?.onChatCreated?.(chatId);
-    }
+    if (!chatId) chatId = await backend.createChat(chatModel, backend.provider === "gemini" ? "t2t" : "t2i", context?.projectId);
     let advancedResponseId: string | undefined;
     const res = await backend.streamTurn(
       {
@@ -1438,6 +1445,8 @@ async function generateImageTool(
     if (reuseSessionChat && res.responseId && res.responseId !== advancedResponseId) {
       context?.onWebTurn?.(res.responseId);
     }
+    // A chat of its own belongs to the session, under the id the service gave it.
+    if (!reuseSessionChat) context?.onChatCreated?.(res.chatId || chatId);
     if (res.aborted || combined.aborted) {
       return { ok: false, output: "Image generation cancelled or timed out (300s)." };
     }
@@ -1593,18 +1602,21 @@ async function geminiWebTool(
   if (answer && !taskChat) return { ok: false, output: "Error: answering a task needs 'chat' (the task's chat id)." };
   if (!prompt && !answer) return { ok: false, output: "Error: 'prompt' is required." };
   const backend = context?.backend;
-  if (!backend || backend.provider !== "gemini" || !context.chatId) {
-    return { ok: false, output: "gemini_web needs an active Gemini Web chat." };
+  if (!backend || backend.provider !== "gemini") {
+    return { ok: false, output: "gemini_web needs Gemini Web: sign in with `chatrig login gemini`." };
   }
   const long = tool === "video" || tool === "music" || tool === "task";
+  // From a conversation on Qwen Web the tool runs in a Gemini chat of its own.
+  const ownChat = !context.chatId;
+  const chatId = context.chatId ?? (await backend.createChat(context.model ?? defaultModelFor("gemini"), "t2t"));
   const combined = combineWithTimeout(signal, tool === "deep_research" ? 70 * 60_000 : long ? 30 * 60_000 : 300_000);
   try {
     const files = await collectInputImages(cwd, args.images, backend, combined);
     let advanced: string | undefined;
     const res = await backend.streamTurn({
-      chatId: context.chatId,
-      parentId: context.parentId ?? null,
-      model: context.model ?? getDefaultModelId(),
+      chatId,
+      parentId: ownChat ? null : context.parentId ?? null,
+      model: context.model ?? defaultModelFor("gemini"),
       content: answer || prompt,
       thinking: "auto",
       autoSearch: tool === "search",
@@ -1619,7 +1631,7 @@ async function geminiWebTool(
     }, combined);
     if (res.responseId && res.responseId !== advanced) context.onWebTurn?.(res.responseId);
     // Tools such as video run in a chat of their own; it belongs to this session.
-    if (res.chatId && res.chatId !== context.chatId) context.onChatCreated?.(res.chatId);
+    if (ownChat || (res.chatId && res.chatId !== context.chatId)) context.onChatCreated?.(res.chatId || chatId);
     if (res.aborted || combined.aborted) {
       return { ok: false, output: `gemini_web ${tool} was cancelled or timed out.` };
     }
@@ -1647,7 +1659,7 @@ async function geminiWebTool(
         }
       }
     }
-    lines.push("", `[chat: ${chatLink(backend, res.chatId || context.chatId)}]`);
+    lines.push("", `[chat: ${chatLink(backend, res.chatId || chatId)}]`);
     return { ok: true, output: lines.join("\n"), locations: locations.length ? locations : undefined };
   } catch (err) {
     return { ok: false, output: `gemini_web ${tool} failed: ${(err as Error).message}` };
@@ -1664,8 +1676,8 @@ async function runWebTool(
   const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
   if (!prompt) return { ok: false, output: "Error: 'prompt' is required." };
   const backend = context?.backend;
-  if (!backend || !context.chatId) {
-    return { ok: false, output: "qwen_web needs an active Qwen Web chat." };
+  if (!backend || (backend.provider ?? "qwen") !== "qwen") {
+    return { ok: false, output: "qwen_web needs Qwen Web: sign in with `chatrig login qwen`." };
   }
   if (args.images !== undefined && (!Array.isArray(args.images) || args.images.some((image) =>
     typeof image !== "string" || /^https?:\/\//i.test(image.trim())
@@ -1682,10 +1694,15 @@ async function runWebTool(
     return { ok: false, output: "Unsupported video aspect ratio." };
   }
   const files = await collectInputImages(cwd, args.images, backend, signal);
+  // From a conversation on Gemini Web the mode runs in a Qwen chat of its own.
+  const ownChat = !context.chatId;
+  const model = context.model ?? defaultModelFor("qwen");
+  const chatId = context.chatId ?? (await backend.createChat(model, WEB_MODES[mode].chatType));
+  if (ownChat) context.onChatCreated?.(chatId);
   const res = await backend.streamTurn({
-    chatId: context.chatId,
-    parentId: context.parentId ?? null,
-    model: context.model ?? getDefaultModelId(),
+    chatId,
+    parentId: ownChat ? null : context.parentId ?? null,
+    model,
     content: prompt,
     thinking: "auto",
     autoSearch: mode === "search" || mode.startsWith("deep_research"),
@@ -1700,7 +1717,7 @@ async function runWebTool(
   if (res.responseId) context.onWebTurn?.(res.responseId);
   if (res.aborted || signal?.aborted) return { ok: false, output: "Qwen Web task cancelled." };
   const output = [res.answer, ...(res.images ?? [])].filter(Boolean).join("\n").slice(0, 40_000);
-  const link = `Open result on Qwen Web: https://chat.qwen.ai/c/${context.chatId}`;
+  const link = `Open result on Qwen Web: https://chat.qwen.ai/c/${res.chatId || chatId}`;
   return { ok: true, output: output ? `${output}\n\n${link}` : link };
 }
 
@@ -1727,6 +1744,13 @@ export async function executeBuiltinTool(
   signal?: AbortSignal,
   context?: ToolExecutionContext,
 ): Promise<ToolExecutionResult> {
+  // A tool of a service runs there, from a conversation on either service.
+  const service = toolService(name, args);
+  if (service) {
+    const routed = contextOn(service, context);
+    if ("error" in routed) return { ok: false, output: routed.error };
+    context = routed;
+  }
   try {
     switch (name) {
       case "read_file":

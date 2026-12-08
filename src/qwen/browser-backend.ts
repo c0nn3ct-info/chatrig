@@ -180,6 +180,7 @@ async function markQwenTab(page: Page): Promise<void> {
 
 export class BrowserQwenBackend implements QwenBackend {
   readonly kind = "browser" as const;
+  readonly provider = "qwen" as const;
 
   private readonly cdpUrl?: string;
   private readonly headless?: boolean;

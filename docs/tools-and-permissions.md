@@ -1,3 +1,5 @@
+<!-- Generated from site/content/docs by `npm run export-docs` in site/. Edit the .mdx source, not this file. -->
+
 # Tools and permissions
 
 ## Local tools
@@ -15,7 +17,7 @@
 
 Qwen Web tools (`qwen_web`, `generate_image`, `ask_qwen`) are described in [Qwen Web modes](./web-modes.md), and project, chat and account tools (`qwen_projects`, `qwen_chats`, `qwen_account`) in [Projects and account](./qwen-account.md). MCP tools from T3 Code or `--mcp-config` are available too ([Configuration](./configuration.md#mcp-servers)).
 
-When the ACP client provides a terminal, shell commands run in it.
+When the ACP client provides a terminal, foreground shell commands run in it; background jobs always run inside chatrig.
 
 ### Images and documents
 
@@ -23,29 +25,29 @@ When the ACP client provides a terminal, shell commands run in it.
 
 ### Project instructions
 
-The harness reads `AGENTS.md` and `QWEN.md` from the repository root down to the working directory, plus the shared `~/.config/chatrig/AGENTS.md`. Deeper files come later and take precedence.
+chatrig reads `AGENTS.md` and `QWEN.md` from the repository root down to the working directory, plus the shared `~/.config/chatrig/AGENTS.md`. Deeper files come later and take precedence.
 
 ### Background jobs
 
-`bash` with `background: true` starts a server, watcher or long build and returns an id right away. `bash_output` returns new output and the status; `bash_kill` stops the job. Jobs survive restarts of the harness.
+`bash` with `background: true` starts a server, watcher or long build and returns an id right away. `bash_output` returns new output and the status; `bash_kill` stops the job. Jobs survive restarts of chatrig.
 
 ### Shell sandbox
 
-`--sandbox workspace`, the **Sandbox** option or `/sandbox workspace` let commands write only to the project, temporary directories and tool caches. `workspace-offline` also blocks network access except localhost. macOS uses Seatbelt (`sandbox-exec`), Linux uses bubblewrap (`bwrap`).
+`--sandbox workspace`, the **Sandbox** option or `/sandbox workspace` let shell commands write only to the project, temporary directories and tool caches. `workspace-offline` also cuts shell commands off the network: on macOS (Seatbelt, `sandbox-exec`) loopback stays reachable, on Linux (bubblewrap, `bwrap`) the command gets a network namespace of its own. The sandbox covers the `bash` tool only, not hooks, MCP servers or the agent's other tools.
 
 ### `web_fetch`
 
-Reads a URL as text or JSON. Pages built with JavaScript are rendered in a separate Chrome tab. Each domain needs approval once.
+Reads a URL as text or JSON. Pages built with JavaScript are rendered in a separate Chrome tab. Each fetch asks for approval unless a saved rule allows it; choosing **Always allow** saves a rule for that hostname.
 
 ### `browser`
 
-Controls a separate test tab: open a URL, list interactive elements with numbers, click, type, press keys, wait, go back and take screenshots the model can see. Snapshots include console errors, which makes it useful for checking a local dev server. The tab uses the harness Chrome profile, so actions need approval.
+Controls a separate test tab: open a URL, list interactive elements with numbers, click, type, press keys, wait, go back and take screenshots the model can see. Snapshots include console errors, which makes it useful for checking a local dev server. The tab uses chatrig's Chrome profile, so actions need approval.
 
 ### Subagents
 
 `agent` runs up to six subtasks in separate web chats, three at a time, and returns only their reports. Subagents are read-only by default; `access: "full"` gives them the permissions of the current mode.
 
-The lead agent decides what each subagent sees. The harness adds the tool-call protocol and the list of tools the subagent may call, and nothing else unless the task asks for it: no `AGENTS.md`, no skills, none of the conversation. A task is either a string (the whole message) or an object:
+The lead agent decides what each subagent sees. chatrig adds the tool-call protocol and the list of tools the subagent may call, and nothing else unless the task asks for it: no `AGENTS.md`, no skills, none of the conversation. A task is either a string (the whole message) or an object:
 
 | Field | Meaning |
 | --- | --- |
@@ -81,10 +83,10 @@ Hooks use the common matcher-based agent format and are read from `~/.config/cha
 ```
 
 - Events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`.
-- The hook receives the event as JSON on stdin. Exit code 2 blocks the action and its stderr is passed to the agent. JSON on stdout can carry a decision: `{"decision": "block", "reason": "..."}`.
-- Matchers accept harness tool names and the common aliases used by other agents (`Bash`, `Edit`, `Write`, `Read`, …).
+- The hook receives the event as JSON on stdin. Exit code 2 blocks the action and its stderr is passed to the agent. JSON on stdout can carry a decision: `{"decision": "block", "reason": "..."}` blocks it, `{"decision": "approve"}` lets it run without asking (see [How a tool call is decided](#how-a-tool-call-is-decided)).
+- Matchers accept chatrig's tool names and the common aliases used by other agents (`Bash`, `Edit`, `Write`, `Read`, …).
 
-Project hooks run commands from the repository. Enable them only in projects you trust.
+Project hooks run commands from the repository, in every permission mode and outside the shell sandbox. Enable them only in projects you trust.
 
 ## Permission modes
 
@@ -92,10 +94,25 @@ See [Terminal and CLI](./terminal.md#permission-modes) for `approval-required`, 
 
 ## Saved rules
 
-**Always allow** writes a rule to the project's `.chatrig/permissions.json`, so later sessions do not ask again. You can also write rules by hand there or in the shared `~/.config/chatrig/permissions.json`:
+**Always allow** and **Always reject** write a rule to the project's `.chatrig/permissions.json`, so later sessions do not ask again. You can also write rules by hand there or in the shared `~/.config/chatrig/permissions.json`:
 
 ```json
 { "allow": ["bash(npm test*)", "web_fetch(docs.python.org)"], "deny": ["bash(rm -rf*)"] }
 ```
 
 A rule is a tool name, optionally with a pattern: the command for `bash`, the path for file tools, the domain for `web_fetch`. Deny rules apply in every mode, including `full-access`, and win over allow rules.
+
+## How a tool call is decided
+
+The first step that settles a call decides it:
+
+1. A `PreToolUse` hook may block the call, or approve it. An approved call runs, unless a deny rule matches it or the mode is `plan`; then the steps below decide.
+2. `agent` and `update_plan` run.
+3. A matching deny rule refuses the call, in every mode.
+4. In `plan`, reading and searching inside the project run, `web_fetch` goes on to the steps below, and everything else is refused.
+5. In `full-access`, the call runs.
+6. Reading and searching inside the project run; so do edits inside the project in `auto-accept-edits`.
+7. A matching allow rule runs the call.
+8. Otherwise chatrig asks you. **Always allow** and **Always reject** also save the answer as a rule.
+
+Once the tool has run, the `PostToolUse` hooks run.

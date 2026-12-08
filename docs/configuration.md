@@ -1,22 +1,27 @@
+<!-- Generated from site/content/docs by `npm run export-docs` in site/. Edit the .mdx source, not this file. -->
+
 # Configuration
 
 ## Environment variables
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `CHATRIG_HOME` | `~/.chatrig` | Data directory (Chrome profile, sessions, logs, caches); Gemini Web uses `providers/gemini` inside it |
+| `CHATRIG_HOME` | `~/.chatrig` | Data directory (Chrome profile, sessions, logs, caches); Gemini Web keeps its own in `providers/gemini` inside it |
 | `CHATRIG_ACCOUNT` | `default` | Qwen account to work in (same as `--account`); see [Several accounts](./accounts.md) |
 | `CHATRIG_ACCOUNT_FAILOVER` | `1` | `0` stops sessions from continuing on another account when this one runs out of limits (same as `--no-account-failover`) |
 | `CHATRIG_CHROME_PATH` | auto-detected | Chrome, Chromium or Brave executable |
-| `CHATRIG_CDP_URL` | | Use an already running Chrome (same as `--cdp`); it is never closed by the harness |
+| `CHATRIG_CDP_URL` | | Use an already running Chrome (same as `--cdp`); it is never closed by chatrig |
 | `CHATRIG_HEADLESS` | `0` (Gemini Web: `1`) | Run Chrome without a window (same as `--headless`); headless Chrome presents itself as the same Chrome with a window |
-| `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Default chat model |
+| `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Default chat model (Gemini Web picks one by the account's plan; see [Gemini Web](./gemini.md#models-and-thinking)) |
 | `CHATRIG_MCP_CONFIG` | | MCP server list (same as `--mcp-config`) |
-| `CHATRIG_QUOTA_PORT` | `8788` | Port of the helper daemon; `0` disables it |
+| `CHATRIG_QUOTA_PORT` | `8788` (Gemini Web: `8789`) | Port of the helper daemon; `0` disables it |
 | `CHATRIG_BROWSER_IDLE_MINUTES` | `10` (Gemini Web: `60`) | Close Chrome after this many idle minutes; `0` keeps it open |
 | `CHATRIG_T3_STATE_DB` | `~/.t3/userdata/statev2.sqlite` | T3 Code state database, read to find deleted threads ([T3 Code](./t3-code.md#sessions)) |
 | `CHATRIG_TRACE_PROMPTS` | `0` | Include prompt text in the ACP trace log |
 | `CHATRIG_MOCK_BACKEND` | `0` | Use a scripted mock instead of Qwen Web (tests and development) |
+| `GEMINI_MAX_TABS` | `3` | Gemini Web: tabs one process may use for turns at once |
+| `GEMINI_SHOW_WINDOW` | `0` | Gemini Web: `1` keeps Chrome's window on screen, for debugging |
+| `GEMINI_DEBUG_FRAMES` | | Gemini Web: a file that receives a summary of every reply frame (it contains reply text) |
 | `XDG_CONFIG_HOME` | `~/.config` | Location of the `chatrig/` configuration directory |
 
 ## Configuration files
@@ -36,7 +41,7 @@ User-wide files live in `~/.config/chatrig/`, project files in `.chatrig/` at th
 In T3 Code, MCP servers come from T3. Elsewhere, pass a file with `--mcp-config` or `CHATRIG_MCP_CONFIG`:
 
 ```bash
-chatrig --mcp-config ~/.config/chatrig/mcp.json chat
+chatrig --mcp-config ~/.config/chatrig/mcp.json acp
 ```
 
 The file is a JSON array of servers in the ACP format; stdio, Streamable HTTP and SSE are supported:
@@ -54,7 +59,7 @@ The file is a JSON array of servers in the ACP format; stdio, Streamable HTTP an
 
 ## Data directory
 
-Everything the harness stores is in `~/.chatrig/` (mode `0700`):
+Everything chatrig stores is in `~/.chatrig/` (mode `0700`):
 
 | Path | Contents |
 | --- | --- |
