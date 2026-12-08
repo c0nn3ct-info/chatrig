@@ -267,14 +267,14 @@ it("maps Gemini's usage windows to limits and T3 Code usage bars", () => {
   expect(geminiLimitReached(spent)).toMatch(/5-hour usage is used up/);
 });
 
-it("offers both services' tools in one list, each routed to its own service", () => {
+it("offers every service's tools in one list, each routed to its own service", () => {
   const specs = builtinToolSpecs();
   const names = specs.map((t) => t.name);
   expect(names).toEqual(expect.arrayContaining(["qwen_web", "ask_qwen", "gemini_web", "ask_gemini", "gemini_chats", "qwen_chats", "generate_image", "read_file"]));
-  // One image tool, drawn by either service.
+  // One image tool, drawn by any service.
   expect(names.filter((n) => n === "generate_image")).toHaveLength(1);
   const image = specs.find((t) => t.name === "generate_image")!;
-  expect((image.parameters as { properties: Record<string, { enum?: string[] }> }).properties.service.enum).toEqual(["qwen", "gemini"]);
+  expect((image.parameters as { properties: Record<string, { enum?: string[] }> }).properties.service.enum).toEqual(["qwen", "gemini", "chatgpt"]);
   expect(serviceTools("gemini").has("gemini_web")).toBe(true);
   expect(serviceTools("qwen").has("qwen_web")).toBe(true);
 });

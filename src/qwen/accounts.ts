@@ -26,9 +26,9 @@ export function accountFailoverEnabled(): boolean {
 
 /** Accounts with a saved sign-in, in listAccounts() order. */
 export function signedInAccounts(): string[] {
-  // Gemini Web keeps no browserless session; its usage windows are only readable
-  // (and cached) while the account is signed in.
-  if (currentProvider() === "gemini") return listAccounts().filter((account) => Boolean(readLimitsCache(account)));
+  // Gemini Web and ChatGPT keep no browserless session; their usage windows are only
+  // readable (and cached) while the account is signed in.
+  if (currentProvider() !== "qwen") return listAccounts().filter((account) => Boolean(readLimitsCache(account)));
   return listAccounts().filter((account) => readSessionSnapshot(account)?.cookies.some((c) => c.name === "refresh_token"));
 }
 
@@ -38,7 +38,7 @@ export function signedInAccountsOf(service: HarnessProvider): string[] {
 }
 
 /**
- * The model to start on: `preferred`, unless no account of its service is signed in while one of the other service
+ * The model to start on: `preferred`, unless no account of its service is signed in while one of another service
  * is; then that service's default model.
  */
 export function startingModel(preferred: string): string {
@@ -80,9 +80,9 @@ export interface Seat {
 const seatKey = (service: HarnessProvider, account: string) => `${service}:${account}`;
 
 /**
- * The backends one agent can reach: every signed-in account of both services, each created on first use. A session
+ * The backends one agent can reach: every signed-in account of every service, each created on first use. A session
  * runs on one of them and moves to another when its account runs out of limits (accounts of the same service first,
- * then the other service), when its model changes to the other service's, or for a tool or sub-agent of the other
+ * then another service), when its model changes to another service's, or for a tool or sub-agent of another
  * service.
  */
 export class AccountPool {
@@ -101,7 +101,7 @@ export class AccountPool {
     this.backends.set(seatKey(backendService(primary), backendAccount(primary)), primary);
   }
 
-  /** Whether this pool can reach accounts other than the primary (and so the other service). */
+  /** Whether this pool can reach accounts other than the primary (and so other services). */
   get canCreate(): boolean {
     return Boolean(this.opts.create);
   }
@@ -128,7 +128,7 @@ export class AccountPool {
 
   /**
    * Where to continue after `current` ran out of limits: the next account of the same service that can serve
-   * `model`, else the first signed-in account of the other service. Seats in `tried` ("service:account") are skipped.
+   * `model`, else the first signed-in account of another service. Seats in `tried` ("service:account") are skipped.
    */
   next(current: Seat, model: string, tried: ReadonlySet<string>): Seat | undefined {
     if (!this.failover) return undefined;
@@ -170,7 +170,8 @@ export function chatRef(account: string, chatId: string): string {
 
 /** A chat ref's account and chat; the service follows from the chat id (serviceOfChat). */
 export function parseChatRef(ref: string): { account: string; chatId: string; service: HarnessProvider } {
-  const i = ref.indexOf(":");
+  // Gemini's provisional ids ("new:<uuid>") have a colon of their own; they belong to the default account.
+  const i = ref.startsWith("new:") ? -1 : ref.indexOf(":");
   const { account, chatId } = i > 0 ? { account: ref.slice(0, i), chatId: ref.slice(i + 1) } : { account: DEFAULT_ACCOUNT, chatId: ref };
   return { account, chatId, service: serviceOfChat(chatId) };
 }

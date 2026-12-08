@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { currentProvider, getDefaultModelId, defaultModelFor, serviceName, type HarnessProvider } from "../config.js";
 import { executeGeminiAccountTool, GEMINI_ACCOUNT_TOOL_SPECS } from "./gemini-account-tools.js";
+import { CHATGPT_ACCOUNT_TOOL_SPECS, executeChatGptAccountTool } from "./chatgpt-account-tools.js";
 import {
   asCompletionFile,
   DEFAULT_IMAGE_MODEL,
@@ -47,7 +48,7 @@ export interface ToolExecutionResult {
 
 export interface ToolExecutionContext {
   backend?: QwenBackend;
-  /** The backend of a service, for a tool of the other service than the session's (gemini_web from a Qwen Web chat). */
+  /** The backend of a service, for a tool of another service than the session's (gemini_web from a Qwen Web chat). */
   backendFor?: (service: HarnessProvider) => QwenBackend | undefined;
   model?: string;
   imageModel?: string;
@@ -300,12 +301,12 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
     name: "generate_image",
     kind: "execute",
     description:
-      "Create a NEW image or an edited copy with a web chat's image generation (never use it just to view an image; use read_file), then download it to a local file. service picks who draws it: qwen (Qwen Web image models, chosen with model) or gemini (Gemini's image generation); by default the service this conversation runs on, in its current chat. The other service draws in a chat of its own. Use for pictures, illustrations, diagrams, mockups, and for editing existing images (pass them via images). Returns local file paths and source URLs. Takes up to a few minutes.",
+      "Create a NEW image or an edited copy with a web chat's image generation (never use it just to view an image; use read_file), then download it to a local file. service picks who draws it: qwen (Qwen Web image models, chosen with model), gemini (Gemini's image generation) or chatgpt (ChatGPT's image generation); by default the service this conversation runs on, in its current chat. Another service draws in a chat of its own. Use for pictures, illustrations, diagrams, mockups, and for editing existing images (pass them via images). Returns local file paths and source URLs. Takes up to a few minutes.",
     parameters: {
       type: "object",
       properties: {
         prompt: { type: "string", description: "Detailed image description or edit instruction (any language)." },
-        service: { enum: ["qwen", "gemini"], description: "Which web chat draws it (default: the one this conversation runs on)." },
+        service: { enum: ["qwen", "gemini", "chatgpt"], description: "Which web chat draws it (default: the one this conversation runs on)." },
         size: {
           type: "string",
           description:
@@ -313,7 +314,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
         },
         model: {
           type: "string",
-          description: `Qwen Web image model id: ${IMAGE_MODELS.map((m) => m.id).join(", ")} (default ${DEFAULT_IMAGE_MODEL}). Gemini picks its own.`,
+          description: `Qwen Web image model id: ${IMAGE_MODELS.map((m) => m.id).join(", ")} (default ${DEFAULT_IMAGE_MODEL}). Gemini and ChatGPT pick their own.`,
         },
         images: {
           type: "array",
@@ -324,7 +325,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
         path: {
           type: "string",
           description:
-            "Local directory or .png file path to save into (defaults to qwen-images/ or gemini-images/ inside cwd).",
+            "Local directory or .png file path to save into (defaults to qwen-images/, gemini-images/ or chatgpt-images/ inside cwd).",
         },
       },
       required: ["prompt"],
@@ -468,6 +469,51 @@ const GEMINI_TOOL_SPECS: ToolSpec[] = [
   },
 ];
 
+/** Tools of the ChatGPT web app that chatgpt_web can switch on. */
+export const CHATGPT_WEB_TOOL_NAMES = ["search", "deep_research", "study"] as const;
+
+const CHATGPT_TOOL_SPECS: ToolSpec[] = [
+  {
+    name: "chatgpt_web",
+    kind: "execute",
+    description:
+      "Run a ChatGPT web app tool: search (web search with sources), deep_research (a multi-step web research report with sources; takes minutes, up to an hour; ChatGPT may first ask what to focus on: answer with the same tool, its chat and your answer as prompt), study (step-by-step tutoring). " +
+      "Files ChatGPT makes in its own sandbox and links in the reply are downloaded. From a conversation on another service the tool runs in a ChatGPT chat of its own. For local workspace actions use the local tools.",
+    parameters: {
+      type: "object",
+      properties: {
+        tool: { enum: [...CHATGPT_WEB_TOOL_NAMES] },
+        prompt: { type: "string" },
+        images: { type: "array", items: { type: "string" }, description: "Local images or files to attach." },
+        chat: { type: "string", description: "Continue in this ChatGPT chat (id or link), e.g. to answer deep research's questions." },
+        path: { type: "string", description: "Local directory for files ChatGPT returns (defaults to chatgpt-files/ inside cwd)." },
+      },
+      required: ["tool", "prompt"],
+    },
+  },
+  {
+    name: "ask_chatgpt",
+    kind: "execute",
+    description:
+      "Ask another ChatGPT instance in a fresh temporary chat and get its text answer. Use for a second opinion, translation, summarization, or any sub-task that does not need local tools. The sub-chat has no access to your workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "Full question or task for the other ChatGPT instance." },
+        prompts: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 8,
+          description: "Several independent questions; each runs in its own sub-chat. Use instead of repeated ask_chatgpt calls.",
+        },
+        model: { type: "string", description: "ChatGPT model id, e.g. gpt-6.2 (defaults to the current session model on ChatGPT, else gpt-6.2)." },
+        thinking: { type: "string", description: "enabled (High) | auto (Medium) | disabled (Instant); default auto." },
+      },
+      required: [],
+    },
+  },
+];
+
 /** The name of the web chat service a backend drives. */
 function serviceLabel(backend?: QwenBackend): string {
   return serviceName(backend?.provider ?? "qwen");
@@ -475,17 +521,19 @@ function serviceLabel(backend?: QwenBackend): string {
 
 /** Tools that belong to one service: they always run there, whichever service the conversation is on. */
 const GEMINI_ONLY_TOOLS = new Set(["gemini_web", "ask_gemini", ...GEMINI_ACCOUNT_TOOL_SPECS.map((t) => t.name)]);
+const CHATGPT_ONLY_TOOLS = new Set(["chatgpt_web", "ask_chatgpt", ...CHATGPT_ACCOUNT_TOOL_SPECS.map((t) => t.name)]);
 
 /** The names of the tools that belong to a service. */
 export function serviceTools(service: HarnessProvider): ReadonlySet<string> {
-  return service === "gemini" ? GEMINI_ONLY_TOOLS : QWEN_ONLY_TOOLS;
+  return service === "gemini" ? GEMINI_ONLY_TOOLS : service === "chatgpt" ? CHATGPT_ONLY_TOOLS : QWEN_ONLY_TOOLS;
 }
 
 /** The service a call of a tool runs on: its own for a service's tools, the one asked for an image, else none. */
 function toolService(name: string, args: Record<string, unknown>): HarnessProvider | undefined {
   if (QWEN_ONLY_TOOLS.has(name)) return "qwen";
   if (GEMINI_ONLY_TOOLS.has(name)) return "gemini";
-  if (name === "generate_image" && (args.service === "qwen" || args.service === "gemini")) return args.service;
+  if (CHATGPT_ONLY_TOOLS.has(name)) return "chatgpt";
+  if (name === "generate_image" && (args.service === "qwen" || args.service === "gemini" || args.service === "chatgpt")) return args.service;
   return undefined;
 }
 
@@ -509,12 +557,12 @@ function contextOn(service: HarnessProvider, context: ToolExecutionContext | und
   };
 }
 
-/** Every built-in tool: the local ones and both services' own. */
+/** Every built-in tool: the local ones and each service's own. */
 export function builtinToolSpecs(): ToolSpec[] {
   return ALL_TOOL_SPECS;
 }
 
-const ALL_TOOL_SPECS: ToolSpec[] = [...BUILTIN_TOOL_SPECS, ...GEMINI_TOOL_SPECS, ...GEMINI_ACCOUNT_TOOL_SPECS];
+const ALL_TOOL_SPECS: ToolSpec[] = [...BUILTIN_TOOL_SPECS, ...GEMINI_TOOL_SPECS, ...GEMINI_ACCOUNT_TOOL_SPECS, ...CHATGPT_TOOL_SPECS, ...CHATGPT_ACCOUNT_TOOL_SPECS];
 
 export function getToolSpec(name: string): ToolSpec | undefined {
   return builtinToolSpecs().find((t) => t.name === name);
@@ -1409,14 +1457,14 @@ async function generateImageTool(
   try {
     const files = await collectInputImages(cwd, args.images, backend, combined);
     const requestedSize = typeof args.size === "string" && args.size.trim() ? args.size.trim() : undefined;
-    // Gemini takes the aspect ratio as part of the prompt, and only when asked for.
-    const imageSize = backend.provider === "gemini"
+    // Gemini and ChatGPT take the aspect ratio as part of the prompt, and only when asked for.
+    const imageSize = backend.provider === "gemini" || backend.provider === "chatgpt"
       ? requestedSize ?? ""
       : resolveImageSize(imageModel, requestedSize, files.length > 0);
     const chatType = files.length > 0 ? "image_edit" : "t2i";
     const reuseSessionChat = Boolean(context?.chatId);
     let chatId = context?.chatId;
-    if (!chatId) chatId = await backend.createChat(chatModel, backend.provider === "gemini" ? "t2t" : "t2i", context?.projectId);
+    if (!chatId) chatId = await backend.createChat(chatModel, (backend.provider ?? "qwen") === "qwen" ? "t2i" : "t2t", context?.projectId);
     let advancedResponseId: string | undefined;
     const res = await backend.streamTurn(
       {
@@ -1458,13 +1506,13 @@ async function generateImageTool(
 
     const rawPath = typeof args.path === "string" ? args.path.trim() : "";
     const looksLikeFile = /\.(png|jpe?g|webp)$/i.test(rawPath);
-    const defaultDir = backend.provider === "gemini" ? "gemini-images" : "qwen-images";
+    const defaultDir = `${backend.provider ?? "qwen"}-images`;
     const targetDir = rawPath && !looksLikeFile ? resolvePathInCwd(cwd, rawPath) : path.join(cwd, defaultDir);
     const stamp = Date.now();
     const locations: ToolLocation[] = [];
     const lines: string[] = [
-      backend.provider === "gemini"
-        ? `${files.length > 0 ? "Edited" : "Generated"} ${urls.length} image(s) with Gemini${files.length > 0 ? ` from ${files.length} input image(s)` : ""}.`
+      backend.provider === "gemini" || backend.provider === "chatgpt"
+        ? `${files.length > 0 ? "Edited" : "Generated"} ${urls.length} image(s) with ${backend.provider === "gemini" ? "Gemini" : "ChatGPT"}${files.length > 0 ? ` from ${files.length} input image(s)` : ""}.`
         : `${files.length > 0 ? "Edited" : "Generated"} ${urls.length} image(s) with ${imageModel} (size ${imageSize}${files.length > 0 ? `, ${files.length} input image(s)` : ""}).`,
       `Chat: ${chatLink(backend, res.chatId || chatId)}`,
     ];
@@ -1533,9 +1581,9 @@ async function askQwenTool(
   const askOne = async (prompt: string): Promise<ToolExecutionResult> => {
     try {
       const chatId = await backend.createChat(model, "t2t", projectId);
-      // A one-off question goes into a temporary chat where the service has them (Gemini):
+      // A one-off question goes into a temporary chat where the service has them (Gemini, ChatGPT):
       // it stays out of the history and needs no cleanup.
-      const temporary = backend.provider === "gemini";
+      const temporary = backend.provider === "gemini" || backend.provider === "chatgpt";
       if (!temporary) context?.onChatCreated?.(chatId);
       const res = await backend.streamTurn(
         { chatId, parentId: null, model, content: prompt, thinking, autoSearch: false, temporary },
@@ -1666,6 +1714,95 @@ async function geminiWebTool(
   }
 }
 
+/** chatgpt_web: one of the ChatGPT web app's tools for a turn of the current chat (or of a chat of its own). */
+async function chatgptWebTool(
+  cwd: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  context?: ToolExecutionContext,
+): Promise<ToolExecutionResult> {
+  const tool = String(args.tool ?? "");
+  if (!(CHATGPT_WEB_TOOL_NAMES as readonly string[]).includes(tool)) {
+    return { ok: false, output: `Error: tool must be one of ${CHATGPT_WEB_TOOL_NAMES.join(", ")}.` };
+  }
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (!prompt) return { ok: false, output: "Error: 'prompt' is required." };
+  const backend = context?.backend;
+  if (!backend || backend.provider !== "chatgpt") {
+    return { ok: false, output: "chatgpt_web needs ChatGPT: sign in with `chatrig login chatgpt`." };
+  }
+  const given = typeof args.chat === "string" ? args.chat.trim() : "";
+  const model = context.model ?? defaultModelFor("chatgpt");
+  // A given chat (answering deep research's questions), else this conversation's chat, else one of its own.
+  const ownChat = !given && !context.chatId;
+  const chatId = given || context.chatId || (await backend.createChat(model, "t2t", context.projectId));
+  const long = tool === "deep_research";
+  const combined = combineWithTimeout(signal, long ? 70 * 60_000 : 20 * 60_000);
+  try {
+    const files = await collectInputImages(cwd, args.images, backend, combined);
+    let advanced: string | undefined;
+    const sameChat = !given || given === context.chatId;
+    const res = await backend.streamTurn({
+      chatId,
+      parentId: ownChat || !sameChat ? null : context.parentId ?? null,
+      model,
+      content: prompt,
+      thinking: "auto",
+      autoSearch: tool === "search",
+      webTool: tool,
+      files: files.length ? files : undefined,
+    }, {
+      onResponseCreated: ({ responseId }) => {
+        advanced = responseId;
+        if (sameChat) context.onWebTurn?.(responseId);
+      },
+    }, combined);
+    if (sameChat && res.responseId && res.responseId !== advanced) context.onWebTurn?.(res.responseId);
+    if (ownChat || (sameChat && res.chatId && res.chatId !== context.chatId)) context.onChatCreated?.(res.chatId || chatId);
+    if (res.aborted || combined.aborted) return { ok: false, output: `chatgpt_web ${tool} was cancelled or timed out.` };
+    let answer = res.answer.trim() || "(no text in the reply)";
+    const locations: ToolLocation[] = [];
+    const lines: string[] = [];
+    const dir = typeof args.path === "string" && args.path.trim() ? resolvePathInCwd(cwd, args.path.trim()) : path.join(cwd, "chatgpt-files");
+    // Files ChatGPT made (sandbox links in the reply) and images, saved locally.
+    const download = (backend as { downloadReplyFile?: (chatId: string, messageId: string | undefined, link: string) => Promise<{ name: string; data: Buffer }> }).downloadReplyFile;
+    const links = [...new Set([...answer.matchAll(/\((sandbox:[^)\s]+)\)/g)].map((m) => m[1]))];
+    if (download && links.length) {
+      for (const link of links) {
+        try {
+          const file = await download.call(backend, res.chatId || chatId, res.responseId, link);
+          const target = path.join(dir, path.basename(file.name));
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(target, file.data);
+          locations.push({ path: target });
+          answer = answer.split(link).join(target);
+        } catch (err) {
+          lines.push(`Could not download ${link}: ${(err as Error).message}`);
+        }
+      }
+    }
+    if (res.images?.length && backend.downloadImage) {
+      lines.push("Images:");
+      for (const [i, url] of res.images.entries()) {
+        try {
+          const buf = await backend.downloadImage(url);
+          const file = path.join(dir, `${tool}-${Date.now()}-${i + 1}${mediaExtension(buf) === ".bin" ? ".png" : mediaExtension(buf)}`);
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(file, buf);
+          locations.push({ path: file });
+          lines.push(`${i + 1}. ${file}`);
+        } catch {
+          lines.push(`${i + 1}. ${url} (download failed)`);
+        }
+      }
+    }
+    const output = [answer, ...(lines.length ? ["", ...lines] : []), "", `[chat: ${chatLink(backend, res.chatId || chatId)}]`].join("\n");
+    return { ok: true, output, locations: locations.length ? locations : undefined };
+  } catch (err) {
+    return { ok: false, output: `chatgpt_web ${tool} failed: ${(err as Error).message}` };
+  }
+}
+
 async function runWebTool(
   cwd: string,
   args: Record<string, unknown>,
@@ -1779,7 +1916,14 @@ export async function executeBuiltinTool(
         return await generateImageTool(cwd, args, signal, context);
       case "ask_qwen":
       case "ask_gemini":
+      case "ask_chatgpt":
         return await askQwenTool(args, signal, context);
+      case "chatgpt_web":
+        return await chatgptWebTool(cwd, args, signal, context);
+      case "chatgpt_chats":
+      case "chatgpt_projects":
+      case "chatgpt_account":
+        return await executeChatGptAccountTool(name, args, cwd, signal, context);
       case "gemini_web":
         return await geminiWebTool(cwd, args, signal, context);
       case "gemini_chats":

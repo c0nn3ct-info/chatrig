@@ -6,22 +6,25 @@
 
 | Переменная | По умолчанию | Значение |
 | --- | --- | --- |
-| `CHATRIG_HOME` | `~/.chatrig` | Каталог данных (профиль Chrome, сессии, журналы, кеши). Свои данные Gemini Web хранит в подкаталоге `providers/gemini` |
+| `CHATRIG_HOME` | `~/.chatrig` | Каталог данных (профиль Chrome, сессии, журналы, кеши). Свои данные Gemini Web и ChatGPT хранят в подкаталогах `providers/gemini` и `providers/chatgpt` |
 | `CHATRIG_ACCOUNT` | `default` | Аккаунт Qwen для работы (то же, что `--account`), см. [Несколько аккаунтов](./accounts.md) |
 | `CHATRIG_ACCOUNT_FAILOVER` | `1` | `0` запрещает сессиям переходить в другой аккаунт, когда у текущего кончается лимит (то же, что `--no-account-failover`) |
 | `CHATRIG_CHROME_PATH` | определяется автоматически | Исполняемый файл Chrome, Chromium или Brave |
 | `CHATRIG_CDP_URL` | | Уже запущенный Chrome (то же, что `--cdp`). chatrig его никогда не закрывает |
-| `CHATRIG_HEADLESS` | `0` (Gemini Web: `1`) | Запускать Chrome без окна (то же, что `--headless`). Headless Chrome представляется тем же Chrome с окном |
+| `CHATRIG_HEADLESS` | `0` (Gemini Web и ChatGPT: `1`) | Запускать Chrome без окна (то же, что `--headless`). Headless Chrome представляется тем же Chrome с окном |
 | `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Модель чата по умолчанию (Gemini Web выбирает её по тарифу аккаунта, см. [Gemini Web](./gemini.md#модели-и-рассуждения)) |
 | `CHATRIG_MCP_CONFIG` | | Список MCP-серверов (то же, что `--mcp-config`) |
-| `CHATRIG_QUOTA_PORT` | `8788` (Gemini Web: `8789`) | Порт вспомогательного демона. `0` отключает демон |
-| `CHATRIG_BROWSER_IDLE_MINUTES` | `10` (Gemini Web: `60`) | Через сколько минут простоя закрывать Chrome. `0` оставляет его открытым |
+| `CHATRIG_QUOTA_PORT` | `8788` (Gemini Web: `8789`, ChatGPT: `8790`) | Порт вспомогательного демона. `0` отключает демон |
+| `CHATRIG_BROWSER_IDLE_MINUTES` | `10` (Gemini Web и ChatGPT: `60`) | Через сколько минут простоя закрывать Chrome. `0` оставляет его открытым |
 | `CHATRIG_T3_STATE_DB` | `~/.t3/userdata/statev2.sqlite` | База состояния T3 Code, из которой chatrig узнаёт об удалённых тредах ([T3 Code](./t3-code.md#сессии)) |
 | `CHATRIG_TRACE_PROMPTS` | `0` | Записывать текст запросов в журнал ACP |
 | `CHATRIG_MOCK_BACKEND` | `0` | Заменить Qwen Web заглушкой со сценарием (для тестов и разработки) |
 | `GEMINI_MAX_TABS` | `3` | Gemini Web: сколько вкладок один процесс может одновременно использовать для запросов |
 | `GEMINI_SHOW_WINDOW` | `0` | Gemini Web: `1` оставляет окно Chrome на экране, для отладки |
 | `GEMINI_DEBUG_FRAMES` | | Gemini Web: файл, в который записывается сводка по каждому фрейму ответа (в ней есть текст ответа) |
+| `CHATGPT_MAX_TABS` | `3` | ChatGPT: сколько вкладок один процесс может одновременно использовать для запросов |
+| `CHATGPT_SHOW_WINDOW` | `0` | ChatGPT: `1` оставляет окно Chrome на экране, для отладки |
+| `CHATGPT_DEBUG_STREAM` | | ChatGPT: файл, в который дописывается исходный поток ответа (в нём есть запросы и ответы) |
 | `XDG_CONFIG_HOME` | `~/.config` | Где находится каталог настроек `chatrig/` |
 
 ## Файлы настроек

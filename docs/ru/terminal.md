@@ -34,11 +34,11 @@ chatrig -p "Что мы решили?" --resume <chatId>          # конкре
 | Команда | Что делает |
 | --- | --- |
 | `chatrig -p "<запрос>"`, `chatrig run "<запрос>"` | Выполняет один запрос и завершается |
-| `chatrig login [qwen\|gemini]` | Открывает Chrome chatrig на Qwen Web, потом на Gemini Web (или только на указанном) и ждёт, пока вы войдёте |
-| `chatrig status` (или `doctor`) | Проверяет Chrome, вход и списки моделей обоих веб-чатов |
-| `chatrig models` | Показывает модели обоих веб-чатов (`--refresh` загружает списки заново) |
-| `chatrig chats`, `chatrig projects` | Показывает чаты для `--resume` и проекты для `--project`; `qwen` или `gemini` после команды ограничивает вывод одним веб-чатом |
-| `chatrig limits`, `chatrig usage` | Показывает тариф и лимиты, а также статистику запросов, токенов и стоимости; `qwen` или `gemini` после команды ограничивает вывод одним веб-чатом |
+| `chatrig login [qwen\|gemini]` | Открывает Chrome chatrig по очереди на странице входа каждого провайдера (или только указанного) и ждёт, пока вы войдёте |
+| `chatrig status` (или `doctor`) | Проверяет Chrome, вход и списки моделей у каждого провайдера |
+| `chatrig models` | Показывает модели всех провайдеров (`--refresh` загружает списки заново) |
+| `chatrig chats`, `chatrig projects` | Показывает чаты для `--resume` и проекты для `--project`; имя провайдера (`qwen`, `gemini`) после команды ограничивает вывод им одним |
+| `chatrig limits`, `chatrig usage` | Показывает тариф и лимиты, а также статистику запросов, токенов и стоимости; имя провайдера (`qwen`, `gemini`) после команды ограничивает вывод им одним |
 | `chatrig accounts` | Показывает аккаунты, состояние входа и сохранённые лимиты |
 | `chatrig acp` | Запускает ACP-сервер через stdio для T3 Code и других ACP-клиентов |
 | `chatrig serve` | Запускает [OpenAI-совместимый прокси](./openai-proxy.md) на 127.0.0.1 |
@@ -52,12 +52,12 @@ chatrig -p "Что мы решили?" --resume <chatId>          # конкре
 
 | Параметр | Значение |
 | --- | --- |
-| `-m, --model <model>` | Модель любого из веб-чатов, она же выбирает сервис |
+| `-m, --model <model>` | Модель любого провайдера, она же выбирает провайдера |
 | `--mode <mode>` | Режим разрешений (см. ниже) |
 | `--thinking <mode>` | `enabled`, `auto` или `disabled` |
 | `-w, --cwd <dir>` | Рабочий каталог |
 | `--resume <chatId>`, `--continue` | Продолжить веб-чат |
-| `--project <projectId>` | Создавать новые чаты в проекте Qwen или блокноте Gemini |
+| `--project <projectId>` | Создавать новые чаты в проекте Qwen, блокноте Gemini или проекте ChatGPT |
 | `--web-mode <mode>` | [Режим Qwen Web](./web-modes.md) для прямых запросов |
 | `--sandbox <mode>` | Песочница для команд: `off`, `workspace` или `workspace-offline` |
 | `--mcp-config <file>` | MCP-серверы ([Настройки](./configuration.md#mcp-серверы)) |

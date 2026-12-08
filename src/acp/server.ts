@@ -130,6 +130,11 @@ function makeFileTracer(file: string): (event: Record<string, unknown>) => void 
 /** Commands for Qwen Web features that other providers do not have. */
 const QWEN_ONLY_COMMANDS = new Set(["image-model", "video-model", "web-mode", "search"]);
 
+/** What a service calls its projects. */
+function projectNoun(provider: HarnessProvider): string {
+  return provider === "gemini" ? "Gemini notebook" : provider === "chatgpt" ? "ChatGPT project" : "Qwen Web project";
+}
+
 /** The slash commands of the service a session runs on, worded for it. */
 function providerCommands(provider: HarnessProvider): acp.AvailableCommand[] {
   if (provider === "qwen") return ACP_COMMANDS;
@@ -140,7 +145,7 @@ function providerCommands(provider: HarnessProvider): acp.AvailableCommand[] {
       const description = c.name === "limits"
         ? "Show the plan and the 5-hour and weekly usage windows."
         : c.name === "models" ? "List the chat models."
-          : c.description.replace(/Qwen Web project|Qwen project|chat\.qwen\.ai projects?/g, "Gemini notebook").replace(/Qwen Web/g, service);
+          : c.description.replace(/Qwen Web project|Qwen project|chat\.qwen\.ai projects?/g, projectNoun(provider)).replace(/Qwen Web/g, service);
       return { ...c, description };
     });
 }
@@ -165,7 +170,7 @@ function serviceModels(service: HarnessProvider): QwenModelInfo[] {
   return inService(service, () => readCachedModelsSync().models).map((m) => ({ ...m, description: m.description ?? serviceName(service) }));
 }
 
-/** The models of both services: a service's only once one of its accounts is signed in, or when the session is on it. */
+/** The models of all services: a service's only once one of its accounts is signed in, or when the session is on it. */
 function allModels(accounts: AccountPool, current?: HarnessProvider): QwenModelInfo[] {
   const reachable = (service: HarnessProvider) => service === current || (accounts.canCreate && accounts.accountsOf(service).length > 0);
   return SERVICES.filter(reachable).flatMap(serviceModels);
@@ -195,7 +200,22 @@ function providerConfigOptions(options: acp.SessionConfigOption[], provider: Har
   const service = serviceName(provider);
   return options.filter((o) => !QWEN_ONLY_OPTIONS.has(o.id)).map((o) => {
     if (o.id === "chat") return { ...o, description: `Continue an existing ${service} chat or start a new one` };
-    if (o.id === "project") return { ...o, name: "Notebook", description: "New chats are created in this Gemini notebook and use its instructions" };
+    if (o.id === "project") {
+      return provider === "gemini"
+        ? { ...o, name: "Notebook", description: "New chats are created in this Gemini notebook and use its instructions" }
+        : { ...o, description: `New chats are created in this ${projectNoun(provider)} and use its instructions` };
+    }
+    if (o.id === "thinking" && o.type === "select" && provider === "chatgpt") {
+      return {
+        ...o,
+        description: "Power in the ChatGPT model picker",
+        options: [
+          { value: "enabled", name: "High", description: "Extended thinking; uses more of the usage limits" },
+          { value: "auto", name: "Medium", description: "Standard thinking" },
+          { value: "disabled", name: "Instant", description: "Answers at once (may still think on hard questions)" },
+        ],
+      } as acp.SessionConfigOption;
+    }
     if (o.id === "thinking" && o.type === "select") {
       return {
         ...o,
@@ -262,7 +282,7 @@ function buildConfigOptions(
     {
       id: "model",
       name: "Model",
-      description: "Qwen Web and Gemini Web models; one of the other service moves the conversation there",
+      description: "Qwen Web, Gemini Web and ChatGPT models; one of another service moves the conversation there",
       category: "model",
       type: "select",
       currentValue: session.model,
@@ -532,7 +552,7 @@ async function maybeRefreshModelsInBackground(
     if (!alive) return;
 
     try {
-      // This service's live list, beside the other service's cached one.
+      // This service's live list, beside the other services' cached ones.
       const live = (await backend.listModels(false)).map((m) => ({ ...m, description: m.description ?? serviceName(service) }));
       const next = [...live, ...record.models.filter((m) => serviceOfModel(m.id) !== service)];
       const prevIds = record.models.map((m) => m.id).join(",");
@@ -904,7 +924,7 @@ async function runSlashCommand(
     record.projects = [{ id: projectId, name: value, icon: "", instruction: "" }, ...record.projects];
     record.chats = [];
     publishConfig(record, client);
-    return `Created ${record.session.service === "gemini" ? "Gemini notebook" : "Qwen Web project"} "${value}". The next message will start a chat in it.`;
+    return `Created ${projectNoun(record.session.service)} "${value}". The next message will start a chat in it.`;
   }
 
   const chatAction = command.name === "resume" || command.name === "new";
@@ -1546,7 +1566,7 @@ export async function runAcpServer(
   // Feed T3 Code's usage bars and close idle Chrome, one daemon per service; never block startup.
   for (const service of SERVICES) void inService(service, () => ensureHelperDaemon()).catch(() => {});
 
-  // Sessions start on the default model, or on the other service when only that one is signed in.
+  // Sessions start on the default model, or on another service when only that one is signed in.
   const defaultModel = isMockBackendEnabled() ? opts?.defaultModel : startingModel(opts?.defaultModel ?? getDefaultModelId());
   const backend: QwenBackend = isMockBackendEnabled()
     ? new MockQwenBackend()

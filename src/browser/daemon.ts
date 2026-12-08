@@ -9,12 +9,15 @@ import { currentProvider, envValue, isMockBackendEnabled } from "../config.js";
 export const DEFAULT_QUOTA_PORT = 8788;
 /** Gemini Web's helper daemon. */
 export const GEMINI_QUOTA_PORT = 8789;
+/** ChatGPT's helper daemon. */
+export const CHATGPT_QUOTA_PORT = 8790;
 
 export function quotaPort(): number {
   const value = envValue("CHATRIG_QUOTA_PORT");
   const raw = Number(value);
   if (value && Number.isInteger(raw) && raw >= 0) return raw;
-  return currentProvider() === "gemini" ? GEMINI_QUOTA_PORT : DEFAULT_QUOTA_PORT;
+  const service = currentProvider();
+  return service === "gemini" ? GEMINI_QUOTA_PORT : service === "chatgpt" ? CHATGPT_QUOTA_PORT : DEFAULT_QUOTA_PORT;
 }
 
 function portInUse(port: number): Promise<boolean> {

@@ -1,0 +1,105 @@
+<!-- Generated from site/content/docs by `npm run export-docs` in site/. Edit the .mdx source, not this file. -->
+
+# ChatGPT (experimental)
+
+chatrig's agent works on ChatGPT (chatgpt.com) next to Qwen Web and Gemini Web, in one session: a ChatGPT model moves the conversation there, ChatGPT's tools (`chatgpt_web`, `ask_chatgpt`, images) are offered in every conversation, and subagents can run on ChatGPT models. The agent loop, local tools, permissions, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same. See [Web chats](./providers.md) for how the services work together.
+
+```bash
+chatrig login chatgpt               # sign in to ChatGPT in chatrig's Chrome (once)
+chatrig status                      # Chrome, sign-in and a check of the web app's parts
+chatrig -p "Explain this repo" --mode plan -m gpt-6.2
+chatrig limits chatgpt              # the 5-hour and weekly usage windows
+chatrig chats chatgpt               # the account's chat list
+chatrig projects chatgpt            # the account's projects
+```
+
+`chatrig acp` (the T3 Code provider) and `chatrig serve` (the OpenAI-compatible proxy) serve ChatGPT models next to the others; the model picks the service. To start sessions on ChatGPT, set `CHATRIG_DEFAULT_MODEL=gpt-6.2`. Options that belong to Qwen Web, such as `--web-mode`, have no effect on a ChatGPT conversation.
+
+## How it works
+
+| | ChatGPT |
+| --- | --- |
+| Sending a turn | The prompt is pasted into the page's composer and the send button is clicked with CDP mouse input, so the page builds its own request with its sentinel, proof-of-work and Turnstile tokens. The composer reads typed text as Markdown and escapes it; pasted text stays as it is, so chatrig pastes the prompt in pieces of under 10,000 characters (a single larger paste would become a "Pasted text" attachment) |
+| Reading the reply | Read passively from the network: the event stream of `/backend-api/f/conversation` (JSON patches), with thought summaries, generated images and the model that answered |
+| Chat list, history, delete, projects, limits | The web app's own `backend-api` calls from a ChatGPT tab, with the session's token |
+| Concurrency | A tab per concurrent turn (up to `CHATGPT_MAX_TABS`, default 3, per process), claimed by one process at a time |
+| Chrome window | Headless by default, so nothing appears on screen; `CHATRIG_HEADLESS=0` or `CHATGPT_SHOW_WINDOW=1` uses a window. `chatrig login chatgpt` always opens one |
+| Home directory | `~/.chatrig/providers/chatgpt` (own Chrome profiles, sessions, logs, statistics) |
+| Helper daemon | port 8790 |
+| Token counts | Estimated from each chat's size (about four characters per token) for context usage, compaction and statistics |
+
+## Sign-in
+
+- `chatrig login chatgpt` opens chatrig's Chrome on ChatGPT's sign-in page. Sign in by hand (email, Google, Microsoft or Apple, and two-step verification when the account has it); the window minimizes itself once the session is there.
+- `chatrig --account <name> login chatgpt` signs in another account; each has its own Chrome profile.
+- When the session ends or ChatGPT asks to sign in again, a turn stops with a sign-in message. Cloudflare's "Just a moment" check usually passes on its own; when it does not, `chatrig login chatgpt` shows it in a window.
+
+## Models and power
+
+| ID | In the model picker |
+| --- | --- |
+| `gpt-6.2` | GPT-6.2 (the latest version; the default) |
+| `gpt-6` | GPT-6 |
+| `gpt-5.6` | GPT-5.6 (legacy, as long as ChatGPT keeps it) |
+
+`chatrig models --refresh` reads the versions from the account's picker, so a newer version shows up as `gpt-<version>`. The picker's power slider follows `--thinking` (and the Thinking option in T3 Code):
+
+| `--thinking` | Power | What ChatGPT sends |
+| --- | --- | --- |
+| `disabled` | Instant | The version's base model, which may still think on a hard question |
+| `auto` (the ChatGPT default) | Medium | Thinking with standard effort |
+| `enabled` | High | Thinking with extended effort; uses the limits faster |
+
+chatrig sets the picker before each turn when it shows something else, and checks the request the page sent: when the model or effort differ from the ones asked for (the account's plan lacks them, or the picker changed), the turn reports it as a notice.
+
+## Instructions and projects
+
+- Project instructions come from `AGENTS.md` (ChatGPT has no file of its own), from the repository root down to the working directory.
+- ChatGPT projects are chatrig's projects: they group chats and give them shared instructions. `--project <g-p-… id>`, the Project option and `/projects`, `/project`, `/project-new` in T3 Code start new chats inside a project; `chatgpt_projects` manages them.
+- The account's own custom instructions and memory apply to every chat, including chatrig's. `chatgpt_account` shows them.
+
+## Tools
+
+ChatGPT's own tools are offered in every conversation once an account is signed in, whichever web chat the conversation runs on; from a conversation on another service each runs in a ChatGPT chat of its own:
+
+| Tool | What it does |
+| --- | --- |
+| `generate_image` | Creates or edits images with ChatGPT's Create image and saves the full-size originals to `chatgpt-images/`. Input images are uploaded into the composer |
+| `chatgpt_web` | Runs a web app tool: `search` (web search with sources), `deep_research` (a research report with its sources) or `study` (step-by-step tutoring). Files ChatGPT makes in its own sandbox and links in the reply (`sandbox:/mnt/data/...`) are saved to `chatgpt-files/` |
+| `ask_chatgpt` | Asks another ChatGPT instance in a temporary chat (kept out of the history) |
+| `chatgpt_chats` | Lists (also archived chats), reads, renames, pins, unpins, archives, restores and deletes chats; `images` downloads the images of a chat's recent replies; `share` creates a public link and `unshare` deletes it |
+| `chatgpt_projects` | Lists, reads, creates, renames and deletes projects and sets their instructions |
+| `chatgpt_account` | Reads the plan, the usage windows and credits, the models, the saved memories, the custom instructions and the scheduled tasks |
+
+Deep research may first ask what to focus on; the agent answers with `chatgpt_web`, `deep_research` and the chat's id. The research then starts on its own and usually takes a few minutes. chatrig reads the chat until the report is there (for up to an hour) and lists the report's sources after it.
+
+Files and images attached to a prompt (in T3 Code or with `read_file` on an image) are uploaded through the composer. Scheduled tasks are only read: ChatGPT creates and changes them in its own web app.
+
+ChatGPT's models also have tools of their own inside the web app (a code sandbox, `functions.*`). They cannot reach chatrig's tools or the workspace. When a model answers an agent turn with them instead of `<local_tool_call>` blocks, chatrig asks it once more in the same chat.
+
+## Chats
+
+- `/chats`, `/resume`, `--resume <id or chatgpt.com link>` and `--continue` use the account's chat list and history. ChatGPT's chat ids are UUIDs of version 8, which tells them apart from Qwen Web's.
+- `/clear`, ACP `session/delete` and deleted T3 Code threads delete the chats the session created, with the files uploaded and generated in them; the helper daemon retries deletions while chatrig's Chrome runs.
+- A turn continues from the chat's latest reply. `/rewind` therefore continues in a new chat with the conversation up to that point, and a subagent with `conversation: "fork"` gets the conversation as text.
+
+## Limits
+
+ChatGPT's limits are a 5-hour window and a weekly window (the Usage panel in the web app), with a credit balance on plans that have credits. `chatrig limits chatgpt`, `/limits` and `chatgpt_account` show them; T3 Code shows them as usage bars from `http://127.0.0.1:8790/t3/quota` (see [T3 Code](./t3-code.md)). When a window is used up, a session continues on the next signed-in ChatGPT account, then on another web chat.
+
+## Privacy
+
+- ChatGPT's memory and "reference chat history" may carry details from one chat into another, including chatrig's chats. Check them with `chatgpt_account`, and turn them off in ChatGPT's settings (Personalization) for the account you use with chatrig if you do not want that.
+- Automated use of a ChatGPT account may break the service's terms and carries a risk of restrictions for the account. Use an account you can afford to lose access to.
+
+## Troubleshooting
+
+**`chatrig status` reports missing parts of the web app.** ChatGPT changed its page, and chatrig needs an update.
+
+**A notice says ChatGPT sent the turn with another model.** The account's plan does not offer the version or power asked for, or the picker changed while the turn was typed. The turn still ran; pick another model or `--thinking` level.
+
+**The reply stalls.** chatrig stops it after two minutes without data (fifteen for deep research and images). A reply that never starts is sent once more.
+
+**You need to see the page.** `CHATGPT_SHOW_WINDOW=1` runs Chrome with a window and keeps it on screen. `chatrig login chatgpt` opens one too.
+
+**Debugging the protocol.** `CHATGPT_DEBUG_STREAM=<file>` appends the raw reply stream to a file. It contains the prompts and replies, so do not share it.

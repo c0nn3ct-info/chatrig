@@ -143,15 +143,18 @@ const COMPACT_PROMPT = [
 /** Messages loaded and shown when an existing web chat is resumed. */
 export const RESUME_HISTORY_MESSAGES = 10;
 
-/** A service's default thinking: Gemini's "enabled" means the High level, which uses up limits fast, so it keeps the account's setting. */
+/**
+ * A service's default thinking. Gemini's and ChatGPT's "enabled" mean their High level, which uses up limits fast:
+ * Gemini keeps the account's setting, ChatGPT thinks at Medium.
+ */
 function defaultThinking(service: HarnessProvider): ThinkingSetting {
-  return service === "gemini" ? "auto" : "enabled";
+  return service === "qwen" ? "enabled" : "auto";
 }
 
 export class AgentSession {
   readonly id: string;
   readonly cwd: string;
-  /** Changes when the session continues on another account or service (failover, or a model of the other service). */
+  /** Changes when the session continues on another account or service (failover, or a model of another service). */
   backend: QwenBackend;
 
   model: string;
@@ -514,7 +517,7 @@ export class AgentSession {
   }
 
   /**
-   * Changes the model. A model of the other service moves the conversation there: a new chat on that service,
+   * Changes the model. A model of another service moves the conversation there: a new chat on that service,
    * opened with a summary of this one, as account failover does. Throws when that service cannot be reached.
    */
   setModel(model: string): void {
@@ -609,7 +612,7 @@ export class AgentSession {
     const mode: AgentPermissionMode = task.access === "full" && this.mode !== "plan" ? this.mode : "plan";
     const available = this.subagentToolNames(task.access);
     const tools = task.tools?.filter((t) => available.includes(t));
-    // A sub-agent may run on the other service: its model says which.
+    // A sub-agent may run on another service: its model says which.
     const model = task.model ?? this.model;
     const service = serviceOfModel(model);
     const backend = service === this.service ? this.backend : this.backendFor(this.account, service) ?? this.backendFor(DEFAULT_ACCOUNT, service);
@@ -813,7 +816,7 @@ export class AgentSession {
         this.continueOnAccount(backend);
         let modelNote = "";
         if (next.service !== from.service) {
-          // The other service has its own models and thinking levels.
+          // The next service has its own models and thinking levels.
           const model = defaultModelFor(next.service, next.account);
           modelNote = ` It continues with ${model}.`;
           if (this.thinking === defaultThinking(from.service)) this.thinking = defaultThinking(next.service);

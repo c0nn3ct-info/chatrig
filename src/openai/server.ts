@@ -9,7 +9,7 @@ import type { QwenBackend } from "../qwen/protocol.js";
 export interface OpenAiServerOptions {
   /** The backend of the default model's service. */
   backend: QwenBackend;
-  /** The backend of a service, for a request whose model is the other service's; undefined when it cannot be reached. */
+  /** The backend of a service, for a request whose model is another service's; undefined when it cannot be reached. */
   backendFor?: (service: HarnessProvider) => QwenBackend | undefined;
   host?: string;
   port?: number;

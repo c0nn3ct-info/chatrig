@@ -111,6 +111,12 @@ export function formatLimits(limits: QwenUsageLimits): string {
   }
   for (const pool of limits.pools) {
     const pct = pool.total > 0 ? ` (${Math.round((pool.balance / pool.total) * 100)}% left)` : "";
+    if (pool.code.startsWith("chatgpt_")) {
+      // ChatGPT reports shares, not counts; its credits have no total.
+      const amount = pool.total > 0 ? `${Math.round((pool.balance / pool.total) * 100)}% left` : String(pool.balance);
+      lines.push(`${pool.label}: ${amount}${pool.resetAt ? `, resets ${formatTime(pool.resetAt)}` : ""}`);
+      continue;
+    }
     lines.push(`${pool.label}: ${pool.balance} of ${pool.total}${pct}${pool.resetAt ? `, renews ${formatTime(pool.resetAt)}` : ""}`);
     for (const m of pool.perModel) {
       lines.push(`  - ${m.model}: ${m.usedPercent}% of the ${m.scope.toLowerCase() || "daily"} limit used`);
@@ -185,10 +191,12 @@ const T3_POOL_LABELS: Record<string, string> = {
   task_assistant: "Agent & Deep Research",
   gemini_5h: "5-hour window",
   gemini_weekly: "This week",
+  chatgpt_5h: "5-hour window",
+  chatgpt_weekly: "This week",
 };
 /** T3 window kinds of pools that have a fixed rhythm. */
-const T3_POOL_KINDS: Record<string, T3QuotaWindow["kind"]> = { gemini_5h: "session", gemini_weekly: "weekly" };
-const T3_POOL_ORDER = ["gemini_5h", "gemini_weekly", "model_shared_usage", "daily_credits", "image_generation", "task_assistant", "video_generation"];
+const T3_POOL_KINDS: Record<string, T3QuotaWindow["kind"]> = { gemini_5h: "session", gemini_weekly: "weekly", chatgpt_5h: "session", chatgpt_weekly: "weekly" };
+const T3_POOL_ORDER = ["gemini_5h", "gemini_weekly", "chatgpt_5h", "chatgpt_weekly", "model_shared_usage", "daily_credits", "image_generation", "task_assistant", "video_generation"];
 const shortCount = (n: number) =>
   n >= 100_000 ? `${Math.round(n / 1000)}k` : n >= 10_000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 
@@ -221,7 +229,10 @@ export function toT3Quota(limits: QwenUsageLimits, opts: {
         id: `pool:${pool.code}`,
         // T3 has no daily kind: pools that renew within two days count as "other".
         kind: T3_POOL_KINDS[pool.code] ?? (pool.resetAt && pool.resetAt - now > 2 * 86_400_000 ? "monthly" : "other"),
-        label: `${T3_POOL_LABELS[pool.code] ?? pool.label} ${shortCount(pool.balance)}/${shortCount(pool.total)}`,
+        // ChatGPT reports only the share used: its windows are pools of 100 and show no count.
+        label: pool.code.startsWith("chatgpt_")
+          ? T3_POOL_LABELS[pool.code] ?? pool.label
+          : `${T3_POOL_LABELS[pool.code] ?? pool.label} ${shortCount(pool.balance)}/${shortCount(pool.total)}`,
         usedPercent: clampPercent(((pool.total - pool.balance) / pool.total) * 100),
         resetsAt: iso(pool.resetAt),
       });

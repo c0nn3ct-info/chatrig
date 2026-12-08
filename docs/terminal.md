@@ -34,11 +34,11 @@ Custom commands (see [Tools and permissions](./tools-and-permissions.md#commands
 | Command | What it does |
 | --- | --- |
 | `chatrig -p "<prompt>"`, `chatrig run "<prompt>"` | Runs one prompt and exits |
-| `chatrig login [qwen\|gemini]` | Opens chatrig's Chrome on Qwen Web, then Gemini Web (or the one named), and waits for you to sign in |
-| `chatrig status` (also `doctor`) | Checks Chrome, the sign-ins and the model lists of both web chats |
-| `chatrig models` | Lists both web chats' models (`--refresh` reloads the lists) |
-| `chatrig chats`, `chatrig projects` | Lists chats for `--resume` and projects for `--project`; add `qwen` or `gemini` for one web chat |
-| `chatrig limits`, `chatrig usage` | Shows the plan and limits, and request, token and cost statistics; add `qwen` or `gemini` for one web chat |
+| `chatrig login [qwen\|gemini]` | Opens chatrig's Chrome on each provider's sign-in in turn (or the one named) and waits for you to sign in |
+| `chatrig status` (also `doctor`) | Checks Chrome, the sign-ins and the model lists of every provider |
+| `chatrig models` | Lists every provider's models (`--refresh` reloads the lists) |
+| `chatrig chats`, `chatrig projects` | Lists chats for `--resume` and projects for `--project`; name a provider (`qwen`, `gemini`) for one |
+| `chatrig limits`, `chatrig usage` | Shows the plan and limits, and request, token and cost statistics; name a provider (`qwen`, `gemini`) for one |
 | `chatrig accounts` | Lists accounts, their sign-in state and cached limits |
 | `chatrig acp` | Runs the ACP server over stdio, for T3 Code and other ACP clients |
 | `chatrig serve` | Runs the [OpenAI-compatible proxy](./openai-proxy.md) on 127.0.0.1 |
@@ -52,12 +52,12 @@ Global options go before the command and apply to the agent and the proxy alike.
 
 | Option | Meaning |
 | --- | --- |
-| `-m, --model <model>` | Chat model of either web chat; it picks the service |
+| `-m, --model <model>` | Chat model of any provider; it picks the provider |
 | `--mode <mode>` | Permission mode (see below) |
 | `--thinking <mode>` | `enabled`, `auto` or `disabled` |
 | `-w, --cwd <dir>` | Working directory |
 | `--resume <chatId>`, `--continue` | Continue a web chat |
-| `--project <projectId>` | Create new chats in a Qwen project or Gemini notebook |
+| `--project <projectId>` | Create new chats in a Qwen project, Gemini notebook or ChatGPT project |
 | `--web-mode <mode>` | A [Qwen Web mode](./web-modes.md) for direct requests |
 | `--sandbox <mode>` | Shell sandbox: `off`, `workspace` or `workspace-offline` |
 | `--mcp-config <file>` | MCP servers ([Configuration](./configuration.md#mcp-servers)) |

@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { BrowserContext, Page } from "playwright-core";
 import { acquireBrowser, type AcquiredBrowser } from "../browser/broker.js";
+import { chatgptModelInfos } from "../chatgpt/models.js";
 import { geminiModelInfos } from "../gemini/models.js";
 import {
   currentAccount,
@@ -82,9 +83,11 @@ type StreamBridgeEvent =
 export function readCachedModelsSync(account?: string): { models: QwenModelInfo[]; fresh: boolean } {
   // Gemini Web's model list is fixed by the harness, not cached from the service.
   if (currentProvider() === "gemini") return { models: geminiModelInfos(readLimitsCache(account)?.limits.plan?.type), fresh: true };
+  // ChatGPT's list is cached from its picker; the built-in list stands in until then.
+  const fallback = currentProvider() === "chatgpt" ? chatgptModelInfos() : DEFAULT_FALLBACK_MODELS;
   const { modelsCachePath } = getHarnessPaths(account);
   if (!fs.existsSync(modelsCachePath)) {
-    return { models: [...DEFAULT_FALLBACK_MODELS], fresh: false };
+    return { models: [...fallback], fresh: false };
   }
   try {
     const raw = fs.readFileSync(modelsCachePath, "utf8");
@@ -97,7 +100,7 @@ export function readCachedModelsSync(account?: string): { models: QwenModelInfo[
   } catch {
     // ignore corrupt cache
   }
-  return { models: [...DEFAULT_FALLBACK_MODELS], fresh: false };
+  return { models: [...fallback], fresh: false };
 }
 
 export function writeCachedModelsSync(models: QwenModelInfo[], account?: string): void {

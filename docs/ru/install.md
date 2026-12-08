@@ -6,7 +6,7 @@
 
 - macOS или Linux, Node.js 22.13 или новее, npm и Git.
 - Google Chrome, Chromium или Brave. Если chatrig не находит браузер, укажите путь к исполняемому файлу в `CHATRIG_CHROME_PATH`.
-- Аккаунт chat.qwen.ai или аккаунт Google для [Gemini Web](./gemini.md).
+- Аккаунт хотя бы в одном из поддерживаемых веб-чатов: chat.qwen.ai, аккаунт Google для [Gemini Web](./gemini.md) или аккаунт [ChatGPT](./chatgpt.md).
 
 ## Сборка
 
@@ -23,13 +23,13 @@ npm link            # добавляет команду chatrig в PATH
 ## Вход
 
 ```bash
-chatrig login              # откроет Chrome chatrig на Qwen Web, потом на Gemini Web
-chatrig status             # проверит Chrome, оба входа и списки моделей
+chatrig login              # откроет Chrome chatrig на странице входа каждого провайдера
+chatrig status             # проверит Chrome, вход и списки моделей
 ```
 
 У chatrig свой профиль Chrome, отдельный от браузера, которым вы пользуетесь каждый день. Войти нужно один раз, дальше сессия хранится в этом профиле.
 
-`chatrig login` сначала открывает Qwen Web, потом Gemini Web. Войдите в оба или закройте окно того, которым не пользуетесь. `chatrig login qwen` или `chatrig login gemini` выполняет вход только в один из них.
+`chatrig login` по очереди открывает страницу входа каждого провайдера. Войдите в те, которыми пользуетесь, остальные окна закройте. `chatrig login qwen` или `chatrig login gemini` выполняет вход только в один из них.
 
 ## Первая задача
 
@@ -40,13 +40,13 @@ cd ~/code/your-project
 chatrig --mode plan -p "Объясни, как устроен проект и с чего начать чтение кода"
 ```
 
-Ответ придёт в терминал, а чат появится в истории chat.qwen.ai. Чтобы выполнить её в Gemini Web, добавьте `-m gemini-4-hydrogen`.
+Ответ придёт в терминал, а чат появится в истории chat.qwen.ai. Чтобы выполнить её в Gemini Web, добавьте `-m gemini-4-hydrogen`, а в ChatGPT `-m gpt-6.2`.
 
 ## Подключение клиента
 
 ### T3 Code
 
-Выполните `which chatrig` и скопируйте путь из вывода. В T3 Code откройте **Settings → Providers → Add provider → Show more → Local ACP command** и заполните поля: **Display Name** `chatrig`, **Executable path/name** скопированный путь, **Arguments** `acp`. Сохраните настройки и выберите chatrig и модель любого из веб-чатов в новом треде. Индикаторы лимитов и импорт сессий описаны на странице [T3 Code](./t3-code.md).
+Выполните `which chatrig` и скопируйте путь из вывода. В T3 Code откройте **Settings → Providers → Add provider → Show more → Local ACP command** и заполните поля: **Display Name** `chatrig`, **Executable path/name** скопированный путь, **Arguments** `acp`. Сохраните настройки и выберите chatrig и модель любого провайдера в новом треде. Индикаторы лимитов и импорт сессий описаны на странице [T3 Code](./t3-code.md).
 
 ### Другие ACP-клиенты
 
@@ -80,4 +80,4 @@ git pull && npm install && npm run build
 1. Закройте клиенты, которые запускают chatrig, выполните `npm unlink -g chatrig` (или удалите ссылку `~/.local/bin/chatrig`) и удалите каталог с репозиторием.
 2. Чтобы удалить и локальные данные, удалите каталог данных (`~/.chatrig/` или путь из `CHATRIG_HOME`) и каталог настроек (`~/.config/chatrig/` или его аналог в `XDG_CONFIG_HOME`).
 
-Веб-чаты, которые создал chatrig, останутся в истории Qwen или Gemini, пока вы не удалите их там.
+Веб-чаты, которые создал chatrig, останутся в истории каждого сервиса, пока вы не удалите их там.

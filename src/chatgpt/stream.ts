@@ -1,0 +1,407 @@
+// Decoder for the ChatGPT web app's reply stream.
+//
+// chatgpt.com sends a turn as POST /backend-api/f/conversation and reads the
+// reply as server-sent events. With `supported_encodings: ["v1"]` (what the
+// page asks for) the stream is a sequence of JSON patches:
+//
+//   event: delta_encoding        data: "v1"
+//   data: {"type": "input_message", ...}               the user's message as stored
+//   event: delta  data: {"p": "", "o": "add", "v": {"message": {...}}, "c": 0}
+//   event: delta  data: {"v": {"message": {...}}, "c": 1}   a new message, index 1
+//   event: delta  data: {"o": "patch", "v": [{"p": "/message/content/parts/0", "o": "append", "v": "..."}]}
+//   event: delta  data: {"v": " more"}                  appends to the last path
+//   data: {"type": "message_stream_complete", ...}
+//   data: [DONE]
+//
+// Each message index (`c`) holds one message of the turn: hidden system and
+// tool messages, thought summaries, tool results (generated images) and the
+// reply itself (assistant, channel "final"). Nothing here is documented by
+// OpenAI; the shapes were read from live traffic in December 2026.
+
+export interface ChatGptContent {
+  content_type?: string;
+  parts?: unknown[];
+  content?: string;
+  thoughts?: Array<{ summary?: string; content?: string }>;
+  text?: string;
+  [key: string]: unknown;
+}
+
+export interface ChatGptMessage {
+  id?: string;
+  author?: { role?: string; name?: string | null };
+  content?: ChatGptContent;
+  status?: string;
+  end_turn?: boolean | string | null;
+  recipient?: string;
+  channel?: string | null;
+  metadata?: Record<string, unknown>;
+  create_time?: number | null;
+}
+
+/** What the reply stream has said so far, as the harness reads it. */
+export interface ChatGptReply {
+  conversationId?: string;
+  /** The stored user message of this turn. */
+  inputMessageId?: string;
+  /** The reply's message id (the last assistant message of the turn). */
+  responseId?: string;
+  /** The reply text (final-channel assistant messages), without citation markers. */
+  text: string;
+  /** Thought summaries, in order. */
+  thoughts: string[];
+  /** Asset pointers of generated images ("sediment://file_...", "file-service://file-..."). */
+  images: string[];
+  /** The model that answered (web slug, e.g. "gpt-6-2-thinking"). */
+  model?: string;
+  /** The chat title, when the stream named it. */
+  title?: string;
+  /** An error the stream reported. */
+  error?: string;
+  /** Usage limits the stream reported (conversation_detail_metadata), when any is in effect. */
+  limitNotice?: string;
+  /** Whether image generation or another tool still runs after the stream (async_status, an async task). */
+  pendingAsync: boolean;
+  /** ChatGPT's own tools the model called in this turn, other than search and image generation ("functions.exec", "python"). */
+  nativeTools: string[];
+  /** The stream has ended. */
+  done: boolean;
+}
+
+type Json = Record<string, unknown>;
+
+const isObj = (v: unknown): v is Json => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+interface PatchOp {
+  p?: string;
+  o?: string;
+  v?: unknown;
+}
+
+/** Applies one JSON patch operation of the v1 encoding to `root`. */
+function applyOp(root: Json, op: PatchOp): void {
+  const keys = (op.p ?? "").split("/").filter((k) => k !== "");
+  if (keys.length === 0) {
+    if (isObj(op.v)) Object.assign(root, op.v);
+    return;
+  }
+  let parent: unknown = root;
+  for (const key of keys.slice(0, -1)) {
+    if (Array.isArray(parent)) parent = parent[Number(key)];
+    else if (isObj(parent)) {
+      if (parent[key] === undefined || parent[key] === null) parent[key] = {};
+      parent = parent[key];
+    } else return;
+  }
+  const last = keys[keys.length - 1];
+  const container = parent as Json | unknown[];
+  const read = () => (Array.isArray(container) ? container[Number(last)] : (container as Json)[last]);
+  const write = (value: unknown) => {
+    if (Array.isArray(container)) container[Number(last)] = value;
+    else (container as Json)[last] = value;
+  };
+  switch (op.o ?? "append") {
+    case "append": {
+      const current = read();
+      if (typeof current === "string" && typeof op.v === "string") write(current + op.v);
+      else if (Array.isArray(current)) write([...current, ...(Array.isArray(op.v) ? op.v : [op.v])]);
+      else if (isObj(current) && isObj(op.v)) Object.assign(current, op.v);
+      else if (current === undefined || current === null) write(op.v);
+      else if (typeof op.v === "string") write(String(current) + op.v);
+      break;
+    }
+    case "replace":
+    case "add":
+      write(op.v);
+      break;
+    case "truncate": {
+      const current = read();
+      if ((typeof current === "string" || Array.isArray(current)) && typeof op.v === "number") write(current.slice(0, op.v));
+      break;
+    }
+    case "remove":
+      if (Array.isArray(container)) container.splice(Number(last), 1);
+      else delete (container as Json)[last];
+      break;
+    default:
+      break;
+  }
+}
+
+/** The text of a message's content: its string parts joined. */
+export function contentText(content: ChatGptContent | undefined): string {
+  if (!content) return "";
+  if (Array.isArray(content.parts)) {
+    return content.parts.map((p) => (typeof p === "string" ? p : isObj(p) && typeof p.text === "string" ? p.text : "")).join("");
+  }
+  if (typeof content.text === "string") return content.text;
+  return typeof content.content === "string" ? content.content : "";
+}
+
+/** Asset pointers of the images in a message's content. */
+export function contentImages(content: ChatGptContent | undefined): string[] {
+  const out: string[] = [];
+  for (const part of Array.isArray(content?.parts) ? content!.parts : []) {
+    if (isObj(part) && part.content_type === "image_asset_pointer" && typeof part.asset_pointer === "string") out.push(part.asset_pointer);
+  }
+  return out;
+}
+
+/**
+ * Reply text as a reader sees it: citation and entity markers (private-use
+ * characters U+E200..U+E206 around "cite", "entity", "turn0search1") are
+ * replaced with the links the page shows, or dropped.
+ */
+export function cleanReplyText(text: string, references?: unknown): string {
+  let out = text;
+  for (const ref of Array.isArray(references) ? references : []) {
+    if (!isObj(ref) || typeof ref.matched_text !== "string" || !ref.matched_text) continue;
+    if (!/[\uE200-\uE206]/.test(ref.matched_text)) continue;
+    let replacement = "";
+    if (typeof ref.alt === "string" && ref.alt.trim()) replacement = ref.alt;
+    else if (Array.isArray(ref.items) && isObj(ref.items[0]) && typeof ref.items[0].url === "string") {
+      const item = ref.items[0];
+      replacement = ` ([${typeof item.title === "string" && item.title ? item.title : "source"}](${String(item.url).replace(/[?&]utm_source=chatgpt\.com/, "")}))`;
+    } else if (ref.type === "entity" && Array.isArray(ref.name ? [ref.name] : [])) replacement = String(ref.name);
+    out = out.split(ref.matched_text).join(replacement);
+  }
+  // Markers without a reference: an entity keeps its name, anything else goes.
+  out = out.replace(/\uE200entity\uE202\["[^"]*","([^"]*)"[^\uE201]*\uE201/g, "$1");
+  out = out.replace(/\uE200[^\uE201]*\uE201/g, "");
+  out = out.replace(/[\uE200-\uE206]/g, "");
+  // The model wraps literal markup (tags the page would otherwise read) in <escape>; the page shows what is inside.
+  out = out.replace(/<\/?escape>/g, "").replace(/<\/?e(?:s(?:c(?:a(?:p(?:e)?)?)?)?)?$/, "");
+  // Citations in the page's component markup point at the turn's search results, which only the page can show.
+  out = out.replace(/ ?<Cite\s+refs=\{\[[^\]]*\]\}\s*\/>/g, "");
+  return out.replace(/\?utm_source=chatgpt\.com\)/g, ")").replace(/[?&]utm_source=chatgpt\.com/g, "");
+}
+
+/** The model slug a message reports. */
+function modelOf(message: ChatGptMessage): string | undefined {
+  const md = message.metadata ?? {};
+  const slug = md.resolved_model_slug ?? md.model_slug;
+  return typeof slug === "string" ? slug : undefined;
+}
+
+/** Whether a message is the visible reply (not a hidden system, tool-call or commentary message). */
+function isReplyMessage(message: ChatGptMessage): boolean {
+  if (message.author?.role !== "assistant") return false;
+  if (message.recipient && message.recipient !== "all") return false;
+  if (message.channel && message.channel !== "final") return false;
+  if (message.metadata?.is_visually_hidden_from_conversation === true) return false;
+  const type = message.content?.content_type ?? "text";
+  return type === "text" || type === "multimodal_text" || type === "code";
+}
+
+/**
+ * Reads the SSE body of one /backend-api/f/conversation call, chunk by chunk,
+ * and keeps the reply it describes.
+ */
+export class ChatGptReplyStream {
+  private buffer = "";
+  private readonly messages = new Map<number, Json>();
+  private current = 0;
+  private lastPath?: string;
+  private lastOp?: string;
+  private conversationId?: string;
+  private inputMessageId?: string;
+  private title?: string;
+  private error?: string;
+  private limitNotice?: string;
+  private asyncPending = false;
+  private complete = false;
+
+  /** Feeds a chunk of the response body; returns whether anything changed. */
+  push(chunk: string): boolean {
+    this.buffer += chunk.replace(/\r\n/g, "\n");
+    let changed = false;
+    for (;;) {
+      const end = this.buffer.indexOf("\n\n");
+      if (end < 0) break;
+      const block = this.buffer.slice(0, end);
+      this.buffer = this.buffer.slice(end + 2);
+      if (this.event(block)) changed = true;
+    }
+    return changed;
+  }
+
+  /** Flushes a last event without its blank line (the body ended). */
+  end(): void {
+    if (this.buffer.trim()) this.event(this.buffer);
+    this.buffer = "";
+  }
+
+  private event(block: string): boolean {
+    let name = "";
+    const data: string[] = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event:")) name = line.slice(6).trim();
+      else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+    }
+    const raw = data.join("\n").trim();
+    if (!raw) return false;
+    if (raw === "[DONE]") {
+      this.complete = true;
+      return true;
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    if (name === "delta_encoding") return false;
+    if (!isObj(value)) return false;
+    if (typeof value.type === "string") return this.typed(value);
+    if (name === "delta" || "o" in value || "p" in value || "v" in value) return this.delta(value);
+    // The older encoding: whole messages.
+    if (isObj(value.message)) {
+      const id = (value.message as ChatGptMessage).id;
+      let index = [...this.messages.entries()].find(([, m]) => (m.message as ChatGptMessage)?.id === id)?.[0];
+      if (index === undefined) index = this.messages.size;
+      this.messages.set(index, { message: value.message });
+      if (typeof value.conversation_id === "string") this.conversationId = value.conversation_id;
+      if (typeof value.error === "string" && value.error) this.error = value.error;
+      return true;
+    }
+    if (typeof value.error === "string" && value.error) {
+      this.error = value.error;
+      return true;
+    }
+    return false;
+  }
+
+  private typed(value: Json): boolean {
+    if (typeof value.conversation_id === "string") this.conversationId = value.conversation_id;
+    switch (value.type) {
+      case "input_message": {
+        const message = isObj(value.input_message) ? (value.input_message as ChatGptMessage) : undefined;
+        if (message?.id) this.inputMessageId = message.id;
+        return true;
+      }
+      case "title_generation":
+        if (typeof value.title === "string") this.title = value.title;
+        return true;
+      case "message_stream_complete":
+        this.complete = true;
+        return true;
+      case "conversation_detail_metadata": {
+        const limits = Array.isArray(value.model_limits) ? value.model_limits : [];
+        const blocked = Array.isArray(value.blocked_features) ? value.blocked_features : [];
+        const notes = [...limits, ...blocked].map((l) => (isObj(l) ? String(l.message ?? l.text ?? l.description ?? "") : "")).filter(Boolean);
+        if (notes.length) this.limitNotice = notes.join(" ");
+        return Boolean(notes.length);
+      }
+      case "conversation_async_status":
+      case "async_status":
+        this.asyncPending = Number(value.async_status ?? value.status ?? 0) > 0;
+        return true;
+      case "error":
+      case "moderation":
+        if (value.type === "error" || (isObj(value.moderation_response) && value.moderation_response.blocked)) {
+          this.error = String(value.message ?? value.error ?? value.detail ?? "ChatGPT reported an error.");
+          return true;
+        }
+        return false;
+      default:
+        return false;
+    }
+  }
+
+  private delta(value: Json): boolean {
+    if (typeof value.c === "number") this.current = value.c;
+    const op = value.o as string | undefined;
+    const v = value.v;
+    // A new message at this index.
+    if (isObj(v) && isObj(v.message) && (value.p === undefined || value.p === "") && (op === undefined || op === "add")) {
+      this.messages.set(this.current, { ...v });
+      if (typeof v.conversation_id === "string") this.conversationId = v.conversation_id;
+      if (typeof v.error === "string" && v.error) this.error = v.error;
+      this.lastPath = undefined;
+      this.lastOp = undefined;
+      return true;
+    }
+    const root = this.messages.get(this.current);
+    if (!root) return false;
+    if (Array.isArray(v) && (op === undefined || op === "patch") && (value.p === undefined || value.p === "")) {
+      for (const one of v) {
+        if (!isObj(one)) continue;
+        applyOp(root, one as PatchOp);
+        this.lastPath = one.p as string | undefined;
+        this.lastOp = one.o as string | undefined;
+      }
+      return true;
+    }
+    if (value.p === undefined && op === undefined) {
+      // Shorthand: more of the last operation.
+      if (this.lastPath === undefined) return false;
+      applyOp(root, { p: this.lastPath, o: this.lastOp ?? "append", v });
+      return true;
+    }
+    applyOp(root, { p: value.p as string | undefined, o: op, v });
+    this.lastPath = value.p as string | undefined;
+    this.lastOp = op;
+    return true;
+  }
+
+  /** The turn's messages in stream order. */
+  turnMessages(): ChatGptMessage[] {
+    return [...this.messages.entries()].sort(([a], [b]) => a - b).map(([, m]) => m.message as ChatGptMessage).filter(Boolean);
+  }
+
+  /** The reply as it stands. */
+  reply(): ChatGptReply {
+    const messages = this.turnMessages();
+    let text = "";
+    const thoughts: string[] = [];
+    const images: string[] = [];
+    let responseId: string | undefined;
+    let model: string | undefined;
+    let pendingAsync = this.asyncPending;
+    const nativeTools: string[] = [];
+    for (const message of messages) {
+      const recipient = message.recipient ?? "all";
+      if (message.author?.role === "assistant" && /^(functions\.|python|container\.|computer\.|canmore\.)/.test(recipient) && !nativeTools.includes(recipient)) {
+        nativeTools.push(recipient);
+      }
+      model = modelOf(message) ?? model;
+      const content = message.content;
+      const type = content?.content_type;
+      if (message.author?.role === "assistant" && message.id) responseId = message.id;
+      if (type === "thoughts") {
+        for (const t of content?.thoughts ?? []) {
+          const line = [t.summary, t.content].filter((s) => typeof s === "string" && s.trim()).join(": ");
+          if (line) thoughts.push(line);
+        }
+        continue;
+      }
+      // Generated images come in tool messages (and again, hidden, as commentary).
+      for (const pointer of contentImages(content)) {
+        if (message.author?.role !== "user" && !images.includes(pointer)) images.push(pointer);
+      }
+      const md = message.metadata ?? {};
+      if (md.image_gen_async === true || (typeof md.async_task_type === "string" && md.async_task_type && message.status !== "finished_successfully")) {
+        pendingAsync = true;
+      }
+      if (isReplyMessage(message)) {
+        const part = cleanReplyText(contentText(content), md.content_references);
+        if (part) text = text ? `${text}\n\n${part}` : part;
+      }
+    }
+    return {
+      conversationId: this.conversationId,
+      inputMessageId: this.inputMessageId,
+      responseId,
+      text,
+      thoughts,
+      images,
+      model,
+      title: this.title,
+      error: this.error,
+      limitNotice: this.limitNotice,
+      pendingAsync,
+      nativeTools,
+      done: this.complete,
+    };
+  }
+}

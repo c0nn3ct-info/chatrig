@@ -40,7 +40,7 @@ Generation always goes through Chrome.
 
 ## Headless mode
 
-`--headless` or `CHATRIG_HEADLESS=1` runs Chrome without a window (the default for Gemini Web). Headless Chrome presents itself as the same Chrome with a window: its user agent, window and screen size match. When Qwen asks for sign-in or verification, chatrig reopens Chrome with a window on the same profile so you can complete it, then you retry. Headless mode does not save memory and may be challenged more often, so the default is a normal window.
+`--headless` or `CHATRIG_HEADLESS=1` runs Chrome without a window (the default for Gemini Web and ChatGPT). Headless Chrome presents itself as the same Chrome with a window: its user agent, window and screen size match. When Qwen asks for sign-in or verification, chatrig reopens Chrome with a window on the same profile so you can complete it, then you retry. Headless mode does not save memory and may be challenged more often, so the default is a normal window.
 
 ## Using your own Chrome
 

@@ -99,13 +99,15 @@ it("picks the next signed-in account, skipping one whose cached limits are used 
   expect(pool.next(qwen("default"), "qwen4-max", new Set(["qwen:default"]))).toBeUndefined();
 });
 
-it("moves to the other web chat once every account of this one is used up", () => {
+it("moves to another web chat once every account of this one is used up", () => {
   const pool = new AccountPool(new AccountBackend("default"), {
     create: (account) => new AccountBackend(account),
-    accounts: (service) => (service === "qwen" ? ["default"] : ["default"]),
+    accounts: () => ["default"],
   });
+  // The services in turn: Gemini Web after Qwen Web, then ChatGPT, then none.
   expect(pool.next({ service: "qwen", account: "default" }, "qwen3.7-plus", new Set(["qwen:default"]))).toEqual({ service: "gemini", account: "default" });
-  expect(pool.next({ service: "gemini", account: "default" }, "gemini-auto", new Set(["qwen:default", "gemini:default"]))).toBeUndefined();
+  expect(pool.next({ service: "gemini", account: "default" }, "gemini-auto", new Set(["qwen:default", "gemini:default"]))).toEqual({ service: "chatgpt", account: "default" });
+  expect(pool.next({ service: "chatgpt", account: "default" }, "gpt-6.2", new Set(["qwen:default", "gemini:default", "chatgpt:default"]))).toBeUndefined();
 });
 
 it("continues on another account in a new chat when the account runs out of limits", async () => {

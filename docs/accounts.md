@@ -22,9 +22,9 @@ chatrig --account work limits
 
 ## T3 Code
 
-Add one provider per account (**Settings → Providers → Add provider → Local ACP command**): for example `chatrig` with the arguments `acp` and `chatrig (work)` with `acp --account work`. Each provider lists only its own sessions and chats, and works with the account of that name on both web chats.
+Add one provider per account (**Settings → Providers → Add provider → Local ACP command**): for example `chatrig` with the arguments `acp` and `chatrig (work)` with `acp --account work`. Each provider lists only its own sessions and chats, and works with the account of that name on every provider.
 
-Usage bars come from the same helper daemon for every account of a web chat (8788 for Qwen Web, 8789 for Gemini Web); add one source per account and point `account` at it and `instance` at that provider:
+Usage bars come from the same helper daemon for every account of a web chat (8788 for Qwen Web, 8789 for Gemini Web, 8790 for ChatGPT); add one source per account and point `account` at it and `instance` at that provider:
 
 ```json
 {
@@ -37,7 +37,7 @@ Usage bars come from the same helper daemon for every account of a web chat (878
 
 ## Account failover
 
-When the account a session works in reports that its web chat's limit is used up, the session continues on the next signed-in account of that web chat that still has limits, and after the last one on the other web chat with its default model: it opens a new chat there with a text summary of the conversation (like `/compact`), says so in the reply, and stays on that account afterwards, also after T3 Code restarts it. Files attached to the interrupted prompt stay behind: they were uploaded to the first account. Accounts are tried in the order `chatrig accounts` prints, the same web chat's first; one whose cached limits show the model's daily limit or a shared pool used up is skipped. When no account of either web chat can take over, the limit error is shown as before.
+When the account a session works in reports that its provider's limit is used up, the session continues on the next signed-in account of that provider that still has limits, and after the last one on another provider with its default model: it opens a new chat there with a text summary of the conversation (like `/compact`), says so in the reply, and stays on that account afterwards, also after T3 Code restarts it. Files attached to the interrupted prompt stay behind: they were uploaded to the first account. Accounts are tried in the order `chatrig accounts` prints, the same provider's first; one whose cached limits show the model's daily limit or a shared pool used up is skipped. When no account of any provider can take over, the limit error is shown as before. [Providers](./providers.md#how-the-agent-picks-a-provider) shows the order in a picture.
 
 Failover is on by default. Turn it off with `--no-account-failover` or `CHATRIG_ACCOUNT_FAILOVER=0`. The OpenAI-compatible proxy does not fail over; run one per account.
 

@@ -6,7 +6,7 @@
 
 - macOS or Linux with Node.js 22.13 or newer, npm and Git.
 - Google Chrome, Chromium or Brave. If chatrig cannot find the browser, set `CHATRIG_CHROME_PATH` to its executable.
-- A chat.qwen.ai account, or a Google account for [Gemini Web](./gemini.md).
+- An account on at least one supported web chat: chat.qwen.ai, a Google account for [Gemini Web](./gemini.md), or a [ChatGPT](./chatgpt.md) account.
 
 ## Build
 
@@ -23,13 +23,13 @@ If you'd rather not use `npm link`, symlink the launcher yourself: `ln -s "$PWD/
 ## Sign in
 
 ```bash
-chatrig login              # opens chatrig's Chrome on Qwen Web, then on Gemini Web
-chatrig status             # checks Chrome, both sign-ins and the model lists
+chatrig login              # opens chatrig's Chrome on each provider's sign-in in turn
+chatrig status             # checks Chrome, the sign-ins and the model lists
 ```
 
 chatrig keeps its own Chrome profile, separate from your everyday browser. You sign in once; the session stays in that profile.
 
-`chatrig login` opens Qwen Web first, then Gemini Web; sign in to both, or close the window of one you do not use. `chatrig login qwen` or `chatrig login gemini` signs in to one.
+`chatrig login` opens each provider's sign-in in turn; sign in to the ones you use and close the others. `chatrig login qwen` or `chatrig login gemini` signs in to one.
 
 ## Run a first task
 
@@ -40,13 +40,13 @@ cd ~/code/your-project
 chatrig --mode plan -p "Explain how this project is organized and where to start reading"
 ```
 
-The answer arrives in the terminal, and the same chat appears in your chat.qwen.ai history. To run it on Gemini Web, add `-m gemini-4-hydrogen`.
+The answer arrives in the terminal, and the same chat appears in your chat.qwen.ai history. To run it on Gemini Web, add `-m gemini-4-hydrogen`; on ChatGPT, `-m gpt-6.2`.
 
 ## Connect a client
 
 ### T3 Code
 
-Run `which chatrig` and copy the path it prints. In T3 Code open **Settings → Providers → Add provider → Show more → Local ACP command** and fill in **Display Name** `chatrig`, **Executable path/name** the path you copied, and **Arguments** `acp`. Save, then choose chatrig and a model of either web chat in a new thread. [T3 Code](./t3-code.md) covers usage bars and session import.
+Run `which chatrig` and copy the path it prints. In T3 Code open **Settings → Providers → Add provider → Show more → Local ACP command** and fill in **Display Name** `chatrig`, **Executable path/name** the path you copied, and **Arguments** `acp`. Save, then choose chatrig and a model of any provider in a new thread. [T3 Code](./t3-code.md) covers usage bars and session import.
 
 ### Other ACP clients
 
@@ -80,4 +80,4 @@ Restart your ACP client or the proxy afterwards: they run the built files. Sessi
 1. Quit the clients that run chatrig, then run `npm unlink -g chatrig` (or delete your `~/.local/bin/chatrig` link) and delete the cloned folder.
 2. If you also want to remove local data, delete the data directory (`~/.chatrig/`, or the path in `CHATRIG_HOME`) and the configuration directory (`~/.config/chatrig/`, or under `XDG_CONFIG_HOME`).
 
-Web chats that chatrig created stay in your Qwen or Gemini history until you delete them there.
+Web chats that chatrig created stay in each web chat's history until you delete them there.

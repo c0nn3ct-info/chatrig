@@ -101,7 +101,7 @@ export const DEFAULT_ACCOUNT = "default";
 const ACCOUNT_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
 /** The web chat service the harness drives. */
-export type HarnessProvider = "qwen" | "gemini";
+export type HarnessProvider = "qwen" | "gemini" | "chatgpt";
 
 /** The harness's environment variables. */
 export type EnvName =
@@ -135,13 +135,13 @@ function envFlag(name: EnvName): boolean {
   return /^(1|true|yes)$/i.test(envValue(name) ?? "");
 }
 
-// One agent works over both services: a backend, the work it does and the files it keeps belong to one service, and
+// One agent works over all services: a backend, the work it does and the files it keeps belong to one service, and
 // the code that runs for it reads that service from the scope it runs in (inService). Outside any scope the service
 // is the one a helper daemon was started for (CHATRIG_PROVIDER, set by the process that starts it), else Qwen Web.
 const serviceScope = new AsyncLocalStorage<HarnessProvider>();
 
 /** Both web chat services, in the order chatrig offers them. */
-export const SERVICES: readonly HarnessProvider[] = ["qwen", "gemini"];
+export const SERVICES: readonly HarnessProvider[] = ["qwen", "gemini", "chatgpt"];
 
 /** The service of the work in hand. */
 export function currentProvider(): HarnessProvider {
@@ -150,7 +150,8 @@ export function currentProvider(): HarnessProvider {
   const v = envValue("CHATRIG_PROVIDER")?.toLowerCase();
   if (!v || v === "qwen") return "qwen";
   if (v === "gemini") return "gemini";
-  throw new Error(`Unknown service "${v}": qwen or gemini.`);
+  if (v === "chatgpt") return "chatgpt";
+  throw new Error(`Unknown service "${v}": qwen, gemini or chatgpt.`);
 }
 
 /** Runs `fn`, and everything it awaits, as work of `service`. */
@@ -158,14 +159,23 @@ export function inService<T>(service: HarnessProvider, fn: () => T): T {
   return serviceScope.run(service, fn);
 }
 
-/** The service a model belongs to: Gemini Web's ids start with "gemini-", every other one is Qwen Web's. */
+/** The service a model belongs to: Gemini Web's ids start with "gemini-", ChatGPT's with "gpt-", every other one is Qwen Web's. */
 export function serviceOfModel(model: string): HarnessProvider {
-  return /^gemini-/i.test(model.trim()) ? "gemini" : "qwen";
+  const v = model.trim();
+  if (/^gemini-/i.test(v)) return "gemini";
+  if (/^(gpt-|chatgpt)/i.test(v)) return "chatgpt";
+  return "qwen";
 }
 
-/** The service a web chat id belongs to: Gemini Web's are "c_" and hex digits, Qwen Web's are UUIDs. */
+/**
+ * The service a web chat id belongs to: Gemini Web's are "c_" and hex digits; ChatGPT's are UUIDs of version 8
+ * (or a chatgpt.com link, or "chatgpt-new-" before the first reply); Qwen Web's are UUIDs of version 4.
+ */
 export function serviceOfChat(chatId: string): HarnessProvider {
-  return /^c_[0-9a-f]+$/i.test(chatId.trim()) ? "gemini" : "qwen";
+  const v = chatId.trim();
+  if (/^c_[0-9a-f]+$/i.test(v)) return "gemini";
+  if (/^chatgpt-new-/i.test(v) || /chatgpt\.com\//i.test(v) || /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) return "chatgpt";
+  return "qwen";
 }
 
 /** The one command people type. */
@@ -180,7 +190,7 @@ export function cliCommand(args: string): string {
 
 /** A web chat service's name as people know it (the service in hand by default). */
 export function serviceName(service: HarnessProvider = currentProvider()): string {
-  return service === "gemini" ? "Gemini Web" : "Qwen Web";
+  return service === "gemini" ? "Gemini Web" : service === "chatgpt" ? "ChatGPT" : "Qwen Web";
 }
 
 function configHome(): string {
@@ -294,7 +304,8 @@ export function getDefaultModelId(): string {
 export function defaultModelFor(service: HarnessProvider, account?: string): string {
   const configured = envValue("CHATRIG_DEFAULT_MODEL");
   if (configured && serviceOfModel(configured) === service) return configured;
-  return service === "gemini" ? inService("gemini", () => geminiDefaultModel(account)) : "qwen3.7-plus";
+  if (service === "gemini") return inService("gemini", () => geminiDefaultModel(account));
+  return service === "chatgpt" ? "gpt-6.2" : "qwen3.7-plus";
 }
 
 /**
@@ -315,13 +326,13 @@ function geminiDefaultModel(account?: string): string {
 
 /**
  * Whether Chrome runs without a window: CHATRIG_HEADLESS when set, otherwise
- * on for Gemini Web (a window would show on screen at every Chrome start and
- * with every passkey prompt) and off for Qwen Web.
+ * on for Gemini Web and ChatGPT (a window would show on screen at every Chrome
+ * start and with every passkey prompt) and off for Qwen Web.
  */
 export function isHeadlessMode(): boolean {
   const v = envValue("CHATRIG_HEADLESS");
   if (v !== undefined) return /^(1|true|yes)$/i.test(v);
-  return currentProvider() === "gemini";
+  return currentProvider() !== "qwen";
 }
 
 export function isMockBackendEnabled(): boolean {

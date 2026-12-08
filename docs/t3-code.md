@@ -12,7 +12,7 @@
    - **Display Name**: `chatrig`
    - **Executable path/name**: the full path printed by `which chatrig`
    - **Arguments**: `acp`
-4. Choose **chatrig**, a model of either web chat (Qwen Web or Gemini Web) and, if you like, a project, a chat, the thinking mode, search, the sandbox and the permission mode.
+4. Choose **chatrig**, a model of any provider and, if you like, a project, a chat, the thinking mode, search, the sandbox and the permission mode.
 
 The same provider can also be added by editing `~/.t3/userdata/settings.json`:
 
@@ -41,7 +41,7 @@ See [Sessions and chats](./sessions.md) for turn controls.
 
 ## Usage bars
 
-T3 Code polls "HTTP quota sources" and draws their limits as usage bars next to the provider. chatrig serves one per web chat from its helper daemons (`chatrig quota-server`, Qwen Web on `127.0.0.1:8788`, Gemini Web on `127.0.0.1:8789`), which `chatrig acp` starts automatically. Add both sources to `~/.t3/userdata/settings.json`:
+T3 Code polls "HTTP quota sources" and draws their limits as usage bars next to the provider. chatrig serves one per web chat from its helper daemons (`chatrig quota-server`, Qwen Web on `127.0.0.1:8788`, Gemini Web on `127.0.0.1:8789`, ChatGPT on `127.0.0.1:8790`), which `chatrig acp` starts automatically. Add a source for each web chat you use to `~/.t3/userdata/settings.json`:
 
 ```json
 {
@@ -56,6 +56,12 @@ T3 Code polls "HTTP quota sources" and draws their limits as usage bars next to 
       "kind": "http",
       "label": "Gemini Web",
       "url": "http://127.0.0.1:8789/t3/quota?instance=chatrig",
+      "enabled": true
+    },
+    "chatrig_chatgpt": {
+      "kind": "http",
+      "label": "ChatGPT",
+      "url": "http://127.0.0.1:8790/t3/quota?instance=chatrig",
       "enabled": true
     }
   }
@@ -73,6 +79,10 @@ curl http://127.0.0.1:8788/t3/quota?instance=chatrig
 ## Gemini Web
 
 Gemini models are in the same provider's Model list once you have signed in with `chatrig login gemini`; picking one moves the conversation to Gemini Web. Gemini's usage bars come from its own helper daemon: add a second HTTP usage source for the same provider, with the URL `http://127.0.0.1:8789/t3/quota?instance=<provider id>`. The 5-hour window shows as a session bar and the weekly cap as a weekly bar. See [Gemini Web](./gemini.md).
+
+## ChatGPT
+
+ChatGPT models are in the same Model list once you have signed in with `chatrig login chatgpt`; picking one moves the conversation to ChatGPT. The Thinking option there sets the picker's power (High, Medium, Instant). ChatGPT's usage bars come from port 8790: the 5-hour window as a session bar and the weekly window as a weekly bar. See [ChatGPT](./chatgpt.md).
 
 ## Tools from T3
 

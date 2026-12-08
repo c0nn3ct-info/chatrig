@@ -26,7 +26,7 @@
 
 **«chat.qwen.ai returned a verification or security challenge.»** Qwen просит пройти капчу или другую проверку. Выполните `chatrig login` и пройдите её в окне. chatrig никогда не решает и не обходит такие проверки.
 
-Для Gemini Web используйте `chatrig login gemini`. Проблемы, характерные для Gemini, описаны на странице [Gemini Web](./gemini.md#устранение-проблем).
+Для Gemini Web используйте `chatrig login gemini`, для ChatGPT `chatrig login chatgpt`. Проблемы, характерные для этих сервисов, описаны на страницах [Gemini Web](./gemini.md#устранение-проблем) и [ChatGPT](./chatgpt.md#устранение-проблем).
 
 ## Лимиты
 
@@ -44,13 +44,13 @@
 curl http://127.0.0.1:8788/t3/quota?instance=qwen_web
 ```
 
-Значение `instance` должно совпадать с ключом провайдера в настройках T3. Для Gemini Web используйте порт 8789 или порт, заданный в `CHATRIG_QUOTA_PORT`.
+Значение `instance` должно совпадать с ключом провайдера в настройках T3. Для Gemini Web используйте порт 8789, для ChatGPT 8790, или порт, заданный в `CHATRIG_QUOTA_PORT`.
 
 **В сессии что-то пошло не так.** chatrig записывает ACP-запросы, которые отправляет T3, в `~/.chatrig/logs/acp-trace.ndjson`. Текст запросов туда не попадает, если не задано `CHATRIG_TRACE_PROMPTS=1`.
 
 ## Порты
 
-OpenAI-совместимый прокси слушает порт 8787, вспомогательный демон порт 8788 (8789 для Gemini Web). Если порт занят, передайте `chatrig serve --port <n>` или задайте `CHATRIG_QUOTA_PORT`.
+OpenAI-совместимый прокси слушает порт 8787, вспомогательный демон порт 8788 (8789 для Gemini Web, 8790 для ChatGPT). Если порт занят, передайте `chatrig serve --port <n>` или задайте `CHATRIG_QUOTA_PORT`.
 
 ## Если проблема не решилась
 

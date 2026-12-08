@@ -215,7 +215,7 @@ export async function cleanupDeletedChats(opts: {
   }
   if (backends.size === 0) return { removedSessions: removed, pending: pending.length };
   try {
-    // This daemon serves one service; the other service's chats wait in that service's own queue.
+    // This daemon serves one service; another service's chats wait in that service's own queue.
     const left = await drainPendingDeletions((account, service) => (service === currentProvider() ? backends.get(account) : undefined), AbortSignal.timeout(60_000));
     return { removedSessions: removed, pending: left };
   } finally {
