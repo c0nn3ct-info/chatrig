@@ -279,7 +279,8 @@
   color: var(--brand-amber);
 }
 
-.landing :is(p, dd, li, .al-lead) > code:not([class]) {
+/* A step's result sits in a span beside its check mark, so the words run as one line of text. */
+.landing :is(p, dd, li, .al-lead, .timeline__result > span) > code:not([class]) {
   padding: 0.05em 0.3em;
   border-radius: var(--radius-xs);
   background: var(--fill-1);

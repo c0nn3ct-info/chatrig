@@ -62,12 +62,20 @@ Gemini Web, ChatGPT and Claude work differently: chatrig puts the prompt into th
 
 ### Requirements
 
-- macOS or Linux with Node.js 22.13 or newer, npm and Git.
+- macOS or Linux with Node.js 22.13 or newer and npm. A build from source also needs Git.
 - Google Chrome, Chromium or Brave. If chatrig cannot find the browser, set `CHATRIG_CHROME_PATH` to its executable.
-- A chat.qwen.ai account, a Google account for Gemini Web, or a ChatGPT account.
+- A chat.qwen.ai account, a Google account for Gemini Web, a ChatGPT account or a Claude account.
 - Optional: [T3 Code](https://t3.codes) or another ACP client for interactive work.
 
-### Build
+### Install
+
+```bash
+npm install -g https://github.com/c0nn3ct-info/chatrig/releases/latest/download/chatrig.tgz
+```
+
+npm downloads the latest [release](https://github.com/c0nn3ct-info/chatrig/releases) and puts `chatrig` on your PATH. Run the same command to update.
+
+### Build from source
 
 ```bash
 git clone https://github.com/c0nn3ct-info/chatrig.git
@@ -151,7 +159,7 @@ chatrig reads project instructions from `AGENTS.md` (and `QWEN.md`). It looks fo
 
 | Topic | What it covers |
 | --- | --- |
-| [Install](./docs/install.md) | Requirements, build, sign-in, first task, connecting a client, update and uninstall |
+| [Install](./docs/install.md) | Requirements, install from a release or from source, sign-in, first task, connecting a client, update and uninstall |
 | [T3 Code](./docs/t3-code.md) | Provider setup, session import, usage bars, other web chats, MCP from T3, diagnostics |
 | [Terminal and CLI](./docs/terminal.md) | One-shot runs, JSON output, commands, slash commands |
 | [OpenAI-compatible proxy](./docs/openai-proxy.md) | Endpoints, streaming, tool calls, client setup |

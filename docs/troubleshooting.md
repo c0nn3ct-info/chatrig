@@ -6,7 +6,7 @@ Start with `chatrig status`. It checks Chrome, the saved session and the model l
 
 ## Installation
 
-**`chatrig: command not found`.** `npm link` puts `chatrig` in npm's global bin directory. Check that it is on your `PATH` (`npm prefix -g` shows where it is), or symlink `bin/chatrig` into a directory that is.
+**`chatrig: command not found`.** `npm install -g` and `npm link` put `chatrig` in npm's global bin directory. Check that it is on your `PATH` (`npm prefix -g` shows where it is). With a build from source you can also symlink `bin/chatrig` into a directory that is.
 
 **Errors on start, or a client that cannot run chatrig.** chatrig needs Node.js 22.13 or newer. A client such as T3 Code may run a different Node than your shell; `node --version` in both tells.
 

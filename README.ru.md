@@ -62,12 +62,20 @@ chatrig запускает агента для разработки у вас н
 
 ### Что понадобится
 
-- macOS или Linux, Node.js 22.13 или новее, npm и Git.
+- macOS или Linux, Node.js 22.13 или новее и npm. Для сборки из исходников понадобится ещё Git.
 - Google Chrome, Chromium или Brave. Если chatrig не находит браузер, укажите путь к исполняемому файлу в `CHATRIG_CHROME_PATH`.
-- Аккаунт chat.qwen.ai, аккаунт Google для Gemini Web или аккаунт ChatGPT.
+- Аккаунт chat.qwen.ai, аккаунт Google для Gemini Web, аккаунт ChatGPT или аккаунт Claude.
 - По желанию: [T3 Code](https://t3.codes) или другой ACP-клиент для интерактивной работы.
 
-### Сборка
+### Установка
+
+```bash
+npm install -g https://github.com/c0nn3ct-info/chatrig/releases/latest/download/chatrig.tgz
+```
+
+npm скачает последний [релиз](https://github.com/c0nn3ct-info/chatrig/releases) и добавит команду `chatrig` в PATH. Обновляется chatrig той же командой.
+
+### Сборка из исходников
 
 ```bash
 git clone https://github.com/c0nn3ct-info/chatrig.git
@@ -151,7 +159,7 @@ curl $OPENAI_BASE_URL/models
 
 | Раздел | О чём |
 | --- | --- |
-| [Установка](./docs/ru/install.md) | Требования, сборка, вход, первая задача, подключение клиента, обновление и удаление |
+| [Установка](./docs/ru/install.md) | Требования, установка из релиза или из исходников, вход, первая задача, подключение клиента, обновление и удаление |
 | [T3 Code](./docs/ru/t3-code.md) | Подключение провайдера, импорт сессий, индикаторы лимитов, другие веб-чаты, MCP из T3, диагностика |
 | [Терминал и CLI](./docs/ru/terminal.md) | Разовые запросы, вывод в JSON, команды, slash-команды |
 | [OpenAI-совместимый прокси](./docs/ru/openai-proxy.md) | Эндпоинты, потоковые ответы, вызов инструментов, настройка клиентов |

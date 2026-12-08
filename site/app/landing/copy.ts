@@ -249,16 +249,16 @@ export const WORDS = {
       },
     },
     install: {
-      heading: 'Install from source.',
-      lead: 'Requires macOS or Linux, Node.js 22.13 or newer, Git, and Google Chrome, Chromium or Brave.',
+      heading: 'Install from a release.',
+      lead: 'Requires macOS or Linux, Node.js 22.13 or newer, and Google Chrome, Chromium or Brave. The install guide also covers a build from source.',
       label: 'Installation steps',
       steps: {
-        build: {
-          title: 'Build and link',
-          text: 'Clone the repository, build it and link the command.',
+        install: {
+          title: 'Install',
+          text: 'npm installs the latest release from GitHub. The same command updates it later.',
           result: '`chatrig` is on your PATH.',
-          label: 'Build chatrig',
-          code: 'git clone https://github.com/c0nn3ct-info/chatrig.git\ncd chatrig\nnpm install && npm run build\nnpm link',
+          label: 'Install chatrig',
+          code: 'npm install -g \\\n  https://github.com/c0nn3ct-info/chatrig/releases/latest/download/chatrig.tgz',
         },
         signin: {
           title: 'Sign in',
@@ -554,16 +554,16 @@ export const WORDS = {
       },
     },
     install: {
-      heading: 'Установка из исходников.',
-      lead: 'Нужны macOS или Linux, Node.js 22.13 или новее, Git и Google Chrome, Chromium или Brave.',
+      heading: 'Установка из релиза.',
+      lead: 'Нужны macOS или Linux, Node.js 22.13 или новее и Google Chrome, Chromium или Brave. Сборка из исходников описана в подробной инструкции.',
       label: 'Шаги установки',
       steps: {
-        build: {
-          title: 'Соберите chatrig',
-          text: 'Клонируйте репозиторий, соберите проект и подключите команду.',
+        install: {
+          title: 'Установите chatrig',
+          text: 'npm скачает последний релиз с GitHub. Эта же команда потом его обновит.',
           result: 'Команда `chatrig` доступна в терминале.',
-          label: 'Сборка chatrig',
-          code: 'git clone https://github.com/c0nn3ct-info/chatrig.git\ncd chatrig\nnpm install && npm run build\nnpm link',
+          label: 'Установка chatrig',
+          code: 'npm install -g \\\n  https://github.com/c0nn3ct-info/chatrig/releases/latest/download/chatrig.tgz',
         },
         signin: {
           title: 'Войдите в веб-чаты',

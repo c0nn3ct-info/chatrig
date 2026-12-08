@@ -25,7 +25,7 @@ function Step({ n, title, text, result, wide, children }: { n: number; title: st
         {result ? (
           <p className="timeline__result">
             <Check aria-hidden="true" />
-            {rich(result)}
+            <span>{rich(result)}</span>
           </p>
         ) : null}
       </div>
@@ -64,11 +64,11 @@ function Picker({ w, lang }: { w: W['steps']['connect']; lang: Lang }) {
 }
 
 export function Install({ w, lang }: { w: W; lang: Lang }) {
-  const { build, signin, connect, first } = w.steps;
+  const { install, signin, connect, first } = w.steps;
   return (
     <ol className="timeline" aria-label={w.label}>
-      <Step n={1} title={build.title} text={build.text} result={build.result}>
-        <CodeBlock label={build.label} code={build.code} />
+      <Step n={1} title={install.title} text={install.text} result={install.result}>
+        <CodeBlock label={install.label} code={install.code} />
       </Step>
       <Step n={2} title={signin.title} text={signin.text} result={signin.result}>
         <CodeBlock label={signin.label} code={signin.code} />
