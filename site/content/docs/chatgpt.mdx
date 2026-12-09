@@ -3,7 +3,7 @@ title: "ChatGPT (experimental)"
 description: "The same agent on chatgpt.com: models and power, projects, tools, sign-in and limits."
 ---
 
-chatrig's agent works on ChatGPT (chatgpt.com) next to Qwen Web, Gemini Web and Claude, in one session: a ChatGPT model moves the conversation there, ChatGPT's tools (`chatgpt_web`, `ask_chatgpt`, images) are offered in every conversation, and subagents can run on ChatGPT models. The agent loop, local tools, permissions, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same. See [Web chats](/docs/providers) for how the services work together.
+The chatrig agent works on ChatGPT (chatgpt.com) next to Qwen Web, Gemini Web and Claude, in one session: a ChatGPT model moves the conversation there, ChatGPT's tools (`chatgpt_web`, `ask_chatgpt`, images) are offered in every conversation, and subagents can run on ChatGPT models. The agent loop, local tools, permissions, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same. See [Web chats](/docs/providers) for how the services work together.
 
 ```bash
 chatrig login chatgpt               # sign in to ChatGPT in chatrig's Chrome (once)
@@ -38,7 +38,7 @@ chatrig projects chatgpt            # the account's projects
 | `auto` (the ChatGPT default) | Medium | Thinking with standard effort |
 | `enabled` | High | Thinking with extended effort; uses the limits faster |
 
-chatrig sets the picker before each turn when it shows something else, and checks the request the page sent: when the model or effort differ from the ones asked for (the account's plan lacks them, or the picker changed), the turn reports it as a notice.
+Before each turn, chatrig sets the picker when it shows something else, and checks the request the page sent: when the model or effort differ from the ones asked for (the account's plan lacks them, or the picker changed), the turn reports it as a notice.
 
 ## Instructions and projects
 
@@ -61,7 +61,7 @@ ChatGPT's own tools are offered in every conversation once an account is signed 
 | `chatgpt_account` | Reads the plan, the usage windows and credits, the models, the saved memories, the custom instructions, the scheduled tasks and the apps linked to the account |
 | `chatgpt_personalization` | Deletes saved memories (by id or text) and changes the custom instructions (name, occupation, about you, how ChatGPT responds, on or off) |
 
-Deep research may first ask what to focus on; the agent answers with `chatgpt_web`, `deep_research` and the chat's id. The research then starts on its own and usually takes a few minutes. chatrig reads the chat until the report is there (for up to an hour) and lists the report's sources after it.
+Deep research may first ask what to focus on; the agent answers with `chatgpt_web`, `deep_research` and the chat's id. The research then starts on its own and usually takes a few minutes. Until the report is there, chatrig keeps reading the chat (for up to an hour), then lists the report's sources after it.
 
 Work always starts a chat of its own and switches the composer from Chat to Work. A Work job keeps going after its first reply (browsing, apps), so chatrig follows the chat until the job is done, for up to 30 minutes, and returns the final reply. When Work asks something back, the agent answers with `chatgpt_web`, `work` and the chat's id.
 
@@ -71,7 +71,7 @@ Scheduled tasks are prompts ChatGPT runs on its own, posting each run to the tas
 
 Files and images attached to a prompt (in T3 Code or with `read_file` on an image) are uploaded through the composer.
 
-ChatGPT's models also have tools of their own inside the web app (a code sandbox, `functions.*`). They cannot reach chatrig's tools or the workspace. When a model answers an agent turn with them instead of `<local_tool_call>` blocks, chatrig asks it once more in the same chat. Some answers come as components the page draws: weather cards with an hourly forecast, currency converters, status badges, citations. chatrig turns them into plain text and holds back a component while it streams, until it reads as text.
+ChatGPT's models also have tools of their own inside the web app (a code sandbox, `functions.*`). They cannot reach chatrig's tools or the workspace. When a model answers an agent turn with them instead of `<local_tool_call>` blocks, chatrig asks it once more in the same chat. Some answers come as components the page draws: weather cards with an hourly forecast, currency converters, status badges, citations. These become plain text, and while a component streams, chatrig holds it back until it reads as text.
 
 ## Chats
 

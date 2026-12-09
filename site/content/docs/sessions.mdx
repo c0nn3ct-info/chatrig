@@ -13,7 +13,7 @@ chatrig run "What did we decide last time?" --resume <chatId>
 chatrig -p "continue" --continue            # the first chat in the account's list
 ```
 
-chatrig keeps the server-side history: it sends the next turn with the right parent message and picks up the chat's model. Image (`t2i`) chats stay in image generation mode.
+The server-side history carries on: chatrig sends the next turn with the right parent message and picks up the chat's model. Image (`t2i`) chats stay in image generation mode.
 
 Like the web client, chatrig loads only the latest turns, so long chats open quickly. `/older` shows earlier messages, 10 turns at a time.
 
@@ -29,7 +29,7 @@ A session remembers the web chats it created: its own chats (also after `/new`, 
 
 When a chat cannot be deleted right away (Chrome closed, a captcha), it is queued in `~/.chatrig/pending-chat-deletions.json`, and the helper daemon retries while chatrig's Chrome is running.
 
-chatrig keeps each session's working state (history, rewind points, the active branch) in `~/.chatrig/sessions/` and restores it when a client reconnects. For T3 Code session import, see [T3 Code](/docs/t3-code#sessions).
+Each session's working state (history, rewind points, the active branch) is kept in `~/.chatrig/sessions/` and restored when a client reconnects. For T3 Code session import, see [T3 Code](/docs/t3-code#sessions).
 
 ## Turn controls
 
@@ -51,7 +51,7 @@ Notes:
 
 ## Reliability
 
-- chatrig records each reply's id as soon as the web chat starts streaming it. After a crash or restart the next prompt continues the same web chat instead of sending the previous prompt again.
+- Each reply's id is recorded as soon as the web chat starts streaming it. After a crash or restart the next prompt continues the same web chat instead of sending the previous prompt again.
 - Changing to another model of the same provider continues the current chat; a model of another provider continues in a new chat there, opened with a summary.
 - Web chat errors are shown in the reply and never end the session.
-- On Qwen Web, `quota_limit` ("high demand") usually means the model is briefly overloaded. chatrig resends the same request after 3, 6, 12, 20, 30 and 30 seconds and tells you it is waiting. Before the first retry it checks your limits: if the model's daily cap or the shared pool is used up, it stops and names the reset time. If all retries fail, the conversation continues from the last reply, so you can send the prompt again.
+- On Qwen Web, `quota_limit` ("high demand") usually means the model is briefly overloaded. In that case chatrig resends the same request after 3, 6, 12, 20, 30 and 30 seconds and tells you it is waiting. Before the first retry it checks your limits: if the model's daily cap or the shared pool is used up, it stops and names the reset time. If all retries fail, the conversation continues from the last reply, so you can send the prompt again.

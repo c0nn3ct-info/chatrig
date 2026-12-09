@@ -23,16 +23,16 @@
 </p>
 
 > [!IMPORTANT]
-> chatrig is an unofficial project. It is not affiliated with, endorsed by or supported by the companies behind the web chats it works with. It automates web chat apps, such as [chat.qwen.ai](https://chat.qwen.ai), [gemini.google.com](https://gemini.google.com), [chatgpt.com](https://chatgpt.com) and [claude.ai](https://claude.ai), in a Chrome profile you sign in to yourself, so it uses the plan you already have and needs no API key. It depends on how those sites work today and can break when they change. Their terms may restrict automated use, so read them first.
+> This is an unofficial project. It is not affiliated with, endorsed by or supported by the companies behind the web chats it works with. It automates web chat apps, such as [chat.qwen.ai](https://chat.qwen.ai), [gemini.google.com](https://gemini.google.com), [chatgpt.com](https://chatgpt.com) and [claude.ai](https://claude.ai), in a Chrome profile you sign in to yourself, so it uses the plan you already have and needs no API key. It depends on how those sites work today and can break when they change. Their terms may restrict automated use, so read them first.
 >
-> You complete sign-in and every verification step yourself, and chatrig never solves or bypasses captchas. It types credentials only for Gemini Web, and only from files you pass to `chatrig login gemini --email-file … --password-file …`. The chat service receives what a chat would: your prompts, project instructions and the output of the agent's tools, including the files it reads. chatrig adds no analytics or telemetry.
+> You complete sign-in and every verification step yourself, and chatrig never solves or bypasses captchas. It types credentials only for Gemini Web, and only from files you pass to `chatrig login gemini --email-file … --password-file …`. The chat service receives what a chat would: your prompts, project instructions and the output of the agent's tools, including the files it reads. No analytics or telemetry is added.
 
-chatrig runs a coding agent on your machine and sends each model request through the AI web chats you already use, picking the one a task needs. Each web chat plugs in as a provider: Qwen Web, Gemini Web, ChatGPT and Claude today (see [Providers](./docs/providers.md)). The agent works with your files, the shell, MCP servers, a test browser and subagents. You can use it from [T3 Code](https://t3.codes) or another [Agent Client Protocol](https://agentclientprotocol.com/) client, run one-shot prompts in the terminal, or put it behind a local OpenAI-compatible proxy.
+With chatrig, a coding agent runs on your machine and sends each model request through the AI web chats you already use, picking the one a task needs. Each web chat plugs in as a provider: Qwen Web, Gemini Web, ChatGPT and Claude today (see [Providers](./docs/providers.md)). The agent works with your files, the shell, MCP servers, a test browser and subagents. You can use it from [T3 Code](https://t3.codes) or another [Agent Client Protocol](https://agentclientprotocol.com/) client, run one-shot prompts in the terminal, or put it behind a local OpenAI-compatible proxy.
 
 ## Features
 
 - Every request goes through the service's own page, in a dedicated Chrome profile signed in to your account.
-- chatrig is an ACP agent for T3 Code, where it is tested, and for other ACP clients such as Zed, JetBrains IDEs and Neovim, which should work but are not tested yet. It also runs one-shot prompts for scripts and serves an OpenAI-compatible API with streaming and tool calls.
+- As an ACP agent, chatrig works in T3 Code, where it is tested, and in other ACP clients such as Zed, JetBrains IDEs and Neovim, which should work but are not tested yet. It also runs one-shot prompts for scripts and serves an OpenAI-compatible API with streaming and tool calls.
 - The agent reads and edits files, showing each edit that needs approval as a diff. It runs shell commands (with background jobs and an optional sandbox), fetches web pages, drives a test browser tab and calls MCP servers. It supports hooks, custom commands and skills, `AGENTS.md` instructions, permission modes with saved rules, rewind with file checkpoints, compaction and `/review`.
 - The lead agent configures each subagent: its model, its tools and its context (files, a digest of the conversation or a fork of the current chat). It can show you a subagent's exact first message before running it.
 - Several web chats work as one agent, each as a provider. The model picks where the conversation runs, and the agent calls another provider when a task needs it: its deep research, search or image generation, a second opinion from its models, or a subagent on one of them. When one runs out of limits, the conversation continues on another.
@@ -41,7 +41,7 @@ chatrig runs a coding agent on your machine and sends each model request through
 - A new web chat plugs in through one interface, with generation still on its own page. Providers today are Qwen Web, Gemini Web (experimental), ChatGPT (experimental) and Claude (experimental).
 - `/clear`, deleting a session and deleting a thread in T3 Code all delete the web chats that session created. Chats you only attached stay where they are.
 - `chatrig limits` shows your plan, the shared usage pool, per-model daily limits and credits, and T3 Code draws them as usage bars. Token and cost statistics stay on your machine.
-- chatrig retries overloaded requests, and errors never end a session. It reads limits and chat lists without the browser and closes Chrome when it sits idle.
+- Overloaded requests are retried, and errors never end a session. Limits and chat lists are read without the browser, and Chrome closes when it sits idle.
 
 ## How it works
 
@@ -52,7 +52,7 @@ chatrig runs a coding agent on your machine and sends each model request through
   </picture>
 </p>
 
-- chatrig sends generation requests with `window.fetch` from its own chat.qwen.ai tab, so Qwen's web client adds the cookies and request signatures the server expects.
+- Generation requests go out with `window.fetch` from chatrig's own chat.qwen.ai tab, so Qwen's web client adds the cookies and request signatures the server expects.
 - Account requests (limits, plan, billing) and read-only chat requests go out from Node with the saved session first. If Qwen refuses them, chatrig sends them through the browser.
 - A small helper daemon serves limits to T3 Code, retries pending chat deletions and closes Chrome once it has been idle. The next request starts Chrome again with the same profile.
 
@@ -153,7 +153,7 @@ Command-line options and environment variables control most of chatrig's behavio
 | `CHATRIG_QUOTA_PORT` | `8788` (Gemini Web: `8789`, ChatGPT: `8790`) | Helper daemon port; `0` turns the daemon off |
 | `CHATRIG_HOME` | `~/.chatrig` | Where the Chrome profiles, sessions and logs live (Gemini Web and ChatGPT keep their own in `providers/gemini` and `providers/chatgpt` inside it) |
 
-chatrig reads project instructions from `AGENTS.md` (and `QWEN.md`). It looks for custom commands and skills in `.chatrig/` or `.agents/` in the project and in `~/.config/chatrig/` or `~/.agents/`. See [Tools and permissions](./docs/tools-and-permissions.md).
+Project instructions come from `AGENTS.md` (and `QWEN.md`). Custom commands and skills are looked up in `.chatrig/` or `.agents/` in the project and in `~/.config/chatrig/` or `~/.agents/`. See [Tools and permissions](./docs/tools-and-permissions.md).
 
 ## Documentation
 
@@ -184,25 +184,25 @@ The same pages are on the website, [chatrig.c0nn3ct.info/docs](https://chatrig.c
 No. It is an independent project that automates the chat.qwen.ai, gemini.google.com, chatgpt.com and claude.ai web apps through your own browser session. Their terms may restrict automated access, so read them before you use it. You are responsible for your account.
 
 **Do I need an API key or a paid plan?**
-You don't need an API key. chatrig uses whatever plan your account has, and `chatrig limits` shows what is left.
+You don't need an API key. Requests run on whatever plan your account has, and `chatrig limits` shows what is left.
 
 **What happens when the service asks for a captcha?**
-chatrig stops and asks you to complete the check in its Chrome window (`chatrig login`). It never solves or bypasses verification.
+The agent stops and asks you to complete the check in its Chrome window (`chatrig login`). It never solves or bypasses verification.
 
 **What does the chat service see, and does anything else leave my machine?**
-The service sees what a chat would: your prompts, project instructions and the output of the agent's tools, including the files it reads. chatrig adds no analytics or telemetry, and usage statistics stay in `~/.chatrig/`. Other traffic goes only where your own tools send it (`web_fetch`, MCP servers, shell commands).
+The service sees what a chat would: your prompts, project instructions and the output of the agent's tools, including the files it reads. No analytics or telemetry is added, and usage statistics stay in `~/.chatrig/`. Other traffic goes only where your own tools send it (`web_fetch`, MCP servers, shell commands).
 
 **Is it safe to leave running?**
-chatrig's servers listen on `127.0.0.1`; only the proxy can be moved with `--host`, and it should not be. The Chrome DevTools port has no authentication, so any local process can control chatrig's Chrome profile, and `~/.chatrig/session.json` holds your sign-in cookies (mode `0600`). Protect both as you would a password. Project hooks and custom commands run code from the project, so enable them only in repositories you trust. See [Security and privacy](./docs/security.md).
+All of chatrig's servers listen on `127.0.0.1`; only the proxy can be moved with `--host`, and it should not be. The Chrome DevTools port has no authentication, so any local process can control chatrig's Chrome profile, and `~/.chatrig/session.json` holds your sign-in cookies (mode `0600`). Protect both as you would a password. Project hooks and custom commands run code from the project, so enable them only in repositories you trust. See [Security and privacy](./docs/security.md).
 
 **Will Chrome stay open all the time?**
 No. The helper daemon closes it after 10 idle minutes (60 for Gemini Web and ChatGPT), and waits three times as long while a client is still connected to it. The next request starts Chrome again with the same profile. `CHATRIG_BROWSER_IDLE_MINUTES` changes the idle time.
 
 **Does it work on Windows?**
-Not yet. chatrig supports macOS and Linux.
+Not yet. Only macOS and Linux are supported.
 
 **What if a request says the model is busy or the limit is reached?**
-chatrig retries a temporary overload for about two minutes. When a limit is used up, the message tells you when it resets, and with several accounts the session moves to the next one. See [Troubleshooting](./docs/troubleshooting.md).
+A temporary overload is retried for about two minutes. When a limit is used up, the message tells you when it resets, and with several accounts the session moves to the next one. See [Troubleshooting](./docs/troubleshooting.md).
 
 ## Development
 
@@ -223,4 +223,4 @@ Tests never touch a real Chrome, the network or a Qwen account. [CONTRIBUTING.md
 - [T3 Code](https://t3.codes), the main ACP client chatrig is tested with.
 - [Commander.js](https://github.com/tj/commander.js) and [Zod](https://zod.dev/) (MIT) for the CLI and data validation.
 
-chatrig is licensed under the [Apache License 2.0](./LICENSE). The software is provided "as is", without warranty of any kind.
+The project is licensed under the [Apache License 2.0](./LICENSE). The software is provided "as is", without warranty of any kind.

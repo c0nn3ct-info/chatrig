@@ -41,7 +41,7 @@ See [Sessions and chats](./sessions.md) for turn controls.
 
 ## Usage bars
 
-T3 Code polls "HTTP quota sources" and draws their limits as usage bars next to the provider. chatrig serves one per web chat from its helper daemons (`chatrig quota-server`, Qwen Web on `127.0.0.1:8788`, Gemini Web on `127.0.0.1:8789`, ChatGPT on `127.0.0.1:8790`, Claude on `127.0.0.1:8791`), which `chatrig acp` starts automatically. Add a source for each web chat you use to `~/.t3/userdata/settings.json`:
+T3 Code polls "HTTP quota sources" and draws their limits as usage bars next to the provider. For each web chat, chatrig serves one from its helper daemons (`chatrig quota-server`, Qwen Web on `127.0.0.1:8788`, Gemini Web on `127.0.0.1:8789`, ChatGPT on `127.0.0.1:8790`, Claude on `127.0.0.1:8791`), which `chatrig acp` starts automatically. Add a source for each web chat you use to `~/.t3/userdata/settings.json`:
 
 ```json
 {
@@ -104,6 +104,6 @@ ACP attachments (images, audio, binary resources) are uploaded to Qwen. In an im
 
 ## Diagnostics
 
-chatrig records incoming ACP requests (method, option and value) in `~/.chatrig/logs/acp-trace.ndjson`. Prompt text is included only with `CHATRIG_TRACE_PROMPTS=1`.
+Incoming ACP requests (method, option and value) are recorded in `~/.chatrig/logs/acp-trace.ndjson`. Prompt text is included only with `CHATRIG_TRACE_PROMPTS=1`.
 
 Context usage shown by T3 comes from Qwen's token counts.

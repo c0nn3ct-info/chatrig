@@ -2,7 +2,7 @@
 
 # How providers work
 
-chatrig is one agent over the AI web chats you use. The agent loop, local tools, permissions, subagents, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are shared; each web chat is a **provider** that connects them to its web app. These providers ship today:
+In chatrig, the AI web chats you use work as one agent. The agent loop, local tools, permissions, subagents, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are shared; each web chat is a **provider** that connects them to its web app. These providers ship today:
 
 | Service | Model ids | Sign in | Docs |
 | --- | --- | --- | --- |

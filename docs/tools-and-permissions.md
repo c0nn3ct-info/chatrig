@@ -25,7 +25,7 @@ When the ACP client provides a terminal, foreground shell commands run in it; ba
 
 ### Project instructions
 
-chatrig reads `AGENTS.md` and `QWEN.md` from the repository root down to the working directory, plus the shared `~/.config/chatrig/AGENTS.md`. Deeper files come later and take precedence.
+Instructions come from `AGENTS.md` and `QWEN.md` in every directory from the repository root down to the working directory, plus the shared `~/.config/chatrig/AGENTS.md`. Deeper files come later and take precedence.
 
 ### Background jobs
 
@@ -47,7 +47,7 @@ Controls a separate test tab: open a URL, list interactive elements with numbers
 
 `agent` runs up to six subtasks in separate web chats, three at a time, and returns only their reports. Subagents are read-only by default; `access: "full"` gives them the permissions of the current mode.
 
-The lead agent decides what each subagent sees. chatrig adds the tool-call protocol and the list of tools the subagent may call, and nothing else unless the task asks for it: no `AGENTS.md`, no skills, none of the conversation. A task is either a string (the whole message) or an object:
+The lead agent decides what each subagent sees. From chatrig itself the subagent gets the tool-call protocol and the list of tools it may call, and nothing else unless the task asks for it: no `AGENTS.md`, no skills, none of the conversation. A task is either a string (the whole message) or an object:
 
 | Field | Meaning |
 | --- | --- |

@@ -2,7 +2,7 @@
 
 # Claude (experimental)
 
-chatrig's agent works on Claude (claude.ai) next to Qwen Web, Gemini Web and ChatGPT, in one session: a Claude model moves the conversation there, Claude's tools (`claude_web`, `ask_claude`) are offered in every conversation, and subagents can run on Claude models. The agent loop, local tools, permissions, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same. See [How providers work](./providers.md) for how the services work together.
+The chatrig agent works on Claude (claude.ai) next to Qwen Web, Gemini Web and ChatGPT, in one session: a Claude model moves the conversation there, Claude's tools (`claude_web`, `ask_claude`) are offered in every conversation, and subagents can run on Claude models. The agent loop, local tools, permissions, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same. See [How providers work](./providers.md) for how the services work together.
 
 ```bash
 chatrig login claude                # sign in to Claude in chatrig's Chrome (once)
@@ -38,7 +38,7 @@ chatrig projects claude             # the account's projects
 | `auto` (the default) | Medium |
 | `enabled` | High |
 
-chatrig checks the request the page sent: when the model or the effort differ from the ones asked for (the plan lacks the model, or the picker changed), the turn reports it as a notice.
+Each turn, chatrig checks the request the page sent: when the model or the effort differ from the ones asked for (the plan lacks the model, or the picker changed), the turn reports it as a notice.
 
 ## Instructions and projects
 
@@ -70,7 +70,7 @@ Research and artifacts take longer than a plain turn, so chatrig waits up to fif
 
 ## Limits
 
-Claude reports a 5-hour window, a weekly window, weekly windows for Opus and for Sonnet, and extra usage credits on plans that have them. chatrig reads them from the account and updates them from the limit events of each reply. `chatrig limits claude`, `/limits` and `claude_account` show them; T3 Code shows them as usage bars from `http://127.0.0.1:8791/t3/quota` (see [T3 Code](./t3-code.md#claude)). When a window is used up, a session continues on the next signed-in Claude account, then on another provider; the switch uses the last windows read, so it needs no extra request.
+Claude reports a 5-hour window, a weekly window, weekly windows for Opus and for Sonnet, and extra usage credits on plans that have them. They are read from the account and updated from the limit events of each reply. `chatrig limits claude`, `/limits` and `claude_account` show them; T3 Code shows them as usage bars from `http://127.0.0.1:8791/t3/quota` (see [T3 Code](./t3-code.md#claude)). When a window is used up, a session continues on the next signed-in Claude account, then on another provider; the switch uses the last windows read, so it needs no extra request.
 
 ## How it works
 
@@ -102,7 +102,7 @@ The account's plan does not offer the model or effort asked for, or the picker c
 
 ### The reply stalls
 
-chatrig stops a reply after two minutes without data (fifteen for research and artifacts), and reports a request the page did not send or start within 45 seconds.
+After two minutes without data (fifteen for research and artifacts), chatrig stops the reply. It also reports a request that the page did not send or start within 45 seconds.
 
 ### You need to see the page
 

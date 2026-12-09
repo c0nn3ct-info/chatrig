@@ -10,7 +10,7 @@
 | `CHATRIG_ACCOUNT` | `default` | Аккаунт Qwen для работы (то же, что `--account`), см. [Несколько аккаунтов](./accounts.md) |
 | `CHATRIG_ACCOUNT_FAILOVER` | `1` | `0` запрещает сессиям переходить в другой аккаунт, когда у текущего кончается лимит (то же, что `--no-account-failover`) |
 | `CHATRIG_CHROME_PATH` | определяется автоматически | Исполняемый файл Chrome, Chromium или Brave |
-| `CHATRIG_CDP_URL` | | Уже запущенный Chrome (то же, что `--cdp`). chatrig его никогда не закрывает |
+| `CHATRIG_CDP_URL` | | Уже запущенный Chrome (то же, что `--cdp`). Его chatrig никогда не закрывает |
 | `CHATRIG_HEADLESS` | `0` (Gemini Web, ChatGPT и Claude: `1`) | Запускать Chrome без окна (то же, что `--headless`). Headless Chrome представляется тем же Chrome с окном |
 | `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Модель чата по умолчанию (Gemini Web выбирает её по тарифу аккаунта, см. [Gemini Web](./gemini.md#модели-и-рассуждения)) |
 | `CHATRIG_MCP_CONFIG` | | Список MCP-серверов (то же, что `--mcp-config`) |

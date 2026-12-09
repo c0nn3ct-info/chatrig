@@ -4,9 +4,9 @@
 
 ## Your account
 
-chatrig works in a Chrome profile you sign in to yourself. It never solves or bypasses captchas. The one exception to signing in by hand is Gemini Web on a machine without a screen: `chatrig login gemini --email-file <file> --password-file <file>` types the credentials from those files.
+You sign in to chatrig's Chrome profile yourself. Captchas are never solved or bypassed. The one exception to signing in by hand is Gemini Web on a machine without a screen: `chatrig login gemini --email-file <file> --password-file <file>` types the credentials from those files.
 
-chatrig is an unofficial project. Automated use may break the terms of the web chat services, and a service can restrict an account it sees automated. Read the terms first, and consider a separate account for chatrig.
+The project is unofficial. Automated use may break the terms of the web chat services, and a service can restrict an account it sees automated. Read the terms first, and consider a separate account for chatrig.
 
 ## What the chat service receives
 
@@ -14,7 +14,7 @@ The service sees what a chat would: your prompts, project instructions such as `
 
 ## What else leaves your machine
 
-chatrig collects no analytics and no telemetry. Other traffic goes only where your own tools send it: `web_fetch`, MCP servers, shell commands and the test browser.
+No analytics or telemetry is collected. Other traffic goes only where your own tools send it: `web_fetch`, MCP servers, shell commands and the test browser.
 
 ## What stays on your machine
 
@@ -27,7 +27,7 @@ Everything chatrig stores is in `~/.chatrig/` (mode `0700`); [Configuration](./c
 
 ## What listens on your machine
 
-chatrig's servers bind to `127.0.0.1`. Only the proxy can be moved with `--host`, and it should not be.
+All of chatrig's servers bind to `127.0.0.1`. Only the proxy can be moved with `--host`, and it should not be.
 
 - Chrome's debugging port has no authentication. Any process running as your user can drive chatrig's Chrome profile through it.
 - The OpenAI-compatible proxy has no authentication either. Anyone who can reach its port can use your account, so keep it on loopback.

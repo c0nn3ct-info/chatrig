@@ -25,13 +25,13 @@ description: Что означают частые ошибки и как с ни
 
 **«Authentication required for chat.qwen.ai.»** Сохранённая сессия истекла или ещё не создана. Выполните `chatrig login` и войдите в открывшемся окне.
 
-**«chat.qwen.ai returned a verification or security challenge.»** Qwen просит пройти капчу или другую проверку. Выполните `chatrig login` и пройдите её в окне. chatrig никогда не решает и не обходит такие проверки.
+**«chat.qwen.ai returned a verification or security challenge.»** Qwen просит пройти капчу или другую проверку. Выполните `chatrig login` и пройдите её в окне. Такие проверки chatrig никогда не решает и не обходит.
 
 Для Gemini Web используйте `chatrig login gemini`, для ChatGPT `chatrig login chatgpt`, для Claude `chatrig login claude`. Проблемы, характерные для этих сервисов, описаны на страницах [Gemini Web](/ru/docs/gemini#устранение-проблем) и [ChatGPT](/ru/docs/chatgpt#устранение-проблем).
 
 ## Лимиты
 
-**Модель занята.** Когда модель ненадолго перегружена, Qwen отвечает `quota_limit` («high demand»). chatrig около двух минут повторяет запрос и сообщает, что ждёт. Если все повторы не удались, отправьте запрос ещё раз.
+**Модель занята.** Когда модель ненадолго перегружена, Qwen отвечает `quota_limit` («high demand»). Около двух минут chatrig повторяет запрос и сообщает, что ждёт. Если все повторы не удались, отправьте запрос ещё раз.
 
 **«Qwen Web usage limit reached.»** Исчерпан дневной лимит модели или общий пул, а в сообщении указано время обновления. Остаток покажет `chatrig limits`. Если подключено [несколько аккаунтов](/ru/docs/accounts), сессия перейдёт в следующий аккаунт, где лимиты ещё есть.
 

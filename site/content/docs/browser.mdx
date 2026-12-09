@@ -5,14 +5,14 @@ description: "How chatrig uses Chrome, when it closes it, and what runs without 
 
 ## Why a real browser
 
-chat.qwen.ai protects its API with an anti-bot script that runs in the page and adds cookies and signed headers to requests. chatrig therefore sends generation requests from inside an open chat.qwen.ai tab with `window.fetch(..., { credentials: "include" })`, and the page's own scripts handle the session and signatures. File uploads go straight to Qwen's object storage with the temporary credentials Qwen issues.
+chat.qwen.ai protects its API with an anti-bot script that runs in the page and adds cookies and signed headers to requests. So chatrig sends generation requests from inside an open chat.qwen.ai tab with `window.fetch(..., { credentials: "include" })`, and the page's own scripts handle the session and signatures. File uploads go straight to Qwen's object storage with the temporary credentials Qwen issues.
 
 Lightweight engines (jsdom, Lightpanda and similar) and plain HTTP clients do not pass this check, so chatrig uses Google Chrome. Chromium and Brave work as well.
 
 ## Chrome profile
 
-- chatrig uses its own profile in `~/.chatrig/chrome-profile`, separate from your everyday browser.
-- It talks to Chrome over the DevTools protocol (CDP) on `127.0.0.1`; the port is stored in `~/.chatrig/browser.json` (mode `0600`).
+- The profile lives in `~/.chatrig/chrome-profile`, separate from your everyday browser.
+- Chrome is driven over the DevTools protocol (CDP) on `127.0.0.1`; the port is stored in `~/.chatrig/browser.json` (mode `0600`).
 - Several `chatrig` processes (ACP clients such as T3 Code, the proxy) share one Chrome and one Qwen tab.
 - `chatrig login` opens the profile on chat.qwen.ai and waits for you to sign in.
 
@@ -52,4 +52,4 @@ google-chrome --user-data-dir="$HOME/.chrome-chatrig" --remote-debugging-port=92
 chatrig --cdp http://127.0.0.1:9222 status
 ```
 
-Chrome 136 and newer opens the debugging port only for a profile other than your default one, so `--user-data-dir` is required. Keep the port on loopback: anything that reaches it can drive the browser. chatrig uses that Chrome as is and never closes it, but it still saves the Qwen session to `session.json` for browserless requests.
+Chrome 136 and newer opens the debugging port only for a profile other than your default one, so `--user-data-dir` is required. Keep the port on loopback: anything that reaches it can drive the browser. Such a Chrome is used as is: chatrig never closes it, but still saves the Qwen session to `session.json` for browserless requests.

@@ -3,7 +3,7 @@ title: "Gemini Web (experimental)"
 description: "The same agent on gemini.google.com: models, notebooks, tools, sign-in and limits."
 ---
 
-chatrig's agent works on Gemini Web (gemini.google.com) as well as Qwen Web, in one session: a Gemini model moves the conversation there, Gemini's tools (`gemini_web`, `ask_gemini`, images) are offered in every conversation, and subagents can run on Gemini models. The agent loop, local tools, permissions, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same; the web chat behind them and the service's own tools differ. See [Web chats](/docs/providers) for how the two work together.
+The chatrig agent works on Gemini Web (gemini.google.com) as well as Qwen Web, in one session: a Gemini model moves the conversation there, Gemini's tools (`gemini_web`, `ask_gemini`, images) are offered in every conversation, and subagents can run on Gemini models. The agent loop, local tools, permissions, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same; the web chat behind them and the service's own tools differ. See [Web chats](/docs/providers) for how the two work together.
 
 ```bash
 chatrig login gemini                # sign in to Google in chatrig's Chrome (once)
@@ -88,14 +88,14 @@ Gemini Apps limits are compute based: a 5-hour window and a weekly cap (`/usage`
 
 ## Privacy
 
-- Use a separate Google account. chatrig's Chrome profile for Gemini Web is its own, but automated use of a Google account carries a risk of restrictions for the whole account.
+- Use a separate Google account. The Chrome profile for Gemini Web is chatrig's own, but automated use of a Google account carries a risk of restrictions for the whole account.
 - Gemini's *Personal Intelligence* can add context from Gmail, Photos and other Google data to answers. Check it with `gemini_account` and turn it off with `gemini_settings` (or in Gemini's settings) for the account you use with chatrig.
 
 ## Troubleshooting
 
 **`chatrig status` reports missing parts of the web app.** Gemini changed its page, and chatrig needs an update.
 
-**A stock reply such as "I'm having a hard time fulfilling your request".** Gemini sometimes answers automated-looking requests this way. chatrig sends the message once more, then shows the reply as a notice and checks whether a usage window ran out.
+**A stock reply such as "I'm having a hard time fulfilling your request".** Gemini sometimes answers automated-looking requests this way. When that happens, chatrig sends the message once more, then shows the reply as a notice and checks whether a usage window ran out.
 
 **The reply stalls.** chatrig stops it and sends the message again once.
 

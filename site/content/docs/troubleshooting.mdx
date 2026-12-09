@@ -25,13 +25,13 @@ Start with `chatrig status`. It checks Chrome, the saved session and the model l
 
 **"Authentication required for chat.qwen.ai."** The saved session expired or was never created. Run `chatrig login` and sign in in the window that opens.
 
-**"chat.qwen.ai returned a verification or security challenge."** Qwen wants a captcha or another check. Run `chatrig login` and complete it in the window. chatrig never solves or bypasses these checks.
+**"chat.qwen.ai returned a verification or security challenge."** Qwen wants a captcha or another check. Run `chatrig login` and complete it in the window. You pass these checks yourself: chatrig never solves or bypasses them.
 
 For Gemini Web, use `chatrig login gemini`, for ChatGPT `chatrig login chatgpt`, and for Claude `chatrig login claude`. [Gemini Web](/docs/gemini#troubleshooting) and [ChatGPT](/docs/chatgpt#troubleshooting) list the problems specific to them.
 
 ## Limits
 
-**The model is busy.** Qwen answers `quota_limit` ("high demand") when a model is briefly overloaded. chatrig resends the request for about two minutes and says that it is waiting. If every retry fails, send the prompt again.
+**The model is busy.** Qwen answers `quota_limit` ("high demand") when a model is briefly overloaded. For about two minutes chatrig resends the request and says that it is waiting. If every retry fails, send the prompt again.
 
 **"Qwen Web usage limit reached."** A daily model limit or the shared pool is used up, and the message names the reset time. `chatrig limits` shows what is left. With [several accounts](/docs/accounts), the session moves to the next one that still has limits.
 

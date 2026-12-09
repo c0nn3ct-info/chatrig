@@ -2,7 +2,7 @@
 
 # Several accounts
 
-chatrig can work with several chat.qwen.ai accounts at once. Each account has its own Chrome profile, its own saved session and caches, and its own Chrome process, started when that account is first used and closed when it has been idle. The account named `default` is the one chatrig has always used; nothing needs to move.
+You can use several chat.qwen.ai accounts at once. Each account has its own Chrome profile, its own saved session and caches, and its own Chrome process, started when that account is first used and closed when it has been idle. The account named `default` is the one chatrig has always used; nothing needs to move.
 
 ## Adding an account
 

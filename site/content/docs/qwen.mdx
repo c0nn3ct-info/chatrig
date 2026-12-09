@@ -7,7 +7,7 @@ New sessions start on Qwen Web (chat.qwen.ai) by default, on `qwen3.7-plus` ([Ho
 
 ## Modes
 
-Besides plain chat, Qwen Web has modes such as search, deep research and image generation. chatrig exposes them in two ways:
+Besides plain chat, Qwen Web has modes such as search, deep research and image generation. There are two ways to use them:
 
 - In agent mode, the `qwen_web` tool runs a mode inside the current chat and returns the result to the agent.
 - For a direct request, choose **Qwen Web mode** in ACP, use `/web-mode`, or pass `--web-mode` on the command line.
@@ -44,7 +44,7 @@ Available modes and limits depend on the model, your plan and Qwen settings. Res
 
 ## Projects
 
-A Qwen Web project holds instructions and files that the server applies to every chat in it. chatrig can create chats inside a project and gives the agent tools to manage projects and chats.
+A Qwen Web project holds instructions and files that the server applies to every chat in it. The agent can create chats inside a project and has tools to manage projects and chats.
 
 ```bash
 chatrig projects                                         # list projects
