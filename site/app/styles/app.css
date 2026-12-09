@@ -1,31 +1,15 @@
-/* The site's stylesheet: Tailwind and Fumadocs for the docs, Alloy for everything that is chatrig's own.
+/* The stylesheet of every page: Tailwind's reset, Alloy and chatrig's own rules. The docs add Tailwind's utilities
+   and Fumadocs in docs.css, and the landing its sections in landing.css, each loaded only by its own route, so the
+   landing's first paint waits for neither the docs' styles nor the other way round.
    Alloy's document rules (links, code, the body) sit in their own layer between Tailwind's base and its
    components, so they set the page without overriding the docs' components. Alloy's component styles stay
-   unlayered: each is scoped to its own class. */
+   unlayered: each is scoped to its own class. The layer order is declared here, in the stylesheet that loads
+   first, and holds for docs.css too. */
 @layer theme, base, alloy, docs-reset, components, utilities;
-@import 'tailwindcss';
-@import 'fumadocs-ui/css/neutral.css';
-@import 'fumadocs-ui/css/preset.css';
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/preflight.css' layer(base);
 @import '@c0nn3ct-info/alloy/styles.css' layer(alloy);
 @import './accent.css';
-@import './landing.css';
-
-@source '../../node_modules/fumadocs-ui/dist/**/*.js';
-
-/* Alloy and Tailwind both name a radius scale --radius-xs to --radius-2xl, and Alloy's is larger (xl is 28, not 12).
-   Its tokens load later, so every rounded-* in the docs took Alloy's size: a callout rounded like a sheet, its 2px
-   bar like a pill. Inline, the utilities carry Tailwind's own values and never read the shared names, which stay
-   Alloy's for its components. */
-@theme inline {
-  --radius-xs: 0.125rem;
-  --radius-sm: 0.25rem;
-  --radius-md: 0.375rem;
-  --radius-lg: 0.5rem;
-  --radius-xl: 0.75rem;
-  --radius-2xl: 1rem;
-  --radius-3xl: 1.5rem;
-  --radius-4xl: 2rem;
-}
 
 /* Tailwind's reset hides every [hidden] element with display: none !important, in the base layer. Alloy's Tabs keep
    each panel mounted and hidden and stack them in one grid cell (display: block, visibility: hidden), so the tabs
@@ -37,27 +21,8 @@
   }
 }
 
-/* The docs in Alloy's colours. Alloy's tokens are light-dark() pairs that follow color-scheme, which the theme
-   switch sets, so one block serves both themes. */
-:root,
-.dark,
-.light {
-  --color-fd-background: var(--surface-canvas);
-  --color-fd-foreground: var(--text);
-  --color-fd-muted: var(--fill-1);
-  --color-fd-muted-foreground: var(--text-muted);
-  --color-fd-popover: var(--surface-raised);
-  --color-fd-popover-foreground: var(--text);
-  --color-fd-card: var(--surface-quiet);
-  --color-fd-card-foreground: var(--text);
-  --color-fd-border: var(--line);
-  --color-fd-primary: var(--accent-text);
-  --color-fd-primary-foreground: var(--on-accent-strong);
-  --color-fd-secondary: var(--fill-1);
-  --color-fd-secondary-foreground: var(--text);
-  --color-fd-accent: var(--fill-1);
-  --color-fd-accent-foreground: var(--text);
-  --color-fd-ring: var(--focus);
+/* Tailwind's reset takes the page's fonts from --font-sans and --font-mono: Alloy's. */
+:root {
   --font-sans: var(--font-ui);
   --font-mono: var(--font-code);
 }
@@ -66,16 +31,29 @@ body {
   font-family: var(--font-ui);
 }
 
+/* What Fumadocs' base sets in the docs, on every page: borders without a colour of their own take Alloy's hairline,
+   and the body has the canvas. */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--line, currentColor);
+  }
+
+  body {
+    background-color: var(--surface-canvas);
+    color: var(--text);
+  }
+}
+
 /* The guard against a sideways scroll is on the root and nowhere under it. On iOS, WebKit misplaces a sticky element
    by a few pixels while the page scrolls if any ancestor clips one axis: the landing's nav and the docs' header
    jumped in every iPhone browser. On the root the clip applies to the viewport, so no ancestor of a sticky bar clips.
-   Fumadocs clips its layout with overflow-x-clip (a utility, in a layer), so an unlayered rule takes that off. */
+   Fumadocs clips its layout with overflow-x-clip (a utility, in a layer); docs.css takes that off. */
 :root {
   overflow-x: clip;
-}
-
-#nd-docs-layout {
-  overflow-x: visible;
 }
 
 /* Fumadocs relies on Tailwind's reset for links; Alloy's link look (the accent, underlined) is for the landing's
@@ -95,30 +73,6 @@ body {
 
 .brand-amber {
   fill: var(--brand-amber);
-}
-
-.docs-lockup {
-  block-size: 22px;
-  inline-size: auto;
-  color: var(--text);
-}
-
-/* Inline code that wraps keeps its box on both lines instead of opening at the break. */
-.prose :where(code):not(:where(pre *)) {
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-
-/* A picture drawn twice, for the light and the dark theme. */
-.theme-image > * {
-  display: block;
-}
-
-/* The pictures draw their own rounded frame on a transparent ground, so the page adds no corner of its own. */
-.theme-image img {
-  display: block;
-  inline-size: 100%;
-  block-size: auto;
 }
 
 .dark .only-light,

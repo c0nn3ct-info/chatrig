@@ -1,6 +1,7 @@
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
 import { Link } from 'react-router';
 import { baseOptions } from '#app/lib/layout.shared.tsx';
+import '#app/styles/docs.css';
 
 export function meta() {
   return [{ title: 'Not found · chatrig' }];

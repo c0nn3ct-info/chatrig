@@ -1,4 +1,6 @@
 import { lazy, Suspense } from 'react';
+// Before the landing's modules, so its rules come before Alloy's component styles, as when app.css carried them.
+import '#app/styles/landing.css';
 import type { Route } from './+types/home';
 import { Landing } from '#app/landing/landing.tsx';
 import { WORDS } from '#app/landing/copy.ts';

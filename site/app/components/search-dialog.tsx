@@ -12,6 +12,9 @@ import {
   SearchDialogOverlay,
   type SharedProps,
 } from 'fumadocs-ui/components/dialog/search';
+// The dialog is drawn with the docs' styles. It loads after the page on every route, so on the landing they arrive
+// then, off the first paint.
+import '#app/styles/docs.css';
 
 // Search over the index the build wrote to /api/search, in the browser.
 export default function StaticSearchDialog(props: SharedProps) {

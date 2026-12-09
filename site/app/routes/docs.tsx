@@ -9,6 +9,7 @@ import { baseOptions } from '#app/lib/layout.shared.tsx';
 import { langOf } from '#app/lib/i18n.ts';
 import { SITE } from '#app/lib/site.ts';
 import { useMDXComponents } from '#app/components/mdx.tsx';
+import '#app/styles/docs.css';
 
 export async function loader({ params }: Route.LoaderArgs) {
   const lang = langOf(params.lang);
