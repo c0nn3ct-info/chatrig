@@ -34,12 +34,23 @@ export interface AcquiredBrowser {
   close(): Promise<void>;
 }
 
-const MAC_CHROME_CANDIDATES = [
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
-  "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-];
+/** Installed browsers in their usual places, before Playwright's Chromium. */
+export const CHROME_CANDIDATES: Partial<Record<NodeJS.Platform, string[]>> = {
+  darwin: [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+  ],
+  // Google's and Brave's packages put the browser under /opt; distributions put Chromium on the PATH.
+  linux: [
+    "/opt/google/chrome/chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
+    "/opt/brave.com/brave/brave",
+  ],
+};
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,7 +65,7 @@ export function findChromeExecutable(): string {
     );
   }
 
-  for (const candidate of MAC_CHROME_CANDIDATES) {
+  for (const candidate of CHROME_CANDIDATES[process.platform] ?? []) {
     if (fs.existsSync(candidate)) {
       return candidate;
     }
