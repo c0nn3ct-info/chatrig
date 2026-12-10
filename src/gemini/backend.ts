@@ -634,7 +634,7 @@ export class GeminiBackend implements ChatBackend {
       if (/\/login/.test(new URL(page.url()).pathname)) await page.goto(`${GEMINI_ORIGIN}/app`).catch(() => {});
       throw new WebChatError(
         "Gemini Tasks needs a one-time consent: tasks use the account's connected apps, Personal Intelligence and signed-in sites, and may share details with third parties. " +
-          "Open the harness Chrome (chatrig login --provider gemini), switch the composer to Task and accept there if you want this; the harness does not accept it for you.",
+          "Open the harness Chrome (chatrig login gemini), switch the composer to Task and accept there if you want this; the harness does not accept it for you.",
       );
     }
   }
@@ -717,7 +717,7 @@ export class GeminiBackend implements ChatBackend {
       const signedIn = (await this.checkAuthStatus().catch(() => undefined))?.reason === undefined;
       throw new WebChatError(signedIn
         ? `${model.name} is not available on this Google account (it needs a Google AI plan). Use ${GEMINI_DEFAULT_MODEL}.`
-        : `${model.name} needs a signed-in Google account: run \`chatrig login --provider gemini\`, or use ${GEMINI_DEFAULT_MODEL}.`);
+        : `${model.name} needs a signed-in Google account: run \`chatrig login gemini\`, or use ${GEMINI_DEFAULT_MODEL}.`);
     }
     await this.click(cdp, page, item, `the ${model.label} model`);
     const deadline = Date.now() + 5_000;
@@ -767,7 +767,7 @@ export class GeminiBackend implements ChatBackend {
   // ---------- ChatBackend ----------
 
   async checkAuthStatus(): Promise<AuthStatus> {
-    // While Google's sign-in is open (chatrig login --provider gemini), do not open Gemini next to it.
+    // While Google's sign-in is open (chatrig login gemini), do not open Gemini next to it.
     const acquired = await this.ensureBrowser();
     const pages = acquired.browser.contexts()[0]?.pages().filter((p) => !p.isClosed()) ?? [];
     if (!pages.some((p) => p.url().startsWith(GEMINI_ORIGIN)) && pages.some((p) => /accounts\.google\.com/.test(p.url()))) {
@@ -781,7 +781,7 @@ export class GeminiBackend implements ChatBackend {
     }));
     if (state.signedIn) return { authenticated: true };
     if (state.composer) {
-      return { authenticated: true, reason: "Not signed in: Gemini answers without an account, with fewer models and lower limits. Run `chatrig login --provider gemini` to sign in." };
+      return { authenticated: true, reason: "Not signed in: Gemini answers without an account, with fewer models and lower limits. Run `chatrig login gemini` to sign in." };
     }
     return { authenticated: false, reason: signInMessage() };
   }
@@ -808,13 +808,21 @@ export class GeminiBackend implements ChatBackend {
    * passkey prompt is skipped for the password; a captcha or any step this
    * does not know stops it, for the person to finish in the window.
    */
-  async signInWithPassword(creds: { email: string; password: string; code?: string }): Promise<void> {
+  /** `code` may be a function, read only when Google asks, so an authenticator code is still fresh then. */
+  async signInWithPassword(creds: { email: string; password: string; code?: string | (() => string | undefined) }): Promise<void> {
     const url = `https://accounts.google.com/ServiceLogin?continue=${encodeURIComponent(`${GEMINI_ORIGIN}/app`)}`;
     const acquired = await this.ensureBrowser({ initialUrl: url });
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
     const page = await this.newTab(acquired);
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    // Google offers a passkey first. With no authenticator Chrome covers the page with its own
+    // "No passkeys available" dialog, which no click on the page closes. A virtual authenticator
+    // without credentials answers instead, and "Try another way" stays reachable.
+    await cdp.send("WebAuthn.enable", { enableUI: false });
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true },
+    });
     const lane: Lane = { page, cdp, busy: true, downstreams: new Map(), mouse: { x: 300, y: 300 } };
     this.laneByPage.set(page, lane);
     const typeInto = async (selector: string, value: string, what: string) => {
@@ -841,8 +849,9 @@ export class GeminiBackend implements ChatBackend {
     try {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
       await typeInto("#identifierId, input[type=email]", creds.email, "email");
-      for (let step = 0; step < 8 && !page.url().startsWith(GEMINI_ORIGIN); step++) {
-        if (await captcha()) throw new WebChatError("Google asks for a captcha: finish the sign-in yourself with `chatrig login --provider gemini`.");
+      // Passkey, choice, password, choice, code: up to five pages, plus waits while one loads.
+      for (let step = 0; step < 12 && !page.url().startsWith(GEMINI_ORIGIN); step++) {
+        if (await captcha()) throw new WebChatError("Google asks for a captcha: finish the sign-in yourself with `chatrig login gemini`.");
         if (at(/challenge\/pk/)) {
           // A passkey prompt: use the password instead.
           if (!(await clickText(/^try another way$/i, "Try another way"))) throw new WebChatError("Google sign-in: could not leave the passkey prompt.");
@@ -851,21 +860,22 @@ export class GeminiBackend implements ChatBackend {
         if (at(/challenge\/selection/)) {
           if (await clickText(/^enter your password$/i, "Enter your password")) continue;
           if (await clickText(/google authenticator/i, "Authenticator code")) continue;
-          throw new WebChatError("Google sign-in asks for a verification method the harness does not use: finish it with `chatrig login --provider gemini`.");
+          throw new WebChatError("Google sign-in asks for a verification method the harness does not use: finish it with `chatrig login gemini`.");
         }
         if (at(/challenge\/pwd/)) {
           await typeInto('input[name="Passwd"]', creds.password, "password");
           continue;
         }
         if (at(/challenge\/totp/)) {
-          if (!creds.code) throw new WebChatError("Google asks for an authenticator code: run again with --code-file.");
-          await typeInto('input[type="tel"], input[name="totpPin"], #totpPin', creds.code, "code");
+          const code = typeof creds.code === "function" ? creds.code() : creds.code;
+          if (!code) throw new WebChatError("Google asks for an authenticator code: run again with --code-file.");
+          await typeInto('input[type="tel"], input[name="totpPin"], #totpPin', code, "code");
           continue;
         }
         await sleep(2_000);
       }
       if (!page.url().startsWith(GEMINI_ORIGIN)) {
-        throw new WebChatError(`Google sign-in did not finish (${new URL(page.url()).pathname}): finish it with \`chatrig login --provider gemini\`.`);
+        throw new WebChatError(`Google sign-in did not finish (${new URL(page.url()).pathname}): finish it with \`chatrig login gemini\`.`);
       }
     } finally {
       await cdp.detach().catch(() => {});
@@ -1087,7 +1097,7 @@ export class GeminiBackend implements ChatBackend {
     try {
       if (taskMode && /\/login/.test(new URL(page.url()).pathname)) {
         await page.goto(`${GEMINI_ORIGIN}/app`).catch(() => {});
-        throw new WebChatError("Gemini Tasks asks for a separate sign-in or setup on this account. Open the harness Chrome (chatrig login --provider gemini), switch the composer to Task and finish it there; the harness does not do that for you.");
+        throw new WebChatError("Gemini Tasks asks for a separate sign-in or setup on this account. Open the harness Chrome (chatrig login gemini), switch the composer to Task and finish it there; the harness does not do that for you.");
       }
       try {
         await this.send(cdp, page);
@@ -1096,7 +1106,7 @@ export class GeminiBackend implements ChatBackend {
           // Without its one-time setup, Tasks sends the page to a sign-in step instead.
           await sleep(2_000);
           await page.goto(`${GEMINI_ORIGIN}/app`).catch(() => {});
-          throw new WebChatError("Gemini did not start the task: Tasks needs a one-time sign-in or consent on this account. Open the harness Chrome (chatrig login --provider gemini), switch the composer to Task and finish it there; the harness does not do that for you.");
+          throw new WebChatError("Gemini did not start the task: Tasks needs a one-time sign-in or consent on this account. Open the harness Chrome (chatrig login gemini), switch the composer to Task and finish it there; the harness does not do that for you.");
         }
         throw err;
       }
@@ -1392,7 +1402,7 @@ export class GeminiBackend implements ChatBackend {
         if (!turn.started && quiet > NO_START_MS) {
           const limit = await this.limitError();
           if (limit) throw limit;
-          throw new GeminiStallError(`Gemini Web did not start a reply within ${NO_START_MS / 1000}s. If it keeps happening, look at the page: run \`chatrig login --provider gemini\`.`);
+          throw new GeminiStallError(`Gemini Web did not start a reply within ${NO_START_MS / 1000}s. If it keeps happening, look at the page: run \`chatrig login gemini\`.`);
         }
         if (turn.started && quiet > 3_000 && text) {
           // No completion marker, but the page shows the reply as finished.
@@ -2074,5 +2084,5 @@ function showsModel(label: string | undefined, model: string): boolean {
 }
 
 function signInMessage(): string {
-  return "Sign in to Google for Gemini Web: run `chatrig login --provider gemini` and sign in in the Chrome window.";
+  return "Sign in to Google for Gemini Web: run `chatrig login gemini` and sign in in the Chrome window.";
 }

@@ -9,6 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - On Linux chatrig finds Google Chrome, Chromium and Brave where their packages install them. Before, it looked only in the macOS locations and fell back to Playwright's Chromium.
+- `chatrig login gemini --email-file … --password-file …` gets past Google's passkey prompt in a Chrome with a window. Chrome's own "No passkeys available" dialog used to cover the page, so the sign-in stopped there.
+- The authenticator code file is read when Google asks for the code, not at the start, so a code written there during the sign-in is still valid.
+- Gemini Web's messages point to `chatrig login gemini` instead of the removed `--provider` flag.
 
 ## [0.2.1] - 2026-12-08
 

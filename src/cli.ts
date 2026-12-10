@@ -431,7 +431,8 @@ async function loginGemini(cmdOpts: { cdp?: string; timeout: string; emailFile?:
       const email = read(cmdOpts.emailFile);
       const password = read(cmdOpts.passwordFile);
       if (!email || !password) throw new Error("--email-file and --password-file are both needed.");
-      await backend.signInWithPassword({ email, password, code: read(cmdOpts.codeFile) });
+      // The code file is read when Google asks for it, so a code written there during the sign-in is still valid.
+      await backend.signInWithPassword({ email, password, code: cmdOpts.codeFile ? () => read(cmdOpts.codeFile) : undefined });
       console.log(pc.green("Signed in to Gemini Web."));
       return;
     }
