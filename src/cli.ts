@@ -519,7 +519,7 @@ async function main(): Promise<void> {
   program
     .name(cliName())
     .description("chatrig: a coding agent on Qwen Web, Gemini Web, ChatGPT and Claude through your signed-in Chrome (CLI, T3 Code ACP provider, OpenAI proxy)")
-    .version("0.2.1")
+    .version("0.2.2")
     .option("-p, --print <prompt>", "Run one-shot prompt non-interactively and exit")
     .option("-m, --model <model>", `Model id of any web chat; it picks the service (default ${getDefaultModelId()}; see \`chatrig models\`)`)
     .option("--thinking <mode>", "Thinking mode: enabled | auto | disabled (Gemini: High | the account's setting | Low; ChatGPT: High | Medium | Instant; Claude: High | Medium | Low; default enabled on Qwen Web, auto on the others)")
