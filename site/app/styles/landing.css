@@ -52,9 +52,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-3);
-  /* No wider than the words' column: the band less its two gutters. Its note sizes to it, so a percentage would
-     measure the pill against itself. */
-  max-inline-size: calc(100cqi - 2 * var(--page-gutter));
+  max-inline-size: 100%;
   min-block-size: var(--control-lg);
   box-sizing: border-box;
   margin: 0;
