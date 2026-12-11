@@ -32,6 +32,13 @@ jobs:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      # The site styles its own classes and never reaches into an Alloy part (AGENTS.md).
+      - name: The site does not restyle Alloy
+        run: |
+          if grep -rnE '\.al-[a-z]' site/app --include='*.css'; then
+            echo "A site stylesheet names an Alloy class; change Alloy instead (AGENTS.md)." >&2
+            exit 1
+          fi
       - run: npm run typecheck
       # Some tests run the built CLI (bin/chatrig -> dist/cli.js).
       - run: npm run build
