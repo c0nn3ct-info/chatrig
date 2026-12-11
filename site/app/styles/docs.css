@@ -58,6 +58,45 @@
   color: var(--text);
 }
 
+/* The maker after the lockup, as the landing's nav sets it: a muted × and a link of its own, underlined under the
+   pointer like a link in text. The title's own gap parts the two links. */
+.docs-brand {
+  min-inline-size: 0;
+}
+
+.docs-maker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+  color: var(--text-muted);
+  font: var(--type-label);
+  letter-spacing: var(--tracking-label);
+}
+
+.docs-maker a {
+  color: inherit;
+  border-radius: var(--radius-xs);
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 0.2em;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    text-decoration-color var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .docs-maker a:hover {
+    color: var(--text);
+    text-decoration-color: currentColor;
+  }
+}
+
+.docs-maker a:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
 /* Inline code that wraps keeps its box on both lines instead of opening at the break. */
 .prose :where(code):not(:where(pre *)) {
   -webkit-box-decoration-break: clone;

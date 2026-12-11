@@ -21,7 +21,7 @@ import { ArrowUpRight, Check, Github, Mail, Plus } from "lucide-react";
 import { Lockup, Mark } from "#app/components/logo.tsx";
 import { HeroScene } from "#app/landing/hero-scene.tsx";
 import { localized, type Lang } from "#app/lib/i18n.ts";
-import { MAIL, REPO } from "#app/lib/site.ts";
+import { MAIL, MAKER, REPO } from "#app/lib/site.ts";
 import { WORDS, type Words } from "#app/landing/copy.ts";
 import { Demo } from "#app/landing/demo.tsx";
 import { Install } from "#app/landing/install.tsx";
@@ -160,7 +160,7 @@ function SiteFooter({ w, lang }: { w: Words["footer"]; lang: Lang }) {
     [l.contributing]: `${REPO}/blob/main/CONTRIBUTING.md`,
     GitHub: REPO,
     [MAIL]: `mailto:${MAIL}`,
-    "c0nn3ct.info": "https://c0nn3ct.info",
+    [MAKER.name]: MAKER.href,
   };
   return (
     <div className="site-foot">
@@ -170,7 +170,7 @@ function SiteFooter({ w, lang }: { w: Words["footer"]; lang: Lang }) {
         columns={[
           { title: w.product, links: [l.home, l.install, l.docs, l.changelog] },
           { title: w.resources, links: [l.security, l.license, l.contributing] },
-          { title: w.contacts, links: ["GitHub", MAIL, "c0nn3ct.info"] },
+          { title: w.contacts, links: ["GitHub", MAIL, MAKER.name] },
         ]}
         linkHref={(label) => href[label] ?? "#"}
         legal={w.legal}
@@ -195,7 +195,7 @@ export function Landing({ lang }: { lang: Lang }) {
         size="lg"
         name={<Lockup className="landing__lockup" />}
         mark={<Mark className="landing__mark" />}
-        maker={{ name: "c0nn3ct.info", href: "https://c0nn3ct.info" }}
+        maker={MAKER}
         href={localized(lang, "/")}
         links={w.nav.links.map((l) => ({ ...l }))}
         skipTo="main"
