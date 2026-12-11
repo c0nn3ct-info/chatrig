@@ -37,6 +37,7 @@ export const WORDS = {
       agent: 'Agent',
       lead: 'qwen3.7-plus',
       chat: 'Web chat',
+      captions: { agent: 'The agent in its client. The tasks are examples.', chat: 'The web chat it writes in.' },
       providers: {
         qwen: { name: 'Qwen Web', brand: 'Qwen', model: 'qwen3.7-plus' },
         gemini: { name: 'Gemini Web', brand: 'Gemini', model: 'Gemini 4 Hydrogen' },
@@ -309,6 +310,7 @@ export const WORDS = {
       links: { home: 'Home', install: 'Install', docs: 'Docs', changelog: 'Changelog', security: 'Security', license: 'License', contributing: 'Contributing' },
       legal: '© 2026 c0nn3ct.info. An unofficial project, not affiliated with the companies behind the web chats it works with.',
       languages: 'Languages',
+      siteMap: 'Site map',
     },
     copy: { copy: 'Copy', copied: 'Copied' },
   },
@@ -342,6 +344,7 @@ export const WORDS = {
       agent: 'Агент',
       lead: 'qwen3.7-plus',
       chat: 'Веб-чат',
+      captions: { agent: 'Агент в клиенте. Задачи приведены для примера.', chat: 'Веб-чат, в котором он пишет.' },
       providers: {
         qwen: { name: 'Qwen Web', brand: 'Qwen', model: 'qwen3.7-plus' },
         gemini: { name: 'Gemini Web', brand: 'Gemini', model: 'Gemini 4 Hydrogen' },
@@ -614,6 +617,7 @@ export const WORDS = {
       links: { home: 'Главная', install: 'Установка', docs: 'Документация', changelog: 'Изменения', security: 'Безопасность', license: 'Лицензия', contributing: 'Участие' },
       legal: '© 2026 c0nn3ct.info. Неофициальный проект, не связанный с компаниями, которым принадлежат веб-чаты.',
       languages: 'Языки',
+      siteMap: 'Карта сайта',
     },
     copy: { copy: 'Скопировать', copied: 'Скопировано' },
   },

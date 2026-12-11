@@ -9,17 +9,6 @@
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/preflight.css' layer(base);
 @import '@c0nn3ct-info/alloy/styles.css' layer(alloy);
-@import './accent.css';
-
-/* Tailwind's reset hides every [hidden] element with display: none !important, in the base layer. Alloy's Tabs keep
-   each panel mounted and hidden and stack them in one grid cell (display: block, visibility: hidden), so the tabs
-   hold the height of the tallest panel and nothing under them moves when a tab changes. An important rule in an
-   earlier layer is the only one that outranks the reset's. */
-@layer theme {
-  .al-tabs__panel[hidden] {
-    display: block !important;
-  }
-}
 
 /* Tailwind's reset takes the page's fonts from --font-sans and --font-mono: Alloy's. */
 :root {
@@ -65,8 +54,9 @@ body {
   }
 }
 
-/* The brand's own amber, for the mark, the wordmark and the prompt sign: the kit's tones, not the accent's solved
-   ones. One token, set once. */
+/* The brand's own amber, for the mark, the wordmark and the prompt sign, and nowhere else: the page's accent is Alloy's
+   graphite. Amber sits a few steps from Alloy's warning, so on a control or a label it would read as one; on the
+   brand's own mark it reads as the brand. One token, set once. */
 :root {
   --brand-amber: light-dark(#c07c00, #c6922a);
 }

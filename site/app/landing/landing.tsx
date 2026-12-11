@@ -1,8 +1,8 @@
-// chatrig's landing page, built from Alloy: MarketingNav, Band and ClosingBand for the page, and a foot of its own; the product
-// shown working in the hero; one piece to press (the permission modes). One accent button a view: the main action
-// ("Install chatrig") wears the accent in the hero and the close, and the nav's copy of it is ink.
+// chatrig's landing page, built from Alloy alone: MarketingNav, HeroBand, Band, ClosingBand and Footer for the page;
+// the product shown working in the hero; one piece to press (the permission modes). One accent button a view: the main
+// action ("Install chatrig") wears the accent in the hero and the close, and the nav's copy of it is ink. Nothing here
+// restyles an Alloy part from outside: what the page needs and Alloy lacks goes into Alloy.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { createPortal } from "react-dom";
 import { Link } from "react-router";
 import {
   AlloyProvider,
@@ -12,11 +12,13 @@ import {
   ClosingBand,
   Disclosure,
   DisclosureGroup,
+  Footer,
+  HeroBand,
   MarketingNav,
   TextLink,
 } from "@c0nn3ct-info/alloy";
-import { ArrowUpRight, BookOpen, Check, Download, FileText, GitPullRequest, Github, History, House, Languages, Mail, Plus, ShieldCheck } from "lucide-react";
-import { Lockup } from "#app/components/logo.tsx";
+import { ArrowUpRight, Check, Github, Mail, Plus } from "lucide-react";
+import { Lockup, Mark } from "#app/components/logo.tsx";
 import { HeroScene } from "#app/landing/hero-scene.tsx";
 import { localized, type Lang } from "#app/lib/i18n.ts";
 import { MAIL, REPO } from "#app/lib/site.ts";
@@ -24,7 +26,7 @@ import { WORDS, type Words } from "#app/landing/copy.ts";
 import { Demo } from "#app/landing/demo.tsx";
 import { Install } from "#app/landing/install.tsx";
 import { CLIENTS } from "#app/landing/connect.ts";
-import { plain, rich } from "#app/landing/rich.tsx";
+import { rich } from "#app/landing/rich.tsx";
 import { BrandMark, type BrandKey } from "#app/landing/marks.tsx";
 import { Permissions } from "#app/landing/permissions.tsx";
 import { AgentChapters } from "#app/landing/scenes.tsx";
@@ -39,24 +41,6 @@ const RU_WORDS = {
   Tabs: { previous: "Назад", next: "Дальше" },
   MessageBubble: { you: "Вы" },
 };
-
-
-/** The headline, each word rising on its own. */
-function Rise({ text }: { text: string }) {
-  const words = text.split(" ").filter(Boolean);
-  return (
-    <>
-      {words.map((word, i) => (
-        <span key={i}>
-          <span className="rise" style={{ "--i": i } as CSSProperties}>
-            {word}
-          </span>
-          {i < words.length - 1 ? " " : ""}
-        </span>
-      ))}
-    </>
-  );
-}
 
 
 /** The web chats chatrig runs on, at one size each: how a request goes, and the service's own tools, drawn with the
@@ -88,14 +72,13 @@ function Services({ w }: { w: Words['services'] }) {
           <p className="service__note">{rich(card.note)}</p>
         </Card>
       ))}
-      <div className="service-ghost">
-        <Plus className="service-ghost__plus" aria-hidden="true" />
-        <div className="service-ghost__words">
-          <h3 className="service-ghost__name">{w.ghost.name}</h3>
-          <p className="service-ghost__text">{rich(w.ghost.text)}</p>
-        </div>
-        <TextLink href={w.ghost.href}>{w.ghost.link}</TextLink>
-      </div>
+      <Card
+        className="service-ghost"
+        icon={<Plus />}
+        title={w.ghost.name}
+        description={rich(w.ghost.text)}
+        footer={<TextLink href={w.ghost.href}>{w.ghost.link}</TextLink>}
+      />
     </div>
   );
 }
@@ -163,108 +146,56 @@ function Command({ w }: { w: Words["hero"] }) {
   );
 }
 
-/** The nav's bar, once it is on the page: the maker's link joins it there, beside the name. */
-function useNavBar() {
-  const [bar, setBar] = useState<Element | null>(null);
-  useEffect(() => setBar(document.querySelector(".landing .al-marketing-nav__bar")), []);
-  return bar;
-}
-
-/**
- * The foot, as aria2t and Noctis set theirs: the pairing and what the product is on the left; Product, Resources and
- * Contacts on the right, each link with its glyph; the legal line and the languages under a hairline.
- */
+/** The foot: Alloy's Footer, the lockup and what chatrig is at its start, then Product, Resources and Contacts. */
 function SiteFooter({ w, lang }: { w: Words["footer"]; lang: Lang }) {
   const docs = (path = "") => localized(lang, `/docs${path}`);
-  const columns = [
-    {
-      title: w.product,
-      links: [
-        { label: w.links.home, href: localized(lang, "/"), Icon: House },
-        { label: w.links.install, href: "#install", Icon: Download },
-        { label: w.links.docs, href: docs(), Icon: BookOpen },
-        { label: w.links.changelog, href: `${REPO}/blob/main/CHANGELOG.md`, Icon: History },
-      ],
-    },
-    {
-      title: w.resources,
-      links: [
-        { label: w.links.security, href: docs("/security"), Icon: ShieldCheck },
-        { label: w.links.license, href: `${REPO}/blob/main/LICENSE`, Icon: FileText },
-        { label: w.links.contributing, href: `${REPO}/blob/main/CONTRIBUTING.md`, Icon: GitPullRequest },
-      ],
-    },
-    {
-      title: w.contacts,
-      links: [
-        { label: "GitHub", href: REPO, Icon: Github },
-        { label: MAIL, href: `mailto:${MAIL}`, Icon: Mail },
-      ],
-    },
-  ];
+  const l = w.links;
+  const href: Record<string, string> = {
+    [l.home]: localized(lang, "/"),
+    [l.install]: "#install",
+    [l.docs]: docs(),
+    [l.changelog]: `${REPO}/blob/main/CHANGELOG.md`,
+    [l.security]: docs("/security"),
+    [l.license]: `${REPO}/blob/main/LICENSE`,
+    [l.contributing]: `${REPO}/blob/main/CONTRIBUTING.md`,
+    GitHub: REPO,
+    [MAIL]: `mailto:${MAIL}`,
+    "c0nn3ct.info": "https://c0nn3ct.info",
+  };
   return (
-    <footer className="site-foot">
-      <div className="site-foot__row">
-        <div className="site-foot__brand">
-          <p className="site-foot__pair">
-            <a className="site-foot__home al-state" href={localized(lang, "/")}>
-              <Lockup className="site-foot__lockup" />
-            </a>
-            <span className="nav-maker__x" aria-hidden="true">
-              ×
-            </span>
-            <a className="nav-maker__link" href="https://c0nn3ct.info">
-              c0nn3ct.info
-            </a>
-          </p>
-          <p className="site-foot__about">{w.about}</p>
-        </div>
-        {columns.map((c) => (
-          <nav key={c.title} className="site-foot__col" aria-label={c.title}>
-            <p className="site-foot__title">{c.title}</p>
-            <ul className="site-foot__list">
-              {c.links.map(({ label, href, Icon }) => (
-                <li key={label}>
-                  <a className="site-foot__link" href={href}>
-                    <Icon aria-hidden="true" />
-                    <span dir="ltr">{label}</span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </nav>
-        ))}
-      </div>
-      <div className="site-foot__bottom">
-        <p className="site-foot__legal">{w.legal}</p>
-        <nav className="site-foot__langs" aria-label={w.languages}>
-          <Languages aria-hidden="true" />
-          {[
-            { code: "en", name: "English", href: "/" },
-            { code: "ru", name: "Русский", href: "/ru" },
-          ].map((l, i) => (
-            <span key={l.code} className="site-foot__lang">
-              {i ? <span aria-hidden="true">·</span> : null}
-              <a className="site-foot__lang-link" href={l.href} hrefLang={l.code} lang={l.code} aria-current={l.code === lang ? "true" : undefined}>
-                {l.name}
-              </a>
-            </span>
-          ))}
-        </nav>
-      </div>
-    </footer>
+    <div className="site-foot">
+      <Footer
+        className="site-foot__footer"
+        brand={{ name: <Lockup className="site-foot__lockup" />, href: localized(lang, "/"), caption: w.about }}
+        columns={[
+          { title: w.product, links: [l.home, l.install, l.docs, l.changelog] },
+          { title: w.resources, links: [l.security, l.license, l.contributing] },
+          { title: w.contacts, links: ["GitHub", MAIL, "c0nn3ct.info"] },
+        ]}
+        linkHref={(label) => href[label] ?? "#"}
+        legal={w.legal}
+        locale={lang}
+        languages={[
+          { value: "en", name: "English", href: "/" },
+          { value: "ru", name: "Русский", href: "/ru" },
+        ]}
+        words={{ siteMap: w.siteMap, language: w.languages }}
+      />
+    </div>
   );
 }
 
 export function Landing({ lang }: { lang: Lang }) {
   const w = WORDS[lang];
   const docs = (path = "") => localized(lang, `/docs${path}`);
-  const bar = useNavBar();
   const stage = useRef<HTMLDivElement>(null);
   const body = (
     <div className="landing">
       <MarketingNav
+        size="lg"
         name={<Lockup className="landing__lockup" />}
+        mark={<Mark className="landing__mark" />}
+        maker={{ name: "c0nn3ct.info", href: "https://c0nn3ct.info" }}
         href={localized(lang, "/")}
         links={w.nav.links.map((l) => ({ ...l }))}
         skipTo="main"
@@ -281,50 +212,33 @@ export function Landing({ lang }: { lang: Lang }) {
         }
       />
 
-      {bar
-        ? createPortal(
-            // The pairing aria2t and Noctis wear: the product, a muted ×, and who made it, a link of its own.
-            <span className="nav-maker">
-              <span className="nav-maker__x" aria-hidden="true">
-                ×
-              </span>
-              <a className="nav-maker__link" href="https://c0nn3ct.info">
-                c0nn3ct.info
-              </a>
-            </span>,
-            bar,
-          )
-        : null}
-
       <main id="main">
-        <section className="hero" aria-labelledby="hero-h">
-          <HeroScene stage={stage} />
-          <div className="hero__words">
-            <h1 id="hero-h" className="al-hero" aria-label={plain(w.hero.heading)}>
-              <Rise text={w.hero.heading} />
-            </h1>
-            <p className="al-lead hero__lead">{rich(w.hero.lead)}</p>
-            <div className="hero__actions">
+        <HeroBand
+          className="hero"
+          heading={w.hero.heading}
+          lead={rich(w.hero.lead)}
+          style={{ "--al-hero-measure": "15ch" } as CSSProperties}
+          actions={
+            <>
               <Button variant="accent" size="lg" asChild>
                 <a href="#install">{w.hero.install}</a>
               </Button>
-              <Button
-                variant="bare"
-                size="lg"
-                iconEnd={<ArrowUpRight />}
-                asChild
-              >
+              <Button variant="bare" size="lg" iconEnd={<ArrowUpRight />} asChild>
                 <a href={REPO}>{w.hero.github}</a>
               </Button>
-            </div>
-            <Command w={w.hero} />
-          </div>
-          {/* When the hero stacks, the scene stands in this box under the copy. */}
-          <div ref={stage} className="hero__stage" aria-hidden="true" />
-          <div className="hero__product">
-            <Demo w={w.demo} lang={lang} />
-          </div>
-        </section>
+            </>
+          }
+          note={<Command w={w.hero} />}
+          scene={
+            <>
+              <HeroScene stage={stage} />
+              {/* When the hero stacks, the figure fits this strip. */}
+              <div ref={stage} className="hero__stage" />
+            </>
+          }
+        >
+          <Demo w={w.demo} lang={lang} />
+        </HeroBand>
 
         <Band
           id="how"
@@ -409,11 +323,12 @@ export function Landing({ lang }: { lang: Lang }) {
           <Install w={w.install} lang={lang} />
         </Band>
 
-        {/* The questions beside the way out, as Alloy's Landing template sets them: the heading, what they cover and
-            where to ask the next one on the left; the questions as plain rows on the right, the first one open. */}
+        {/* The questions beside the way out, on a split Band as Alloy's Landing template sets them: the heading, what
+            they cover and where to ask the next one on the left; the questions as plain rows on the right at the
+            page's size, the first one open. */}
         <Band
           id="faq"
-          className="faq"
+          layout="split"
           heading={w.faq.heading}
           lead={rich(w.faq.lead)}
           actions={
@@ -430,7 +345,7 @@ export function Landing({ lang }: { lang: Lang }) {
             </div>
           }
         >
-          <DisclosureGroup label={w.faq.heading} look="plain" defaultValue={["0"]}>
+          <DisclosureGroup label={w.faq.heading} look="plain" size="lg" defaultValue={["0"]}>
             {w.faq.items.map((item, i) => (
               <Disclosure key={item.q} value={String(i)} title={item.q}>
                 <p className="faq__a">{rich(item.a)}</p>

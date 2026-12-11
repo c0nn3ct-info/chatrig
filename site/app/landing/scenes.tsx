@@ -20,6 +20,7 @@ import {
 import { Check, CircleDashed, RotateCcw, X } from "lucide-react";
 import type { Words } from "#app/landing/copy.ts";
 import { rich } from "#app/landing/rich.tsx";
+import { Diff } from "#app/landing/diff.tsx";
 
 type Scene = "edit" | "subagents" | "rewind" | "limits";
 type W = Words["agent"];
@@ -85,17 +86,10 @@ function Edit({ w }: { w: W["scenes"]["edit"] }) {
         )
       }
     >
-      <pre className="diff" aria-label={w.card}>
-        {w.lines.map((line, i) => (
-          <span key={i} className="diff__line" data-kind={line.kind}>
-            <span className="diff__sign" aria-hidden="true">
-              {line.kind === "del" ? "−" : line.kind === "ins" ? "+" : " "}
-            </span>
-            {line.text}
-            {"\n"}
-          </span>
-        ))}
-      </pre>
+      <Diff
+        label={w.card}
+        lines={w.lines.map((line) => ({ k: line.kind === 'ins' ? 'add' : line.kind === 'del' ? 'del' : undefined, t: line.text }))}
+      />
     </Card>
   );
 }

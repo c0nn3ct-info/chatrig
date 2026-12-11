@@ -26,6 +26,7 @@ import {
   Telescope,
 } from 'lucide-react';
 import { Mark } from '#app/components/logo.tsx';
+import { Diff } from '#app/landing/diff.tsx';
 import { LOGOS } from '#app/landing/logos.tsx';
 import type { Lang } from '#app/lib/i18n.ts';
 import type { Provider, Words } from '#app/landing/copy.ts';
@@ -257,20 +258,11 @@ function ToolBody({ body, w }: { body: Body; w: W }) {
     const lines = body.lines.slice(0, Math.min(body.shown, SHOWN));
     const rest = body.lines.length - SHOWN;
     return (
-      <div className="code">
-        <p className="code__file">{body.file}</p>
-        <pre className="code__body">
-          {lines.map((l, i) => (
-            <span key={i} className="code__line" data-k={l.k}>
-              <span className="code__sign" aria-hidden="true">
-                {l.k === 'add' ? '+' : l.k === 'del' ? '−' : ' '}
-              </span>
-              {highlight(l.t, body.code)}
-            </span>
-          ))}
-        </pre>
-        {body.shown >= SHOWN && rest > 0 ? <p className="code__more">{w.more(rest)}</p> : null}
-      </div>
+      <Diff
+        file={body.file}
+        lines={lines.map((l) => ({ k: l.k === 'add' || l.k === 'del' ? l.k : undefined, t: highlight(l.t, body.code) }))}
+        more={body.shown >= SHOWN && rest > 0 ? w.more(rest) : undefined}
+      />
     );
   }
   if (body.k === 'term')
@@ -403,12 +395,19 @@ export function Demo({ w, lang }: { w: W; lang: Lang }) {
 
   return (
     <div className="demo" ref={host}>
-      <div className="demo__agent" role="group" aria-label={w.agent}>
-        <div className="demo__bar">
-          <Mark className="demo__mark" />
-          <span className="demo__title">{task.title}</span>
-          <Badge tone="neutral" size="sm" className="demo__model">{w.lead}</Badge>
-        </div>
+      <ProductFrame
+        device="window"
+        inset="none"
+        className="demo__agent"
+        title={
+          <>
+            <Mark className="demo__mark" />
+            <span className="demo__title">{task.title}</span>
+            <Badge tone="neutral" size="sm">{w.lead}</Badge>
+          </>
+        }
+        caption={w.captions.agent}
+      >
         <div className="demo__thread" key={scene}>
           <div className="demo__flow">
             {v.items.map((item) => (
@@ -422,14 +421,14 @@ export function Demo({ w, lang }: { w: W; lang: Lang }) {
             {running ? status(w, v.items, v.done) : w.done}
           </AssistantStatus>
           {started && !reduced ? (
-            <Button variant="bare" size="sm" icon={paused ? <Play /> : <Pause />} onClick={() => setPaused((p) => !p)}>
+            <Button variant="bare" size="sm" className="demo__pause" icon={paused ? <Play /> : <Pause />} onClick={() => setPaused((p) => !p)}>
               {paused ? w.play : w.pause}
             </Button>
           ) : null}
         </div>
-      </div>
+      </ProductFrame>
 
-      <ProductFrame device="browser" address={chatAddress(service, v.open?.id ?? 'home')} caption={null} className="demo__browser">
+      <ProductFrame device="browser" inset="none" address={chatAddress(service, v.open?.id ?? 'home')} caption={w.captions.chat} className="demo__browser">
         <div className="chat" data-service={service} aria-hidden="true">
           <div className="chat__main">
             <p className="chat__head" key={service}>
