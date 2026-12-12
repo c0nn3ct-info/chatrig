@@ -6,6 +6,9 @@ export type Mode = 'ask' | 'edit' | 'plan' | 'full';
 export type Verdict = 'allowed' | 'asks' | 'refused';
 export type Provider = 'qwen' | 'gemini' | 'chatgpt' | 'claude';
 
+/** "Tool" in Russian by the number before it: 1 инструмент, 3 инструмента, 8 инструментов. */
+const RU_TOOLS: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'инструмент', few: 'инструмента' };
+
 export const WORDS = {
   en: {
     meta: {
@@ -131,6 +134,8 @@ export const WORDS = {
       heading: 'Each web chat is a provider.',
       lead: 'The model you pick decides where the conversation runs. The other providers\' tools and models stay available to the agent as tool calls.',
       tools: 'Available to the agent as tools',
+      tabs: 'Web chats',
+      count: (n: number) => (n === 1 ? '1 tool' : `${n} tools`),
       cards: [
         {
           key: 'qwen',
@@ -210,6 +215,16 @@ export const WORDS = {
         text: 'A new service implements one interface and joins the same agent. Generation stays on the service\'s own page.',
         href: '/docs/providers#adding-a-provider',
         link: 'Adding a web chat',
+        tab: 'New web chat',
+        meta: 'One interface',
+        path: 'src/<provider>/',
+        label: 'What it takes',
+        steps: [
+          { title: 'Implement ChatBackend', code: 'src/backend/types.ts' },
+          { title: 'Register the service', code: 'src/config.ts' },
+          { title: 'Add its own tools', code: 'serviceTools()' },
+          { title: 'Keep the tests offline', code: 'MockQwenBackend' },
+        ],
       },
     },
     clients: {
@@ -438,6 +453,8 @@ export const WORDS = {
       heading: 'Каждый веб-чат подключается как провайдер.',
       lead: 'Где идёт беседа, решает выбранная модель. Инструменты и модели других провайдеров остаются доступны агенту как обычные вызовы инструментов.',
       tools: 'Доступны агенту как инструменты',
+      tabs: 'Веб-чаты',
+      count: (n: number) => `${n} ${RU_TOOLS[new Intl.PluralRules('ru').select(n)] ?? 'инструментов'}`,
       cards: [
         {
           key: 'qwen',
@@ -517,6 +534,16 @@ export const WORDS = {
         text: 'Новому сервису достаточно реализовать один интерфейс, чтобы работать в том же агенте. Генерация при этом остаётся на странице сервиса.',
         href: '/ru/docs/providers#как-добавить-провайдера',
         link: 'Как добавить веб-чат',
+        tab: 'Новый веб-чат',
+        meta: 'Один интерфейс',
+        path: 'src/<provider>/',
+        label: 'Что для этого нужно',
+        steps: [
+          { title: 'Реализовать ChatBackend', code: 'src/backend/types.ts' },
+          { title: 'Зарегистрировать сервис', code: 'src/config.ts' },
+          { title: 'Добавить свои инструменты', code: 'serviceTools()' },
+          { title: 'Тесты без сети', code: 'MockQwenBackend' },
+        ],
       },
     },
     clients: {

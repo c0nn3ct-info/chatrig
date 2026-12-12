@@ -8,7 +8,6 @@ import {
   AlloyProvider,
   Band,
   Button,
-  Card,
   ClosingBand,
   Disclosure,
   DisclosureGroup,
@@ -17,7 +16,7 @@ import {
   MarketingNav,
   TextLink,
 } from "@c0nn3ct-info/alloy";
-import { ArrowUpRight, Check, Github, Mail, Plus } from "lucide-react";
+import { ArrowUpRight, Check, Github, Mail } from "lucide-react";
 import { Lockup, Mark } from "#app/components/logo.tsx";
 import { HeroScene } from "#app/landing/hero-scene.tsx";
 import { localized, type Lang } from "#app/lib/i18n.ts";
@@ -27,9 +26,10 @@ import { Demo } from "#app/landing/demo.tsx";
 import { Install } from "#app/landing/install.tsx";
 import { CLIENTS } from "#app/landing/connect.ts";
 import { rich } from "#app/landing/rich.tsx";
-import { BrandMark, type BrandKey } from "#app/landing/marks.tsx";
+import { BrandMark } from "#app/landing/marks.tsx";
 import { Permissions } from "#app/landing/permissions.tsx";
 import { AgentChapters } from "#app/landing/scenes.tsx";
+import { Services } from "#app/landing/services.tsx";
 
 const RU_WORDS = {
   CodeBlock: {
@@ -42,46 +42,6 @@ const RU_WORDS = {
   MessageBubble: { you: "Вы" },
 };
 
-
-/** The web chats chatrig runs on, at one size each: how a request goes, and the service's own tools, drawn with the
- *  service's own icons and named as the agent calls them. */
-function Services({ w }: { w: Words['services'] }) {
-  return (
-    <div className="services">
-      {w.cards.map((card) => (
-        <Card key={card.key} className="service" surface="quiet" footer={<TextLink href={card.href}>{card.link}</TextLink>}>
-          <div className="service__head">
-            <BrandMark name={card.key as BrandKey} className="service__logo" />
-            <h3 className="service__name">{card.name}</h3>
-            <span className="service__meta">{card.meta}</span>
-          </div>
-          <p className="service__how">{rich(card.how)}</p>
-          <p className="service__tools-label">{w.tools}</p>
-          <ul className="service__tools">
-            {card.tools.map((t) => (
-              <li key={t.icon} className="tool">
-                <BrandMark name={t.icon as BrandKey} className="tool__icon" />
-                <span className="tool__label">{t.label}</span>
-                <code className="tool__call">
-                  {t.tool}
-                  {t.arg ? <span> {t.arg}</span> : null}
-                </code>
-              </li>
-            ))}
-          </ul>
-          <p className="service__note">{rich(card.note)}</p>
-        </Card>
-      ))}
-      <Card
-        className="service-ghost"
-        icon={<Plus />}
-        title={w.ghost.name}
-        description={rich(w.ghost.text)}
-        footer={<TextLink href={w.ghost.href}>{w.ghost.link}</TextLink>}
-      />
-    </div>
-  );
-}
 
 type Connect = { title: string; command: string; text: string; href: string; link: string };
 

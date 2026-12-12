@@ -909,20 +909,175 @@
 }
 
 /* ------------------------------------------------------------------------------------------------ */
-/* The web chats: one card each at one size. Each shows what is its own: how a request reaches its page, and the
-   tools the agent gets there, written as the agent calls them. The place for the next one sits under them. */
+/* The web chats as a showcase (services.tsx): a tab for each one and one for the next, and the chosen one's page in
+   a card under them. A page shows what is the service's own: how a request reaches its page, and the tools the agent
+   gets there, written as the agent calls them. */
 
-.services {
+.showcase {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-5);
+  gap: var(--space-4);
 }
 
-.service-ghost {
-  grid-column: 1 / -1;
+.showcase__tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-3);
 }
 
-.service__head {
+/* A tab: the service's mark, its name, and how many tools it brings. Chosen, it takes the card's fill and a line of
+   the text colour, so it reads as the card's own tab; the next one's tab is dashed, a place still empty. The lines
+   are a whole pixel, which every engine draws on every side. */
+.showcase__tab {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    'logo name'
+    'logo meta';
+  align-items: center;
+  column-gap: var(--space-3);
+  min-inline-size: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  --state-fg: var(--text);
+}
+
+.showcase__tab[aria-selected='true'] {
+  --state-bg: var(--surface-quiet);
+  border-color: var(--text);
+}
+
+.showcase__tab--ghost {
+  border-style: dashed;
+}
+
+.showcase__tab:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: var(--focus-offset);
+}
+
+.showcase__tab-logo {
+  grid-area: logo;
+  display: flex;
+}
+
+.showcase__tab-logo svg {
+  inline-size: 32px;
+  block-size: 32px;
+}
+
+.showcase__tab--ghost .showcase__tab-logo {
+  color: var(--text-muted);
+}
+
+.showcase__tab-name {
+  grid-area: name;
+  font: var(--type-label-l);
+  letter-spacing: var(--tracking-label-l);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.showcase__tab-meta {
+  grid-area: meta;
+  font: var(--type-body-s);
+  letter-spacing: var(--tracking-body-s);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The clock: a line along the current tab's foot that fills while its page is up, in the accent and on the rail
+   that Alloy gives progress. It shows only while the set turns by itself, and fills only while nothing holds it;
+   the next tab's line starts empty. With less motion there is no line, and the pages only step. */
+.showcase__clock {
+  display: none;
+  position: absolute;
+  inset-inline: var(--space-4);
+  inset-block-end: 6px;
+  block-size: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--track);
+  overflow: hidden;
+}
+
+.showcase[data-auto] .showcase__tab[aria-selected='true'] .showcase__clock {
+  display: block;
+}
+
+.showcase__clock::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: light-dark(var(--accent-strong), var(--accent));
+  transform-origin: left;
+  scale: 0 1;
+  animation: showcase-clock var(--showcase-turn) linear forwards paused;
+}
+
+.showcase[data-run] .showcase__clock::after {
+  animation-play-state: running;
+}
+
+@keyframes showcase-clock {
+  to {
+    scale: 1 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .showcase[data-auto] .showcase__tab[aria-selected='true'] .showcase__clock {
+    display: none;
+  }
+}
+
+/* The pages, every one in the same grid cell: the card is as tall as the tallest, so nothing below moves as they
+   turn. The one shown fades and slides in a little; the others are hidden, and so out of the tab order. */
+.showcase__pages {
+  display: grid;
+  padding: var(--space-2);
+}
+
+.showcase__page {
+  grid-area: 1 / 1;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  align-content: start;
+  gap: var(--space-10);
+  opacity: 0;
+  visibility: hidden;
+  translate: var(--space-4) 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    translate var(--dur-base) var(--ease-out),
+    visibility 0s var(--dur-base);
+}
+
+.showcase__page[data-on] {
+  opacity: 1;
+  visibility: visible;
+  translate: 0 0;
+  transition:
+    opacity var(--dur-base) var(--ease-out) var(--dur-instant),
+    translate var(--dur-slow) var(--ease-out) var(--dur-instant),
+    visibility 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .showcase__page,
+  .showcase__page[data-on] {
+    translate: 0 0;
+  }
+}
+
+.showcase__head {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-areas:
@@ -932,52 +1087,77 @@
   column-gap: var(--space-4);
 }
 
-.service__logo {
+.showcase__logo {
   grid-area: logo;
-  inline-size: 40px;
-  block-size: 40px;
+  inline-size: 48px;
+  block-size: 48px;
   color: var(--text);
 }
 
-.service__name {
-  grid-area: name;
-  margin: 0;
-  font: var(--type-title-2);
-  letter-spacing: var(--tracking-title-2);
+.showcase__logo--ghost {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
 }
 
-.service__meta {
+.showcase__logo--ghost svg {
+  inline-size: 22px;
+  block-size: 22px;
+}
+
+.showcase__name {
+  grid-area: name;
+  margin: 0;
+  font: var(--type-title-1);
+  letter-spacing: var(--tracking-title-1);
+}
+
+.showcase__meta {
   grid-area: meta;
   font: var(--type-code);
   letter-spacing: var(--tracking-code);
   color: var(--text-muted);
 }
 
-.service__how {
-  margin: var(--space-6) 0;
+.showcase__how {
+  margin: var(--space-6) 0 var(--space-4);
   font: var(--type-body-l);
   letter-spacing: var(--tracking-body-l);
   color: var(--text);
   text-wrap: pretty;
-  max-inline-size: 36em;
 }
 
-/* The service's own tools: its icon, its name, and the call the agent makes for it. Two to a row, so each name
-   and call reads whole. */
-.service__tools-label {
+.showcase__note {
+  margin: 0 0 var(--space-6);
+  font: var(--type-body-l);
+  letter-spacing: var(--tracking-body-l);
+  color: var(--text-muted);
+  text-wrap: pretty;
+}
+
+.showcase__label {
   margin: 0 0 var(--space-3);
   font: var(--type-body);
   letter-spacing: var(--tracking-body);
   color: var(--text-muted);
 }
 
-.service__tools {
+/* The service's own tools: its icon, its name, and the call the agent makes for it. Two to a row, so each name and
+   call reads whole. The steps for the next web chat take the same rows, one to a row and numbered. */
+.showcase__tools {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.showcase__tools--steps {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .tool {
@@ -988,8 +1168,8 @@
     'icon call';
   align-items: center;
   column-gap: var(--space-3);
-  padding: var(--space-3);
-  border-radius: var(--radius-sm);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
   background: var(--surface-sunken);
 }
 
@@ -998,6 +1178,17 @@
   inline-size: 24px;
   block-size: 24px;
   color: var(--text);
+}
+
+.tool__num {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  font: var(--type-label-s);
+  letter-spacing: var(--tracking-label-s);
+  color: var(--text-muted);
 }
 
 .tool__label {
@@ -1020,22 +1211,78 @@
   color: var(--text-muted);
 }
 
-.service__note {
-  margin: var(--space-5) 0 0;
-  font: var(--type-body-l);
-  letter-spacing: var(--tracking-body-l);
-  color: var(--text-muted);
-  text-wrap: pretty;
-}
-
-@container page (width < 420px) {
-  .service__tools {
+/* A narrower page: each tab is its mark over its name, which may take two lines, and under 1000 the page's words
+   stand over its tools. */
+@container page (width < 1280px) {
+  .showcase__tab {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      'logo'
+      'name';
+    justify-items: center;
+    row-gap: var(--space-2);
+    padding: var(--space-3) var(--space-2) var(--space-4);
+    text-align: center;
+  }
+
+  .showcase__tab-name {
+    white-space: normal;
+    text-wrap: balance;
+  }
+
+  .showcase__tab-meta {
+    display: none;
+  }
+
+  .showcase__clock {
+    inset-inline: var(--space-3);
   }
 }
 
-@container page (width < 760px) {
-  .services {
+@container page (width < 1000px) {
+  .showcase__page {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-6);
+  }
+}
+
+/* A phone: the tabs are the marks alone (each still named for a screen reader), and the tools one to a row. */
+@container page (width < 640px) {
+  .showcase__tabs {
+    gap: var(--space-2);
+  }
+
+  .showcase__tab {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'logo';
+    justify-items: center;
+    padding: var(--space-3);
+  }
+
+  .showcase__tab-logo svg {
+    inline-size: 28px;
+    block-size: 28px;
+  }
+
+  .showcase__tab-name {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .showcase__clock {
+    inset-inline: var(--space-3);
+    inset-block-end: 4px;
+  }
+
+  .showcase__pages {
+    padding: 0;
+  }
+
+  .showcase__tools {
     grid-template-columns: minmax(0, 1fr);
   }
 }
