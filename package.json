@@ -52,7 +52,7 @@
     "dev": "node --experimental-strip-types src/cli.ts"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "^2.12.1",
+    "@agentclientprotocol/sdk": "^2.13.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "commander": "^15.1.0",
     "picocolors": "^1.1.1",
