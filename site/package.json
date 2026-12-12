@@ -16,9 +16,9 @@
   "dependencies": {
     "@c0nn3ct-info/alloy": "^0.2.10",
     "@react-router/node": "8.5.3",
-    "fumadocs-core": "16.20.0",
-    "fumadocs-mdx": "16.0.0",
-    "fumadocs-ui": "16.20.0",
+    "fumadocs-core": "16.20.1",
+    "fumadocs-mdx": "16.0.1",
+    "fumadocs-ui": "16.20.1",
     "isbot": "^5.2.5",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -36,6 +36,6 @@
     "@types/three": "0.187.0",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2",
-    "vite": "8.4.1"
+    "vite": "8.4.2"
   }
 }
