@@ -8,11 +8,11 @@ description: "Environment variables, configuration files, MCP servers and the da
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `CHATRIG_HOME` | `~/.chatrig` | Data directory (Chrome profile, sessions, logs, caches); Gemini Web, ChatGPT and Claude keep their own in `providers/gemini`, `providers/chatgpt` and `providers/claude` inside it |
-| `CHATRIG_ACCOUNT` | `default` | Qwen account to work in (same as `--account`); see [Several accounts](/docs/accounts) |
+| `CHATRIG_ACCOUNT` | `default` | Account name for the selected service. You can also pass [`--account`](/docs/accounts). |
 | `CHATRIG_ACCOUNT_FAILOVER` | `1` | `0` stops sessions from continuing on another account when this one runs out of limits (same as `--no-account-failover`) |
 | `CHATRIG_CHROME_PATH` | auto-detected | Chrome, Chromium or Brave executable |
-| `CHATRIG_CDP_URL` | | Use an already running Chrome (same as `--cdp`); it is never closed by chatrig |
-| `CHATRIG_HEADLESS` | `0` (Gemini Web, ChatGPT and Claude: `1`) | Run Chrome without a window (same as `--headless`); headless Chrome presents itself as the same Chrome with a window |
+| `CHATRIG_CDP_URL` | | Address of an existing Chrome instance, equivalent to `--cdp`. Unset this variable on the server for [remote sign-in](/docs/browser#sign-in-over-ssh). |
+| `CHATRIG_HEADLESS` | `0` for Qwen on a desktop, `1` otherwise | Set to `1` to run tasks without a Chrome window. Interactive login still opens Chrome on a local or temporary display. |
 | `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Default chat model (Gemini Web picks one by the account's plan; see [Gemini Web](/docs/gemini#models-and-thinking)) |
 | `CHATRIG_MCP_CONFIG` | | MCP server list (same as `--mcp-config`) |
 | `CHATRIG_QUOTA_PORT` | `8788` (Gemini Web: `8789`, ChatGPT: `8790`, Claude: `8791`) | Port of the helper daemon; `0` disables it |
@@ -63,7 +63,7 @@ The file is a JSON array of servers in the ACP format; stdio, Streamable HTTP an
 
 ## Data directory
 
-Everything chatrig stores is in `~/.chatrig/` (mode `0700`):
+chatrig stores persistent data in `~/.chatrig/` (mode `0700`) unless you set `CHATRIG_HOME`. The paths below are relative to that directory. [Remote sign-in](/docs/security#remote-sign-in) also uses a temporary directory under `/tmp` on the server.
 
 | Path | Contents |
 | --- | --- |
@@ -78,4 +78,5 @@ Everything chatrig stores is in `~/.chatrig/` (mode `0700`):
 | `limits-cache.json`, `models-cache.json` | Cached limits and model list |
 | `browser-tabs.json` | Test browser tabs per session |
 | `logs/` | `chrome.log` (`chrome-<account>.log` for other accounts) and `acp-trace.ndjson` |
-| `accounts/<name>/` | Another Qwen account: its own `chrome-profile/`, `session.json`, caches and `sessions/` ([details](/docs/accounts)) |
+| `accounts/<name>/` | Profiles, session data and caches for [named Qwen accounts](/docs/accounts) |
+| `providers/<service>/` | Profiles and caches for `gemini`, `chatgpt` and `claude`. Named profiles use `accounts/<name>/` inside each service directory. |

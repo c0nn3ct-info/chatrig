@@ -30,24 +30,23 @@ export function scopedBackend<T extends object>(service: HarnessProvider, backen
   });
 }
 
+/** Provider-specific login and diagnostic methods are available inside an existing service scope. */
+export function backendInScope(opts: { cdpUrl?: string; account?: string; headless?: boolean }) {
+  switch (currentProvider()) {
+    case "gemini": return new GeminiBackend(opts);
+    case "chatgpt": return new ChatGptBackend(opts);
+    case "claude": return new ClaudeBackend(opts);
+    case "qwen": return new BrowserQwenBackend(opts);
+  }
+}
+
 /** The browser backend of a service (the one in hand by default), for an account. */
 export function createBrowserBackend(opts?: { service?: HarnessProvider; cdpUrl?: string; headless?: boolean; account?: string }): ChatBackend {
   const service = opts?.service ?? currentProvider();
-  // Options pass `headless: false` when --headless is absent; CHATRIG_HEADLESS decides then.
-  const headless = opts?.headless || undefined;
-  return inService(service, () =>
-    scopedBackend(
-      service,
-      service === "gemini"
-        // A headless window by default; a minimized one with CHATRIG_HEADLESS=0.
-        ? new GeminiBackend({ cdpUrl: opts?.cdpUrl, account: opts?.account, headless })
-        : service === "chatgpt"
-          ? new ChatGptBackend({ cdpUrl: opts?.cdpUrl, account: opts?.account, headless })
-          : service === "claude"
-            ? new ClaudeBackend({ cdpUrl: opts?.cdpUrl, account: opts?.account, headless })
-            : new BrowserQwenBackend({ cdpUrl: opts?.cdpUrl, headless, account: opts?.account }),
-    ),
-  );
+  // Options pass headless: false when --headless is absent. CHATRIG_HEADLESS decides then.
+  return inService(service, () => scopedBackend(service, backendInScope({
+    cdpUrl: opts?.cdpUrl, account: opts?.account, headless: opts?.headless || undefined,
+  })));
 }
 
 export { cliCommand, cliName, serviceName };

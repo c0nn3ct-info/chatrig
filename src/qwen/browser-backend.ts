@@ -15,6 +15,7 @@ import {
   DEFAULT_QWEN_ORIGIN,
   ensureHarnessDirs,
   getHarnessPaths,
+  needsRemoteDisplay,
   type QwenModelInfo,
 } from "../config.js";
 import {
@@ -290,6 +291,11 @@ export class BrowserQwenBackend implements QwenBackend {
   private async showWindowForUser(err: Error, url: string): Promise<Error> {
     if (!(err instanceof VerificationRequiredError || err instanceof AuthRequiredError)) return err;
     if (this.cdpUrl || !this.acquired?.headless) return err;
+    if (needsRemoteDisplay()) {
+      return new (err.constructor as new (message: string) => Error)(
+        `${err.message} Run \`chatrig login qwen --remote --account ${this.account}\` on this server, then retry.`,
+      );
+    }
     try {
       await this.close();
       this.acquired = await acquireBrowser({ headless: false, initialUrl: url, account: this.account });

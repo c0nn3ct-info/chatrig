@@ -3,23 +3,26 @@ title: "Sessions and chats"
 description: "Continue web chats, move through a conversation, rewind it, and delete the chats a session made."
 ---
 
-Every `chatrig` session is backed by a chat on chat.qwen.ai. You can start new chats, continue existing ones (including image chats) and move around in the conversation.
+The model determines which [service](/docs/providers) holds the conversation. You can reopen a web chat from the terminal or an ACP client, including Qwen image chats.
 
 ## Continue an existing chat
 
+Find the chat ID in the account you used for the original request. For example, `chatrig chats claude --limit 20` lists recent Claude chats. Substitute the ID for `<chatId>` in either command.
+
 ```bash
-chatrig chats --limit 20                    # id, type, date and title of recent chats
+chatrig chat --resume <chatId>
 chatrig run "What did we decide last time?" --resume <chatId>
-chatrig -p "continue" --continue            # the first chat in the account's list
 ```
 
-The server-side history carries on: chatrig sends the next turn with the right parent message and picks up the chat's model. Image (`t2i`) chats stay in image generation mode.
+The first command opens an [interactive chat](/docs/terminal#terminal-chat). The second sends one follow-up and exits. If you used `--account work` for the original task, include it when listing and resuming chats. A [comparison](/docs/terminal#compare-models) can return a different `chat_id` for each model. Use the ID of the answer you want to discuss.
 
-Like the web client, chatrig loads only the latest turns, so long chats open quickly. `/older` shows earlier messages, 10 turns at a time.
+`chatrig -p "Continue" --continue` selects the first chat in the account's list, which could be a conversation from another client. When resuming, chatrig loads the most recent messages and continues from the appropriate parent message. Qwen image chats (`t2i`) keep their image generation mode.
 
-Inside a session, the **Chat** option and `/resume` load another web chat. `/new` (or **Chat → New chat**) starts a clean chat on the next prompt.
+In an ACP client, use the **Chat** option or `/resume` to switch chats. `/older` loads ten earlier turns at a time. Both ACP and the terminal support `/new` to start a fresh chat on the next prompt.
 
 ## Deleting chats
+
+Leaving `chatrig chat` with `/exit` keeps the web chat in your history. The deletion commands below apply to ACP sessions.
 
 A session remembers the web chats it created: its own chats (also after `/new`, `/compact` and `/fork`), subagent chats, `ask_qwen` chats and image chats. Chats it only attached to with `/resume` or the **Chat** option are never deleted.
 
@@ -32,6 +35,8 @@ When a chat cannot be deleted right away (Chrome closed, a captcha), it is queue
 Each session's working state (history, rewind points, the active branch) is kept in `~/.chatrig/sessions/` and restored when a client reconnects. For T3 Code session import, see [T3 Code](/docs/t3-code#sessions).
 
 ## Turn controls
+
+These commands are for ACP sessions. For terminal controls, type `/help` in `chatrig chat`.
 
 | Command | Action |
 | --- | --- |

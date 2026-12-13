@@ -73,13 +73,17 @@ it("captures Claude web citations and thinking summaries from streamed deltas", 
 
 it("runs Claude's Chrome without a window unless asked for one", () => {
   const saved = process.env.CHATRIG_HEADLESS;
+  const display = process.env.DISPLAY;
   try {
+    process.env.DISPLAY = ":1";
     delete process.env.CHATRIG_HEADLESS;
     expect(inService("claude", () => isHeadlessMode())).toBe(true);
     expect(inService("qwen", () => isHeadlessMode())).toBe(false);
     process.env.CHATRIG_HEADLESS = "0";
     expect(inService("claude", () => isHeadlessMode())).toBe(false);
   } finally {
+    if (display === undefined) delete process.env.DISPLAY;
+    else process.env.DISPLAY = display;
     if (saved === undefined) delete process.env.CHATRIG_HEADLESS;
     else process.env.CHATRIG_HEADLESS = saved;
   }

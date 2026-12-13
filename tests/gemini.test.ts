@@ -320,7 +320,9 @@ it("parses scheduled tasks and builds the pause request", () => {
 it("runs Gemini Web headless unless asked for a window, and lists the models a plan offers", async () => {
   const { geminiModelInfos } = await import("../src/gemini/models.js");
   const savedHeadless = process.env.CHATRIG_HEADLESS;
+  const savedDisplay = process.env.DISPLAY;
   try {
+    process.env.DISPLAY = ":1";
     delete process.env.CHATRIG_HEADLESS;
     process.env.CHATRIG_PROVIDER = "gemini";
     expect(isHeadlessMode()).toBe(true);
@@ -330,6 +332,8 @@ it("runs Gemini Web headless unless asked for a window, and lists the models a p
     process.env.CHATRIG_PROVIDER = "qwen";
     expect(isHeadlessMode()).toBe(false);
   } finally {
+    if (savedDisplay === undefined) delete process.env.DISPLAY;
+    else process.env.DISPLAY = savedDisplay;
     if (savedHeadless === undefined) delete process.env.CHATRIG_HEADLESS;
     else process.env.CHATRIG_HEADLESS = savedHeadless;
     delete process.env.CHATRIG_PROVIDER;

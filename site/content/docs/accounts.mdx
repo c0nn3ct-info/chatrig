@@ -1,23 +1,26 @@
 ---
 title: "Several accounts"
-description: "Work with several Qwen accounts and move a session to another when limits run out."
+description: "Use separate browser profiles for work and personal accounts and control how chatrig handles usage limits."
 ---
 
-You can use several chat.qwen.ai accounts at once. Each account has its own Chrome profile, its own saved session and caches, and its own Chrome process, started when that account is first used and closed when it has been idle. The account named `default` is the one chatrig has always used; nothing needs to move.
+Each service keeps a separate Chrome profile, session and cache for each account name. For example, signing in to Claude as `work` leaves your `default` Claude profile untouched. You can use the same name for a Qwen account and sign in to it separately.
 
 ## Adding an account
 
 ```bash
-chatrig --account work login      # opens a separate Chrome profile; sign in there
-chatrig accounts                  # lists accounts, sign-in, running Chrome and cached limits
+chatrig login claude --account work
+chatrig status claude --account work --check
+chatrig accounts
 ```
 
-Account names are 1 to 32 characters: lowercase letters, digits, `-` or `_`, starting with a letter or a digit. `--account` can be given anywhere on the command line, or set with `CHATRIG_ACCOUNT`; every command then works in that account:
+To sign in to a profile named `work` on a Linux server, run `chatrig login claude --ssh user@host --account work` on your computer. [Check the profile on the server](/docs/browser#verify-the-server-profile). The two machines store their sessions independently.
+
+Use 1 to 32 lowercase letters, digits, hyphens or underscores. Start with a letter or digit. Pass `--account` anywhere on the command line, or set `CHATRIG_ACCOUNT` in your environment.
 
 ```bash
 chatrig --account work acp                   # ACP agent in that account
 chatrig --account work -p "Explain this repo"
-chatrig --account work serve --port 8790     # one OpenAI-compatible proxy per account
+chatrig --account work serve --port 8980     # one OpenAI-compatible proxy per account
 chatrig --account work limits
 ```
 
@@ -38,9 +41,11 @@ Usage bars come from the same helper daemon for every account of a web chat (878
 
 ## Account failover
 
-When the account a session works in reports that its provider's limit is used up, the session continues on the next signed-in account of that provider that still has limits, and after the last one on another provider with its default model: it opens a new chat there with a text summary of the conversation (like `/compact`), says so in the reply, and stays on that account afterwards, also after T3 Code restarts it. Files attached to the interrupted prompt stay behind: they were uploaded to the first account. Accounts are tried in the order `chatrig accounts` prints, the same provider's first; one whose cached limits show the model's daily limit or a shared pool used up is skipped. When no account of any provider can take over, the limit error is shown as before. [Providers](/docs/providers#how-the-agent-picks-a-provider) shows the order in a picture.
+If your account reaches a limit, chatrig checks the remaining accounts in the order shown by `chatrig accounts`, starting with the same provider. It skips accounts with a recorded daily model limit or shared pool already exhausted. If necessary, it tries another [provider](/docs/providers#how-the-agent-picks-a-provider) with that provider's default model. If no account can take over, you see the limit error.
 
-Failover is on by default. Turn it off with `--no-account-failover` or `CHATRIG_ACCOUNT_FAILOVER=0`. The OpenAI-compatible proxy does not fail over; run one per account.
+After a switch, the agent opens a new chat with a summary of the conversation and tells you which account it used. The session keeps that account across T3 Code restarts. Attachments stay with the original account. Attach them again if you need them in the new chat.
+
+Disable automatic switching with `--no-account-failover` or `CHATRIG_ACCOUNT_FAILOVER=0`. The OpenAI-compatible proxy stays on one account, so run a separate instance per account. [Model comparisons](/docs/terminal#compare-models) also keep the selected account and service for each model.
 
 Automatic switching between accounts may be restricted by the chat.qwen.ai terms of service; check them before you rely on it.
 

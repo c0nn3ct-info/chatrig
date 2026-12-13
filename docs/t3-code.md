@@ -6,13 +6,12 @@
 
 ## Setup
 
-1. Run `chatrig login` once and sign in.
+Sign in on the machine where T3 Code runs `chatrig acp`. If that machine is a Linux server without a desktop, use [sign-in over SSH](./browser.md#sign-in-over-ssh). For a named profile, pass the same `--account` value to `login`, `status` and `acp`.
+
+1. Run `chatrig login` and choose the services you want to use. Verify each one with a command such as `chatrig status claude --check`.
 2. In T3 Code open **Settings → Providers → Add provider → Show more → Local ACP command**.
-3. Fill in:
-   - **Display Name**: `chatrig`
-   - **Executable path/name**: the full path printed by `which chatrig`
-   - **Arguments**: `acp`
-4. Choose **chatrig**, a model of any provider and, if you like, a project, a chat, the thinking mode, search, the sandbox and the permission mode.
+3. Set **Display Name** to `chatrig`. For **Executable path/name**, paste the full path from `which chatrig`. Set **Arguments** to `acp`.
+4. Choose **chatrig** and a model in a new thread. You can also select a project, chat, thinking mode, search, sandbox and permission mode.
 
 The same provider can also be added by editing `~/.t3/userdata/settings.json`:
 

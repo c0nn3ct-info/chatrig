@@ -41,8 +41,8 @@ export type ClientKey = (typeof CLIENTS)[number]['key'];
 const BASE = 'http://127.0.0.1:8787/v1';
 const MODEL = 'qwen3.7-plus';
 
-const shell = { label: 'Terminal', code: 'chatrig -p "Explain this repository"\nchatrig -p "Now add tests" --continue' };
-const shellRu = { label: 'Терминал', code: 'chatrig -p "Объясни структуру репозитория"\nchatrig -p "Теперь добавь тесты" --continue' };
+const shell = { label: 'Terminal', code: 'chatrig chat --mode plan' };
+const shellRu = { label: 'Терминал', code: 'chatrig chat --mode plan' };
 
 /** The snippet for each client: what it is called and the code. The same in both languages, but for a comment. */
 function snippets(lang: Lang): Record<ClientKey, { label: string; code: string }> {
@@ -129,8 +129,8 @@ function snippets(lang: Lang): Record<ClientKey, { label: string; code: string }
   };
 }
 
-const TERMINAL_EN = 'chatrig runs in any terminal. Run one prompt, and keep the conversation going with --continue.';
-const TERMINAL_RU = 'chatrig работает в любом терминале. Выполните один запрос и продолжите разговор с флагом --continue.';
+const TERMINAL_EN = 'Start a conversation in your project directory. Type /help for commands or /exit to leave. For a single prompt, use chatrig -p "Explain this project".';
+const TERMINAL_RU = 'Откройте каталог проекта и начните диалог. Команда /help покажет подсказку, /exit завершит сеанс. Для одного вопроса используйте chatrig -p "Как устроен проект?".';
 
 const TEXT: Record<Lang, Record<ClientKey, string>> = {
   en: {

@@ -3,7 +3,9 @@ title: Overview
 description: What chatrig is, how a request reaches the web chat, and where to start.
 ---
 
-With chatrig, a coding agent runs on top of the AI web chats you already use, such as [chat.qwen.ai](https://chat.qwen.ai), [gemini.google.com](https://gemini.google.com), [chatgpt.com](https://chatgpt.com) and [claude.ai](https://claude.ai), and picks the one a task needs. Each web chat plugs in as a [provider](/docs/providers). The agent works with your files, the shell, MCP servers, a test browser and subagents, and each model request goes through the service's own chats in a dedicated Chrome profile you sign in to. You use it from [T3 Code](/docs/t3-code) or another ACP client, with one-shot prompts in the terminal, or through a local [OpenAI-compatible proxy](/docs/openai-proxy).
+chatrig is a coding agent that works in your project and sends model requests through [Qwen Web](https://chat.qwen.ai), [Gemini Web](https://gemini.google.com), [ChatGPT](https://chatgpt.com) or [Claude](https://claude.ai). Each [provider](/docs/providers) uses a dedicated Chrome profile. The agent can work with files, the shell, MCP servers, a test browser and subagents.
+
+Start a [terminal chat](/docs/terminal), run a single prompt or compare answers from several models. You can also connect [T3 Code](/docs/t3-code), another ACP client or an app that uses the [OpenAI-compatible proxy](/docs/openai-proxy). If the agent runs on a Linux server without a desktop, [sign in over SSH](/docs/browser#sign-in-over-ssh).
 
 <Callout type="warn" title="An unofficial project">
   The project is not affiliated with, endorsed by or supported by the companies behind the web chats it works with. It automates their web apps in a Chrome profile you sign in to yourself, uses the plan you already have, and can break when a site changes. You complete sign-in and every verification step yourself; chatrig never solves or bypasses captchas.
@@ -14,7 +16,7 @@ With chatrig, a coding agent runs on top of the AI web chats you already use, su
 <Cards>
   <Card title="Install" href="/docs/install" description="Install from a release, sign in and run a first task." />
   <Card title="T3 Code" href="/docs/t3-code" description="Use chatrig as a provider, with usage bars." />
-  <Card title="Terminal and CLI" href="/docs/terminal" description="One-shot runs, commands and slash commands." />
+  <Card title="Terminal and CLI" href="/docs/terminal" description="Chat, compare models or send a prompt from a script." />
   <Card title="OpenAI-compatible proxy" href="/docs/openai-proxy" description="Point an SDK or an app at chatrig's local API." />
   <Card title="Tools and permissions" href="/docs/tools-and-permissions" description="What the agent can do and when it asks first." />
   <Card title="How providers work" href="/docs/providers" description="Qwen Web, Gemini Web, ChatGPT and Claude in one session." />

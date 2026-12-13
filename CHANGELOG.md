@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Run `chatrig login claude --ssh user@host` on your computer to sign in on a Linux server. Inside an SSH session, `chatrig login claude` automatically selects `--remote` if the server has no display. [Sign in over SSH](./docs/browser.md#sign-in-over-ssh) covers setup for all four services.
+- `chatrig chat` keeps a conversation open in the terminal. `chatrig compare -m qwen,claude "/review"` asks for independent reviews in plan mode. Use `--json` to process each result separately.
+- `chatrig run`, `-p` and `compare` accept `-` for standard input.
+- `chatrig status` (also `doctor`) and `chatrig models` accept a service name, `--offline` and `--json`. Use [`status --check`](./docs/terminal.md#check-sign-in) to verify sign-in before running a script.
+
+### Changed
+
+- Interactive `login` offers a choice of services. Use `--all` to skip the menu. Sign-in output now includes a first command to try.
+- Running `chatrig` shows a short list of examples. `--help` groups options and commands by task.
+- On Linux without a desktop, Qwen Web also runs headless after sign-in.
+
+### Fixed
+
+- Status distinguishes cached sign-ins from live checks and omits CDP addresses. Qwen Web suggests remote login when verification is needed on a server.
+
 ## [0.2.2] - 2026-12-10
 
 ### Fixed

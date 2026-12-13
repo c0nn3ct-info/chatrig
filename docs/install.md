@@ -32,25 +32,29 @@ If you'd rather not use `npm link`, symlink the launcher yourself: `ln -s "$PWD/
 
 ## Sign in
 
+Choose a service you have an account with. For example, to use Claude, run the following commands on the machine where the agent will work.
+
 ```bash
-chatrig login              # opens chatrig's Chrome on each provider's sign-in in turn
-chatrig status             # checks Chrome, the sign-ins and the model lists
+chatrig login claude
+chatrig status claude --check
 ```
 
-Sign-ins live in chatrig's own Chrome profile, separate from your everyday browser. You sign in once; the session stays in that profile.
+Complete sign-in in the Chrome window. The second command checks that Claude recognizes the session. Look for `authenticated`. Each service and [account](./accounts.md) has its own Chrome profile.
 
-`chatrig login` opens each provider's sign-in in turn; sign in to the ones you use and close the others. `chatrig login qwen` or `chatrig login gemini` signs in to one.
+If you use several services, run `chatrig login` in a terminal. Enter service names or numbers, such as `1,3` for Qwen and ChatGPT. Press Enter to sign in to all four, or run `chatrig login --all` to skip the menu. The individual service names are `qwen`, `gemini`, `chatgpt` and `claude`.
+
+On a Linux server without a desktop, [set up the temporary screen](./browser.md#sign-in-over-ssh) before signing in. With chatrig installed on both machines, you can run `chatrig login claude --ssh user@host` from your computer. Run the status check and the first task on the server.
 
 ## Run a first task
 
-Go to the project you want to work on and ask for a plan. Plan mode only reads, so nothing changes yet:
+Open a project and ask the agent to trace how the code works. Plan mode lets it read and search the project without changing files.
 
 ```bash
 cd ~/code/your-project
-chatrig --mode plan -p "Explain how this project is organized and where to start reading"
+chatrig --mode plan -p "Where does this application start? Walk me through the entry point."
 ```
 
-The answer arrives in the terminal, and the same chat appears in your chat.qwen.ai history. To run it on Gemini Web, add `-m gemini-4-hydrogen`; on ChatGPT, `-m gpt-6.2`; on Claude, `-m claude-sonnet-5-5`.
+The answer appears in the terminal and in the selected service's chat history. If you signed in to several services, use `chatrig models` to find a model ID and pass it with `-m`, for example `-m claude-sonnet-5-5`. See [How providers work](./providers.md) for the default selection.
 
 ## Connect a client
 
@@ -64,7 +68,7 @@ Zed, JetBrains IDEs and Neovim (through an ACP plugin) can run a custom ACP agen
 
 ### Terminal
 
-`chatrig -p "<prompt>"` runs one prompt and exits. Add `--continue` to keep going in the same chat, or `--resume <chatId>` to pick one. See [Terminal and CLI](./terminal.md).
+Run `chatrig chat --mode plan` to ask follow-up questions, or `chatrig -p "<prompt>"` for one answer. [Terminal and CLI](./terminal.md) covers resuming chats, comparing models and reading input from a pipe.
 
 ### OpenAI-compatible
 
@@ -85,7 +89,7 @@ To update an install from a release, run the install command again: it always fe
 git pull && npm install && npm run build
 ```
 
-Restart your ACP client or the proxy afterwards: they run the built files. Sessions, the Chrome profile and settings live outside the package and the repository, so an update keeps them. `chatrig status` confirms everything still works.
+Restart your ACP client or proxy to load the new build. Updating keeps your sessions, profiles and settings. To check your sign-in, run `chatrig status claude --check` with the service you use.
 
 ## Uninstall
 

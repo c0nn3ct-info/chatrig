@@ -334,16 +334,16 @@ function geminiDefaultModel(account?: string): string {
   return "gemini-auto";
 }
 
-/**
- * Whether Chrome runs without a window: CHATRIG_HEADLESS when set, otherwise
- * on for Gemini Web, ChatGPT and Claude, and off for Qwen Web. Sign-in and
- * verification (`chatrig login <service>`) always open a window.
- */
+/** Linux without a graphical session, including SSH without X11 forwarding. */
+export function needsRemoteDisplay(): boolean {
+  return process.platform === "linux" && !process.env.DISPLAY?.trim() && !process.env.WAYLAND_DISPLAY?.trim();
+}
+
+/** Sign-in requests a window explicitly, even when normal turns run headless. */
 export function isHeadlessMode(): boolean {
   const v = envValue("CHATRIG_HEADLESS");
   if (v !== undefined) return /^(1|true|yes)$/i.test(v);
-  const service = currentProvider();
-  return service === "gemini" || service === "chatgpt" || service === "claude";
+  return currentProvider() !== "qwen" || needsRemoteDisplay();
 }
 
 /**

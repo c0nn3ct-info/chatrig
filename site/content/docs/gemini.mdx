@@ -6,9 +6,9 @@ description: "The same agent on gemini.google.com: models, notebooks, tools, sig
 The chatrig agent works on Gemini Web (gemini.google.com) as well as Qwen Web, in one session: a Gemini model moves the conversation there, Gemini's tools (`gemini_web`, `ask_gemini`, images) are offered in every conversation, and subagents can run on Gemini models. The agent loop, local tools, permissions, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same; the web chat behind them and the service's own tools differ. See [Web chats](/docs/providers) for how the two work together.
 
 ```bash
-chatrig login gemini                # sign in to Google in chatrig's Chrome (once)
-chatrig status                      # Chrome, sign-in and a check of the web app's parts
-chatrig -p "Explain this repo" --mode plan -m gemini-4-hydrogen
+chatrig login gemini
+chatrig status gemini --check
+chatrig -p "Explain this repo" --mode plan -m gemini-auto
 chatrig limits gemini               # the 5-hour and weekly usage windows
 chatrig chats gemini                # the account's chat list
 chatrig projects gemini             # the account's notebooks
@@ -18,9 +18,11 @@ chatrig projects gemini             # the account's notebooks
 
 ## Sign-in
 
-- `chatrig login gemini` opens chatrig's Chrome on Google's sign-in page; sign in by hand. Then chatrig closes the window, and later requests start Chrome without one.
-- Without a screen (a server, a remote T3 Code): `chatrig login gemini --email-file F --password-file F [--code-file F]` types your own credentials into the sign-in page, read from files so they stay out of the command line. A passkey prompt is skipped for the password, an authenticator code is used when Google asks for one, and a captcha or any other step stops it for you to finish by hand.
-- `chatrig --account <name> login gemini` signs in another account; each has its own Chrome profile.
+Run `chatrig login gemini` and sign in to Google in the Chrome window. For a separate profile, add `--account work` to login and subsequent commands. Chrome runs headless by default after sign-in.
+
+On a Linux server without a desktop, use [sign-in over SSH](/docs/browser#sign-in-over-ssh). Run `chatrig login gemini --ssh user@host` on your computer and complete Google's checks in the viewer. On the server, `chatrig status gemini --check` confirms the account. If the result is `guest`, sign in again to access your account's chats and models.
+
+Gemini also supports `chatrig login gemini --email-file F --password-file F [--code-file F]`. Use separate files for the email address, password and optional authenticator code. This mode enters the credentials on Google's sign-in page and selects the password option if Google offers a passkey. If Google asks for another check, complete it yourself in an interactive login. File input cannot be combined with `--remote` or `--ssh`.
 
 ## Models and thinking
 
@@ -80,7 +82,7 @@ Gemini Apps limits are compute based: a 5-hour window and a weekly cap (`/usage`
 | Reading the reply | The API's event stream | Read passively from the network: the WebChannel downstream of `processSession`, decoded from protobuf |
 | Chat list, history, delete, notebooks, limits | REST API | The web app's own `batchexecute` and GraphQL calls from a Gemini tab |
 | Concurrency | Requests in one tab | A tab per concurrent turn (up to `GEMINI_MAX_TABS`, default 3, per process), claimed by one process at a time, so several ACP clients and the proxy can share an account and subagents run in parallel |
-| Chrome window | Visible or headless | Headless by default, presented as the same Chrome with a window (its user agent, window and screen size), so nothing appears on screen; `CHATRIG_HEADLESS=0` uses a minimized window instead (it shows for a moment when Chrome starts). `chatrig login gemini` always opens a window |
+| Chrome window | Visible or headless | Gemini runs headless by default with the same user agent and screen dimensions as a visible browser. With `CHATRIG_HEADLESS=0` the window appears briefly before minimizing. Interactive login opens a window on the local or temporary display. |
 | Home directory | `~/.chatrig` | `~/.chatrig/providers/gemini` (own Chrome profiles, sessions, logs, statistics) |
 | Helper daemon | port 8788 | port 8789 |
 | Token counts | Reported by the service | Estimated from each chat's size (about four characters per token) for context usage, compaction and statistics |
@@ -93,7 +95,7 @@ Gemini Apps limits are compute based: a 5-hour window and a weekly cap (`/usage`
 
 ## Troubleshooting
 
-**`chatrig status` reports missing parts of the web app.** Gemini changed its page, and chatrig needs an update.
+**`chatrig status gemini --check` reports missing parts of the web app.** Gemini changed its page, and chatrig needs an update.
 
 **A stock reply such as "I'm having a hard time fulfilling your request".** Gemini sometimes answers automated-looking requests this way. When that happens, chatrig sends the message once more, then shows the reply as a notice and checks whether a usage window ran out.
 

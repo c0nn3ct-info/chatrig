@@ -2,7 +2,7 @@
 
 # Troubleshooting
 
-Start with `chatrig status`. It checks Chrome, the saved session and the model list, and says which of them is missing.
+Run `chatrig status` on the machine that runs the agent. To test one account, use `chatrig status claude --account work --check`, substituting your service and account. A saved sign-in can expire. Only `authenticated` confirms that the service accepted the session.
 
 ## Installation
 
@@ -22,11 +22,29 @@ Start with `chatrig status`. It checks Chrome, the saved session and the model l
 
 ## Sign-in and verification
 
-**"Authentication required for chat.qwen.ai."** The saved session expired or was never created. Run `chatrig login` and sign in in the window that opens.
+If Qwen reports `Authentication required` or a verification challenge, run `chatrig login qwen`. Sign in and complete the check in Chrome, then repeat the request. For the other services, use `chatrig login gemini`, `chatrig login chatgpt` or `chatrig login claude`.
 
-**"chat.qwen.ai returned a verification or security challenge."** Qwen wants a captcha or another check. Run `chatrig login` and complete it in the window. You pass these checks yourself: chatrig never solves or bypasses them.
+If you signed in but a task asks again, check the `Profile` path in `chatrig status claude --offline`. The machine, operating system user, `CHATRIG_HOME` and `--account` must match the ones you used at sign-in. See also [Gemini Web](./gemini.md#troubleshooting) and [ChatGPT](./chatgpt.md#troubleshooting).
 
-For Gemini Web, use `chatrig login gemini`, for ChatGPT `chatrig login chatgpt`, and for Claude `chatrig login claude`. [Gemini Web](./gemini.md#troubleshooting) and [ChatGPT](./chatgpt.md#troubleshooting) list the problems specific to them.
+## Remote sign-in
+
+### SSH cannot find chatrig
+
+Run `ssh user@host 'command -v chatrig'` from your computer. If it prints nothing, make the installation directory available to SSH commands on the server. You can also start [from an existing SSH session](./browser.md#start-in-an-existing-ssh-session) where `chatrig` is on your `PATH`.
+
+### Remote sign-in needs a terminal
+
+Run `ssh -t user@host chatrig login claude` or start locally with `chatrig login claude --ssh user@host`. Keep standard input and standard error connected to the terminal. The temporary viewer password appears there.
+
+### Chrome opens on the wrong display
+
+On the server, run `chatrig status claude --offline`. Check for missing `Xvfb` or `x11vnc`. If SSH has set `DISPLAY`, pass `--remote` to use the temporary screen. If a Chrome window already has the profile open, finish any work in that window and close it before retrying.
+
+### The VNC viewer cannot connect
+
+With `--ssh`, use the exact port printed by chatrig. When forwarding manually, keep the second terminal open and check it for SSH errors. If port 5901 is busy, change the local port in both the `ssh -N` command and the viewer address. If forwarding is denied, check whether the SSH server allows forwarding to Unix sockets.
+
+After a timeout, rerun [sign-in](./browser.md#sign-in-over-ssh) with `--timeout 600`. Use the new tunnel command and viewer password. The old socket and password expire with the temporary screen.
 
 ## Limits
 

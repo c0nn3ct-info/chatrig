@@ -56,7 +56,7 @@ it("stops the sign-in window's Chrome and leaves a headless one running", async 
 it("never stops a process that is not chatrig's Chrome for that profile", async () => {
   vi.stubEnv("CHATRIG_HOME", fs.mkdtempSync(path.join(os.tmpdir(), "chatrig-login-")));
   await inService("claude", async () => {
-    const other = await fakeChrome(path.join(os.tmpdir(), "someone-elses-profile"));
+    const other = await fakeChrome(getHarnessPaths().chromeProfileDir + "-different");
     saveState(other.pid!, false);
     expect(await stopWindowedBrowser()).toBe(false);
     expect(other.exitCode).toBeNull();

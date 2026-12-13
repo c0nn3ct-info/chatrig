@@ -5,6 +5,8 @@ description: "Serve your web chats as a local OpenAI Chat Completions API."
 
 `chatrig serve` exposes your web chats as a minimal OpenAI Chat Completions API on your machine, for tools such as [Qwen Code](https://github.com/QwenLM/qwen-code) that speak that protocol.
 
+Before starting the proxy, [sign in](/docs/install#sign-in) on the machine where it will run. For a Linux server without a desktop, [sign in over SSH](/docs/browser#sign-in-over-ssh). To check an account, run `chatrig status qwen --check` with your service name. The proxy's `/health` endpoint only tells you whether the proxy is running.
+
 ```bash
 chatrig serve                     # http://127.0.0.1:8787/v1
 chatrig serve --port 9000 -m qwen4-max
@@ -14,7 +16,7 @@ chatrig serve --port 9000 -m qwen4-max
 | --- | --- | --- |
 | `--port` | `8787` | TCP port |
 | `--host` | `127.0.0.1` | Bind address; keep it on loopback |
-| `-m, --model` | `qwen3.7-plus` | Model used when a request names none |
+| `-m, --model` | [Starting model](/docs/providers#how-the-agent-picks-a-provider) | Model used when a request omits one |
 | `--keep-chats` | off | Keep Qwen Web's chats of the requests instead of deleting them |
 | `--cdp`, `--headless` | | Same as the global browser options |
 

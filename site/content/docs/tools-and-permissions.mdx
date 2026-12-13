@@ -73,7 +73,9 @@ The lead agent decides what each subagent sees. From chatrig itself the subagent
 
 The table describes the agent's own tool calls. [Saved rules](#saved-rules) change it, project hooks run whenever they are configured, in every mode, and files you attach in an ACP client are uploaded with the prompt.
 
-Switch modes with the **Mode** option or `/mode` in an ACP client, and with `--mode` on the command line.
+Set the initial mode with `--mode`, for example `chatrig chat --mode plan`. During a [terminal chat](/docs/terminal#terminal-chat), type `/mode` to inspect the current setting or `/mode ask` to change it. ACP clients also offer a **Mode** option.
+
+`/review` uses plan mode for one turn. [Model comparisons](/docs/terminal#compare-models) always use plan mode. When standard input comes from a file or pipe, chatrig declines any action that would require an interactive approval.
 
 ## Saved rules
 
@@ -122,7 +124,7 @@ Project hooks run commands from the repository, in every permission mode and out
 
 ## Commands and skills
 
-- **Commands.** Markdown templates in `.chatrig/commands/` or `.agents/commands/` become slash commands. `$ARGUMENTS` is replaced with everything after the command and `$1`, `$2`… with single arguments.
-- **Skills.** `.chatrig/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`. The agent sees the list of skills and loads one with the `skill` tool when needed.
+- Markdown templates in `.chatrig/commands/` or `.agents/commands/` become slash commands. `$ARGUMENTS` is replaced with everything after the command and `$1`, `$2`… with single arguments.
+- Define skills in `.chatrig/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`. The agent sees the list of skills and loads one with the `skill` tool when needed.
 - The same layouts are also read from `~/.config/chatrig/` and `~/.agents/`.
 - `/review [branch]` reviews `git diff` of uncommitted changes, or of changes against a branch, in read-only mode.

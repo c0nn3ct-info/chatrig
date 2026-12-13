@@ -5,13 +5,23 @@ description: What chatrig stores, what it sends where, and what it can do on you
 
 ## Your account
 
-You sign in to chatrig's Chrome profile yourself. Captchas are never solved or bypassed. The one exception to signing in by hand is Gemini Web on a machine without a screen: `chatrig login gemini --email-file <file> --password-file <file>` types the credentials from those files.
+Sign in through the dedicated Chrome profile and complete any verification yourself. chatrig never solves or bypasses captchas. [Gemini Web](/docs/gemini#sign-in) can also fill in the sign-in form from files you supply.
 
 The project is unofficial. Automated use may break the terms of the web chat services, and a service can restrict an account it sees automated. Read the terms first, and consider a separate account for chatrig.
 
+## Remote sign-in
+
+Only [sign in over SSH](/docs/browser#sign-in-over-ssh) on a server you trust. Chrome runs there, so the server receives your keystrokes and keeps the signed-in profile. Keep the terminal private while it shows the temporary VNC password. Use that password in the viewer and enter your account credentials on the service's page in Chrome.
+
+The viewer connects to `127.0.0.1` on your computer. SSH forwards that connection to a Unix socket on the server. Neither Xvfb nor VNC opens a TCP port on the server. Clipboard sharing is disabled and the tunnel does not forward Chrome's debugging port.
+
+For each login, chatrig creates a private directory under `/tmp` with mode `0700`. The socket, viewer password file and Xauthority file have mode `0600`. When sign-in finishes, times out or is cancelled, chatrig removes the directory and its contents.
+
 ## What the chat service receives
 
-The service sees what a chat would: your prompts, project instructions such as `AGENTS.md`, and the output of the agent's tools, including the contents of files it reads and the results of commands. Files and images you attach are uploaded too. All of it stays in the service's chat history like any other chat, until you or chatrig delete the chat.
+The service receives your prompt, project instructions such as `AGENTS.md` and tool results, including file contents and command output. Attachments go to the service too. The conversation stays in its history until you or chatrig delete it.
+
+Before you [compare models](/docs/terminal#compare-models), check that you can share the project with each selected service. Each model gets an independent chat. Switching services with `/model` in a terminal chat sends a summary of the conversation to the new service.
 
 ## What else leaves your machine
 
@@ -19,10 +29,10 @@ No analytics or telemetry is collected. Other traffic goes only where your own t
 
 ## What stays on your machine
 
-Everything chatrig stores is in `~/.chatrig/` (mode `0700`); [Configuration](/docs/configuration#data-directory) lists each file.
+By default, chatrig keeps persistent data under `~/.chatrig/` (mode `0700`). [Configuration](/docs/configuration#data-directory) lists the files.
 
-- `session.json` holds the service's sign-in cookies and access token in plain text, with mode `0600`. Treat it like a password.
-- The Chrome profile holds your signed-in session too, encrypted by Chrome.
+- Qwen's `session.json` holds cookies and an access token in plain text, with mode `0600`. Treat it like a password.
+- Chrome stores session data in each browser profile. Protect the entire profile directory.
 - The usage log records requests and token counts, not prompt text.
 - The ACP trace log records requests without prompt text, unless you set `CHATRIG_TRACE_PROMPTS=1`.
 

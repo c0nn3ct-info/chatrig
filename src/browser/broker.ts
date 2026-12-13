@@ -3,7 +3,8 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { chromium, type Browser } from "playwright-core";
+import { createRequire } from "node:module";
+import type { Browser } from "playwright-core";
 import {
   DEFAULT_QWEN_ORIGIN,
   currentAccount,
@@ -15,6 +16,7 @@ import {
   isHeadlessMode,
 } from "../config.js";
 import { BrowserUnavailableError } from "../errors.js";
+import { loginDisplay } from "./login-display.js";
 
 export interface BrowserState {
   cdpUrl: string;
@@ -56,6 +58,12 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Keep help and cached commands independent of Playwright's startup cost.
+const requireFromHere = createRequire(import.meta.url);
+function loadChromium(): typeof import("playwright-core").chromium {
+  return requireFromHere("playwright-core").chromium;
+}
+
 export function findChromeExecutable(): string {
   const override = getChromePathOverride();
   if (override) {
@@ -72,7 +80,7 @@ export function findChromeExecutable(): string {
   }
 
   try {
-    const pwPath = chromium.executablePath();
+    const pwPath = loadChromium().executablePath();
     if (pwPath && fs.existsSync(pwPath)) {
       return pwPath;
     }
@@ -184,9 +192,14 @@ export function findFreeLoopbackPort(): Promise<number> {
 
 /** Whether `pid` is the Chrome that the harness launched with its own profile. */
 export function isHarnessChrome(pid: number, profileDir: string): boolean {
+  if (!Number.isSafeInteger(pid) || pid < 2) return false;
   try {
-    const command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
-    return command.includes(`--user-data-dir=${profileDir}`);
+    const arg = `--user-data-dir=${profileDir}`;
+    if (process.platform === "linux") {
+      return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").includes(arg);
+    }
+    const command = execFileSync("ps", ["-ww", "-p", String(pid), "-o", "command="], { encoding: "utf8" });
+    return ` ${command.trim()} `.includes(` ${arg} `);
   } catch {
     return false;
   }
@@ -291,7 +304,7 @@ async function withBrokerLock<T>(account: string, fn: () => Promise<T>): Promise
   }
 }
 
-export async function getBrokerDiagnostics(account?: string): Promise<{
+export async function getBrokerDiagnostics(account?: string, cdpUrl?: string, offline = false): Promise<{
   chromeExecutable?: string;
   chromeError?: string;
   state: BrowserState | null;
@@ -305,10 +318,10 @@ export async function getBrokerDiagnostics(account?: string): Promise<{
     chromeError = (err as Error).message;
   }
 
-  const cdpOverride = getCdpUrlOverride();
+  const cdpOverride = cdpUrl ?? getCdpUrlOverride();
   const state = readSavedBrowserState(account);
   const targetUrl = cdpOverride ?? state?.cdpUrl;
-  const alive = targetUrl ? await probeCdpEndpoint(targetUrl) : false;
+  const alive = !offline && targetUrl && !/^wss?:/i.test(targetUrl) ? await probeCdpEndpoint(targetUrl) : false;
   return { chromeExecutable, chromeError, state, alive };
 }
 
@@ -320,8 +333,12 @@ export async function acquireBrowser(opts?: {
   account?: string;
 }): Promise<AcquiredBrowser> {
   const account = opts?.account ?? currentAccount();
+  const chromium = loadChromium();
+  const display = loginDisplay.getStore();
+  display?.signal.throwIfAborted();
   // CHATRIG_CDP_URL points at one Chrome, so it serves only this process's own account.
   const cdpOverride = opts?.cdpUrl?.trim() || (account === currentAccount() ? getCdpUrlOverride() : undefined);
+  if (display && cdpOverride) throw new BrowserUnavailableError("Remote login requires chatrig's own Chrome.");
   if (cdpOverride && /^wss?:\/\//i.test(cdpOverride)) {
     let browser: Browser;
     try {
@@ -336,7 +353,7 @@ export async function acquireBrowser(opts?: {
     const alive = await probeCdpEndpoint(cdpOverride, 3000);
     if (!alive) {
       throw new BrowserUnavailableError(
-        `Cannot reach Chrome CDP endpoint at ${cdpOverride}. Make sure Chrome is running with --remote-debugging-port.`,
+        "Cannot reach the configured Chrome CDP endpoint. Check its address and --remote-debugging-port.",
       );
     }
     await ensureCdpPageTarget(cdpOverride, opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`);
@@ -352,19 +369,28 @@ export async function acquireBrowser(opts?: {
   }
 
   return withBrokerLock(account, async () => {
+    display?.signal.throwIfAborted();
     const existing = readSavedBrowserState(account);
     const wantsVisibleWindow = opts?.headless === false;
     if (existing && (await probeCdpEndpoint(existing.cdpUrl, 1500))) {
+      if (display && (!display.chrome || existing.pid !== display.chrome.pid) && (existing.headless !== true || !existing.pid)) {
+        throw new BrowserUnavailableError("This profile already has a Chrome window. Close it before remote login or use --account <name>.");
+      }
       if (wantsVisibleWindow && existing.headless === true && existing.pid) {
+        if (!isHarnessChrome(existing.pid, getHarnessPaths(account).chromeProfileDir)) {
+          throw new BrowserUnavailableError("Cannot confirm that the running Chrome belongs to this profile. Close it before signing in.");
+        }
+        display?.signal.throwIfAborted();
         try {
           process.kill(existing.pid, "SIGTERM");
         } catch {
           // ignore
         }
         const stopDeadline = Date.now() + 4000;
-        while (Date.now() < stopDeadline) {
-          if (!(await probeCdpEndpoint(existing.cdpUrl, 400))) {
-            break;
+        while (await probeCdpEndpoint(existing.cdpUrl, 400)) {
+          display?.signal.throwIfAborted();
+          if (Date.now() >= stopDeadline) {
+            throw new BrowserUnavailableError("The headless Chrome is still running. Wait for it to close, then retry login.");
           }
           await sleep(150);
         }
@@ -397,21 +423,27 @@ export async function acquireBrowser(opts?: {
       "--no-default-browser-check",
       "--disable-background-timer-throttling",
       "--disable-renderer-backgrounding",
+      ...(display ? ["--ozone-platform=x11", "--window-position=0,0", "--window-size=1280,820"] : []),
       ...(headless ? ["--headless=new", ...headlessDisguise(executablePath)] : []),
       opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`,
     ];
 
     fs.mkdirSync(paths.logsDir, { recursive: true, mode: 0o700 });
     const chromeLog = path.join(paths.logsDir, account === DEFAULT_ACCOUNT ? "chrome.log" : `chrome-${account}.log`);
+    display?.signal.throwIfAborted();
     const logFd = fs.openSync(chromeLog, "a", 0o600);
     let childPid: number | undefined;
+    let spawnFailed = false;
     try {
       const child = spawn(executablePath, args, {
+        env: display?.env,
         detached: true,
         stdio: ["ignore", logFd, logFd],
       });
+      child.once("error", () => { spawnFailed = true; });
       childPid = child.pid;
-      child.unref();
+      if (display) display.chrome = child;
+      else child.unref();
     } finally {
       fs.closeSync(logFd);
     }
@@ -419,6 +451,8 @@ export async function acquireBrowser(opts?: {
     const deadline = Date.now() + 15_000;
     let ready = false;
     while (Date.now() < deadline) {
+      display?.signal.throwIfAborted();
+      if (spawnFailed) throw new BrowserUnavailableError("Could not start Chrome. Check CHATRIG_CHROME_PATH and its permissions.");
       if (await probeCdpEndpoint(cdpUrl, 1000)) {
         ready = true;
         break;

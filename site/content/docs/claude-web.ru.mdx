@@ -6,8 +6,9 @@ description: "Тот же агент на claude.ai: модели и урове�
 Агент chatrig работает в Claude (claude.ai) наравне с Qwen Web, Gemini Web и ChatGPT, в одной и той же сессии. Модель Claude переводит беседу туда, инструменты Claude (`claude_web`, `ask_claude`) доступны в любой беседе, а субагенты могут работать на моделях Claude. Цикл агента, локальные инструменты, разрешения, хуки, навыки, ACP-клиенты вроде T3 Code и OpenAI-совместимый прокси остаются теми же. Как сервисы работают вместе, описано на странице [Как устроены провайдеры](/ru/docs/providers).
 
 ```bash
-chatrig login claude                # вход в Claude в Chrome chatrig (один раз)
-chatrig models --refresh            # модели, которые предлагает аккаунт
+chatrig login claude
+chatrig status claude --check
+chatrig models claude --refresh
 chatrig -p "Объясни, как устроен проект" --mode plan -m claude-sonnet-5-5
 chatrig limits claude               # пятичасовое и недельные окна лимитов
 chatrig chats claude                # список чатов аккаунта
@@ -18,9 +19,11 @@ chatrig projects claude             # проекты аккаунта
 
 ## Вход
 
-- `chatrig login claude` открывает Chrome chatrig в окне на странице входа Claude. Войдите вручную. Когда сессия появится, chatrig закроет окно, а следующие запросы запустят Chrome без окна.
-- `chatrig --account <name> login claude` выполняет вход в другой аккаунт, у каждого аккаунта свой профиль Chrome.
-- Если сессия закончилась, запрос остановится и предложит выполнить `chatrig login claude`. Если Claude просит пройти проверку безопасности, запрос останавливается так же, а пройти проверку можно в окне этой команды.
+Выполните `chatrig login claude` и войдите в Claude в открывшемся окне Chrome. Если хотите отделить рабочие чаты от личных, начните с `chatrig login claude --account work`. Для работы с этим профилем добавляйте `--account work` и к остальным командам.
+
+Если на сервере нет рабочего стола, запустите `chatrig login claude --ssh user@host` на ноутбуке. Пройдите [проверку в окне Chrome по SSH](/ru/docs/browser#вход-по-ssh), а затем проверьте вход на сервере. При выполнении задач Chrome по умолчанию работает без окна.
+
+Когда сессия истечёт или Claude запросит дополнительную проверку, агент остановится. Войдите повторно с тем же профилем и отправьте запрос ещё раз.
 
 ## Модели и уровень усилий
 

@@ -6,8 +6,8 @@ description: "The same agent on chatgpt.com: models and power, projects, tools, 
 The chatrig agent works on ChatGPT (chatgpt.com) next to Qwen Web, Gemini Web and Claude, in one session: a ChatGPT model moves the conversation there, ChatGPT's tools (`chatgpt_web`, `ask_chatgpt`, images) are offered in every conversation, and subagents can run on ChatGPT models. The agent loop, local tools, permissions, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same. See [Web chats](/docs/providers) for how the services work together.
 
 ```bash
-chatrig login chatgpt               # sign in to ChatGPT in chatrig's Chrome (once)
-chatrig status                      # Chrome, sign-in and a check of the web app's parts
+chatrig login chatgpt
+chatrig status chatgpt --check
 chatrig -p "Explain this repo" --mode plan -m gpt-6.2
 chatrig limits chatgpt              # the 5-hour and weekly usage windows
 chatrig chats chatgpt               # the account's chat list
@@ -18,9 +18,11 @@ chatrig projects chatgpt            # the account's projects
 
 ## Sign-in
 
-- `chatrig login chatgpt` opens chatrig's Chrome on ChatGPT's sign-in page. Sign in by hand (email, Google, Microsoft or Apple, and two-step verification when the account has it); once the session is there, chatrig closes the window, and later requests start Chrome without one.
-- `chatrig --account <name> login chatgpt` signs in another account; each has its own Chrome profile.
-- When the session ends or ChatGPT asks to sign in again, a turn stops with a sign-in message. Cloudflare's "Just a moment" check usually passes on its own; when it does not, `chatrig login chatgpt` shows it in a window.
+Use `chatrig login chatgpt` and choose your usual sign-in method in Chrome (email, Google, Microsoft or Apple). Complete two-step verification if prompted. To keep a separate profile, add `--account work` to login and subsequent commands.
+
+To use ChatGPT on a Linux server without a desktop, run `chatrig login chatgpt --ssh user@host` on your computer. Follow [Sign in over SSH](/docs/browser#sign-in-over-ssh) and check the session on the server. Subsequent requests run without a Chrome window by default.
+
+If a turn stops for sign-in or the “Just a moment” screen persists, repeat login for the same profile, complete the check and retry the turn.
 
 ## Models and power
 

@@ -7,11 +7,11 @@
 | Переменная | По умолчанию | Значение |
 | --- | --- | --- |
 | `CHATRIG_HOME` | `~/.chatrig` | Каталог данных (профиль Chrome, сессии, журналы, кеши). Свои данные Gemini Web, ChatGPT и Claude хранят в подкаталогах `providers/gemini`, `providers/chatgpt` и `providers/claude` |
-| `CHATRIG_ACCOUNT` | `default` | Аккаунт Qwen для работы (то же, что `--account`), см. [Несколько аккаунтов](./accounts.md) |
+| `CHATRIG_ACCOUNT` | `default` | Имя аккаунта в выбранном сервисе. Его также можно указать через [`--account`](./accounts.md). |
 | `CHATRIG_ACCOUNT_FAILOVER` | `1` | `0` запрещает сессиям переходить в другой аккаунт, когда у текущего кончается лимит (то же, что `--no-account-failover`) |
 | `CHATRIG_CHROME_PATH` | определяется автоматически | Исполняемый файл Chrome, Chromium или Brave |
-| `CHATRIG_CDP_URL` | | Уже запущенный Chrome (то же, что `--cdp`). Его chatrig никогда не закрывает |
-| `CHATRIG_HEADLESS` | `0` (Gemini Web, ChatGPT и Claude: `1`) | Запускать Chrome без окна (то же, что `--headless`). Headless Chrome представляется тем же Chrome с окном |
+| `CHATRIG_CDP_URL` | | Адрес запущенного Chrome, как в `--cdp`. Для [входа по SSH](./browser.md#вход-по-ssh) сбросьте эту переменную на сервере. |
+| `CHATRIG_HEADLESS` | `0` для Qwen на рабочем столе, иначе `1` | При значении `1` задачи выполняются без окна Chrome. Для ручного входа окно откроется на рабочем столе или на временном экране. |
 | `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Модель чата по умолчанию (Gemini Web выбирает её по тарифу аккаунта, см. [Gemini Web](./gemini.md#модели-и-рассуждения)) |
 | `CHATRIG_MCP_CONFIG` | | Список MCP-серверов (то же, что `--mcp-config`) |
 | `CHATRIG_QUOTA_PORT` | `8788` (Gemini Web: `8789`, ChatGPT: `8790`, Claude: `8791`) | Порт вспомогательного демона. `0` отключает демон |
@@ -62,7 +62,7 @@ chatrig --mcp-config ~/.config/chatrig/mcp.json acp
 
 ## Каталог данных
 
-Всё, что хранит chatrig, находится в `~/.chatrig/` (права `0700`):
+Все пути в таблице отсчитываются от каталога данных. По умолчанию это `~/.chatrig/` с правами `0700`. Другой путь можно задать в `CHATRIG_HOME`. При [входе по SSH](./security.md#вход-на-удалённой-машине) на сервере также появится временный каталог в `/tmp`.
 
 | Путь | Содержимое |
 | --- | --- |
@@ -77,4 +77,5 @@ chatrig --mcp-config ~/.config/chatrig/mcp.json acp
 | `limits-cache.json`, `models-cache.json` | Сохранённые лимиты и список моделей |
 | `browser-tabs.json` | Вкладки тестового браузера по сессиям |
 | `logs/` | `chrome.log` (`chrome-<account>.log` для других аккаунтов) и `acp-trace.ndjson` |
-| `accounts/<name>/` | Другой аккаунт Qwen: свои `chrome-profile/`, `session.json`, кеши и `sessions/` ([подробнее](./accounts.md)) |
+| `accounts/<name>/` | Профили, сессии и кеши [дополнительных аккаунтов Qwen](./accounts.md) |
+| `providers/<service>/` | Профили и кеши `gemini`, `chatgpt` и `claude`. У каждого сервиса внутри есть свой подкаталог `accounts/<name>/` для дополнительных аккаунтов. |

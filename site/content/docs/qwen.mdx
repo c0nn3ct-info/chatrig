@@ -3,7 +3,9 @@ title: "Qwen Web"
 description: "Qwen Web's modes, images and models, projects, chat and account tools, limits, usage and cost."
 ---
 
-New sessions start on Qwen Web (chat.qwen.ai) by default, on `qwen3.7-plus` ([How providers work](/docs/providers)). Each request goes out with `fetch()` from chatrig's own chat.qwen.ai tab, so Qwen's script signs it, as [Browser and session](/docs/browser) explains. Sign in once with `chatrig login qwen`.
+Sign in with `chatrig login qwen` and check the session with `chatrig status qwen --check`. For a Linux server without a desktop, run `chatrig login qwen --ssh user@host` from your computer. After [sign-in over SSH](/docs/browser#sign-in-over-ssh), Qwen runs headless on that server by default.
+
+The [default model](/docs/providers) is `qwen3.7-plus`. chatrig sends each generation request from the chat.qwen.ai tab with `fetch()` so Qwen's own script can sign it. See [Browser and session](/docs/browser).
 
 ## Modes
 

@@ -6,13 +6,12 @@
 
 ## Подключение
 
-1. Один раз выполните `chatrig login` и войдите в аккаунт.
+Входить в аккаунт нужно там, где T3 Code запускает `chatrig acp`. Если это сервер Linux без рабочего стола, воспользуйтесь [входом по SSH](./browser.md#вход-по-ssh). Для отдельного профиля добавьте одно и то же имя аккаунта ко всем трём командам, например `login --account work`, `status claude --account work --check` и `acp --account work`.
+
+1. Выполните `chatrig login` и выберите нужные сервисы. Проверьте вход в каждый из них, например `chatrig status claude --check` для Claude.
 2. В T3 Code откройте **Settings → Providers → Add provider → Show more → Local ACP command**.
-3. Заполните поля:
-   - **Display Name**: `chatrig`
-   - **Executable path/name**: полный путь, который выводит `which chatrig`
-   - **Arguments**: `acp`
-4. Выберите **chatrig** и модель любого провайдера. При желании задайте проект, чат, режим рассуждений, поиск, песочницу и режим разрешений.
+3. В поле **Display Name** укажите `chatrig`. В **Executable path/name** вставьте полный путь из вывода `which chatrig`, а в **Arguments** впишите `acp`.
+4. В новом треде выберите **chatrig** и модель. Здесь же можно задать проект, чат, режим рассуждений, поиск, песочницу и режим разрешений.
 
 Того же провайдера можно добавить вручную в `~/.t3/userdata/settings.json`:
 

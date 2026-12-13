@@ -229,11 +229,11 @@ export const WORDS = {
     },
     clients: {
       heading: 'Three ways to connect.',
-      lead: 'An ACP agent for editors, an OpenAI-compatible API for SDKs and apps, and one-shot prompts in the terminal. The tools below speak the same protocols; so far only T3 Code is tested.',
+      lead: 'Use the terminal, connect an editor over ACP or point an OpenAI-compatible app at the local API. Of the ACP clients below, we test T3 Code.',
       groups: {
         acp: { title: 'ACP clients', command: 'chatrig acp', text: 'Editors and apps that run an external agent over the Agent Client Protocol.', href: '/docs/t3-code', link: 'Set up T3 Code' },
         api: { title: 'OpenAI-compatible API', command: 'chatrig serve', text: 'SDKs, coding agents and chat apps that take a custom OpenAI base URL.', href: '/docs/openai-proxy', link: 'OpenAI-compatible proxy' },
-        shell: { title: 'Terminal', command: 'chatrig -p', text: 'One prompt at a time in any terminal, with JSON output for scripts.', href: '/docs/terminal', link: 'Terminal and CLI' },
+        shell: { title: 'Terminal', command: 'chatrig chat', text: 'Continue a conversation, compare models or get JSON results for scripts.', href: '/docs/terminal', link: 'Terminal and CLI' },
       },
     },
     safety: {
@@ -278,10 +278,10 @@ export const WORDS = {
         },
         signin: {
           title: 'Sign in',
-          text: 'A Chrome profile of chatrig\'s own opens each provider\'s sign-in page in turn. Sign in to the ones you use, skip the rest, then check the setup.',
+          text: 'Choose services by name or number, then sign in through Chrome. For a Linux server without a desktop, run `chatrig login claude --ssh user@host` from your computer.',
           result: 'The sessions stay in chatrig\'s own Chrome profiles.',
           label: 'Sign in',
-          code: 'chatrig login     # each provider in turn\nchatrig status    # Chrome, the sign-ins and the models',
+          code: 'chatrig login     # choose services\nchatrig status    # check profiles and models',
         },
         connect: {
           title: 'Connect a client',
@@ -548,11 +548,11 @@ export const WORDS = {
     },
     clients: {
       heading: 'Три способа подключения.',
-      lead: 'ACP-агент для редакторов, API, совместимый с OpenAI, для SDK и приложений, и разовые запросы в терминале. Ниже инструменты, которые поддерживают те же протоколы; проверен пока только T3 Code.',
+      lead: 'Работайте в терминале, подключите редактор по ACP или используйте локальный API в приложении с поддержкой OpenAI. Из перечисленных ACP-клиентов мы проверяем T3 Code.',
       groups: {
         acp: { title: 'ACP-клиенты', command: 'chatrig acp', text: 'Редакторы и приложения, которые запускают внешнего агента по Agent Client Protocol.', href: '/ru/docs/t3-code', link: 'Настройка T3 Code' },
         api: { title: 'OpenAI-совместимый API', command: 'chatrig serve', text: 'SDK, агенты для кода и чат-приложения, где можно указать свой OpenAI base URL.', href: '/ru/docs/openai-proxy', link: 'OpenAI-совместимый прокси' },
-        shell: { title: 'Терминал', command: 'chatrig -p', text: 'Разовые запросы в любом терминале и вывод в JSON для скриптов.', href: '/ru/docs/terminal', link: 'Терминал и CLI' },
+        shell: { title: 'Терминал', command: 'chatrig chat', text: 'Задавайте вопросы в диалоге, сравнивайте ответы моделей и получайте JSON для скриптов.', href: '/ru/docs/terminal', link: 'Терминал и CLI' },
       },
     },
     safety: {
@@ -597,10 +597,10 @@ export const WORDS = {
         },
         signin: {
           title: 'Войдите в веб-чаты',
-          text: 'В отдельном профиле Chrome по очереди откроется страница входа каждого провайдера. Войдите в те, которыми пользуетесь, остальные пропустите, затем проверьте, что всё готово.',
-          result: 'Сессии хранятся в отдельных профилях Chrome, которые принадлежат chatrig.',
+          text: 'Выберите сервисы по имени или номеру и войдите в аккаунты в окне Chrome. Для входа на сервере без рабочего стола выполните на ноутбуке `chatrig login claude --ssh user@host`.',
+          result: 'Для каждого сервиса chatrig сохранит отдельный профиль Chrome.',
           label: 'Вход',
-          code: 'chatrig login     # каждый провайдер по очереди\nchatrig status    # Chrome, вход и модели',
+          code: 'chatrig login     # выберите сервисы\nchatrig status    # проверьте профили и модели',
         },
         connect: {
           title: 'Подключите клиент',

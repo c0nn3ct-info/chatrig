@@ -5,8 +5,9 @@
 The chatrig agent works on Claude (claude.ai) next to Qwen Web, Gemini Web and ChatGPT, in one session: a Claude model moves the conversation there, Claude's tools (`claude_web`, `ask_claude`) are offered in every conversation, and subagents can run on Claude models. The agent loop, local tools, permissions, hooks, skills, ACP clients such as T3 Code, and the OpenAI-compatible proxy are the same. See [How providers work](./providers.md) for how the services work together.
 
 ```bash
-chatrig login claude                # sign in to Claude in chatrig's Chrome (once)
-chatrig models --refresh            # the models the account's picker offers
+chatrig login claude
+chatrig status claude --check
+chatrig models claude --refresh
 chatrig -p "Explain this repo" --mode plan -m claude-sonnet-5-5
 chatrig limits claude               # the 5-hour and weekly usage windows
 chatrig chats claude                # the account's chat list
@@ -17,9 +18,11 @@ chatrig projects claude             # the account's projects
 
 ## Sign-in
 
-- `chatrig login claude` opens chatrig's Chrome on Claude's sign-in page in a window. Sign in by hand. Once the session is there, chatrig closes the window, and later requests start Chrome without one.
-- `chatrig --account <name> login claude` signs in another account; each has its own Chrome profile.
-- When the session ends, a turn stops and asks you to run `chatrig login claude`. When Claude asks for a security check, the turn stops the same way, and the login window is where you complete it.
+Run `chatrig login claude` to sign in through Chrome. For a separate work profile, run `chatrig login claude --account work` and use `--account work` on subsequent commands.
+
+If you run the agent on a Linux server without a desktop, start [sign-in over SSH](./browser.md#sign-in-over-ssh) from your computer with `chatrig login claude --ssh user@host`. Verify the session on the server. Claude runs headless by default after sign-in.
+
+If Claude asks for verification or the session expires, the current turn stops. Repeat login for the same profile to complete the check, then retry the request.
 
 ## Models and effort
 
