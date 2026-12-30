@@ -56,7 +56,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.mocked(sandbox.shellInvocation).mockClear();
-  for (const dir of temporary.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  // A background job may still be writing its exit file: the removal is tried again.
+  for (const dir of temporary.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 const call = (name: string, args: Record<string, unknown>) =>
