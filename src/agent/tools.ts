@@ -1126,7 +1126,7 @@ function runCommandSimple(
   });
 }
 
-function walkFilesSync(baseDir: string, limit = 5000): string[] {
+function walkFilesSync(baseDir: string, limit = 5000, unreadable?: (target: string, err: Error) => void): string[] {
   const results: string[] = [];
   const stack = [baseDir];
   while (stack.length > 0 && results.length < limit) {
@@ -1134,7 +1134,8 @@ function walkFilesSync(baseDir: string, limit = 5000): string[] {
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      unreadable?.(dir, err as Error);
       continue;
     }
     for (const entry of entries) {
@@ -1259,10 +1260,13 @@ async function grepTool(
       ? globToRegex(args.include.trim())
       : null;
 
+  // Like rg, say which paths were not searched.
+  const skipped: string[] = [];
+  const note = (target: string, err: Error) => skipped.push(`${target}: ${(err as NodeJS.ErrnoException).code ?? err.message}`);
   const stat = fs.statSync(targetDir);
   const relFiles = stat.isFile()
     ? [path.basename(targetDir)]
-    : walkFilesSync(targetDir);
+    : walkFilesSync(targetDir, 5000, note);
   const baseForRead = stat.isFile() ? path.dirname(targetDir) : targetDir;
   const matches: string[] = [];
 
@@ -1276,7 +1280,8 @@ async function grepTool(
       const st = fs.statSync(full);
       if (st.size > 1024 * 1024) continue;
       content = fs.readFileSync(full, "utf8");
-    } catch {
+    } catch (err) {
+      note(full, err as Error);
       continue;
     }
     if (content.includes("\0")) continue;
@@ -1292,13 +1297,9 @@ async function grepTool(
     if (Buffer.byteLength(matches.join("\n"), "utf8") >= MAX_GREP_BYTES) break;
   }
 
-  if (matches.length === 0) {
-    return { ok: true, output: `No matches for /${pattern}/ in ${targetDir}.` };
-  }
-  return {
-    ok: true,
-    output: formatByteCap(matches.join("\n"), MAX_GREP_BYTES),
-  };
+  const found = matches.length ? formatByteCap(matches.join("\n"), MAX_GREP_BYTES) : `No matches for /${pattern}/ in ${targetDir}.`;
+  const warning = skipped.length ? `\n\nWarning: some paths could not be searched:\n${formatByteCap(skipped.join("\n"), 2000)}` : "";
+  return { ok: true, output: found + warning };
 }
 
 async function browserTool(

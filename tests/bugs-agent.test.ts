@@ -477,8 +477,14 @@ describe("11. one very long line", () => {
   });
 });
 
-describe.runIf(process.getuid?.() !== 0)("12. grep over an unreadable folder", () => {
+// With ripgrep and without it: CI runners have none.
+describe.runIf(process.getuid?.() !== 0).each(["ripgrep", "the built-in search"])("12. grep over an unreadable folder, %s", (search_) => {
   async function search(pattern: string) {
+    if (search_ !== "ripgrep") {
+      const shim = tmp();
+      fs.writeFileSync(path.join(shim, "rg"), "#!/bin/sh\nexit 127\n", { mode: 0o755 });
+      vi.stubEnv("PATH", `${shim}${path.delimiter}${process.env.PATH}`);
+    }
     const cwd = tmp();
     fs.writeFileSync(path.join(cwd, "a.txt"), "needle\n");
     const locked = path.join(cwd, "locked");
