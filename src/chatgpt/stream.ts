@@ -350,6 +350,12 @@ export class ChatGptReplyStream {
   private complete = false;
   private ended = false;
 
+  /**
+   * `replaysSource`: the first turn of a new branch. Its stream sends the source chat's messages again (tool calls
+   * among them) before the turn's own, which start after the new user message.
+   */
+  constructor(private readonly replaysSource = false) {}
+
   /** Feeds a chunk of the response body; returns whether anything changed. */
   push(chunk: string): boolean {
     // On the whole buffer: a chunk may end between the two characters of a line break.
@@ -496,7 +502,15 @@ export class ChatGptReplyStream {
 
   /** The turn's messages in stream order. */
   turnMessages(): ChatGptMessage[] {
-    return [...this.messages.entries()].sort(([a], [b]) => a - b).map(([, m]) => m.message as ChatGptMessage).filter(Boolean);
+    const all = [...this.messages.entries()].sort(([a], [b]) => a - b).map(([, m]) => m.message as ChatGptMessage).filter(Boolean);
+    if (!this.replaysSource) return all;
+    if (this.inputMessageId) {
+      const own = all.findIndex((m) => m.id === this.inputMessageId);
+      return own < 0 ? all : all.slice(own + 1);
+    }
+    // Nothing is the turn's own until its message is named; a stream that ended without naming it has it last.
+    if (!this.complete && !this.ended) return [];
+    return all.slice(all.findLastIndex((m) => m.author?.role === "user") + 1);
   }
 
   /** The reply as it stands. */

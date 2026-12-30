@@ -943,9 +943,16 @@ export class ChatGptBackend implements ChatBackend {
     }
     await this.passChallenge(page);
     if (/\/auth\/login|auth\.openai\.com/.test(page.url())) throw new AuthRequiredError(signInMessage());
-    if (!(await waitForFinder(page, FIND.composer, 25_000))) {
+    let loaded = await waitForFinder(page, FIND.composer, 25_000);
+    if (!loaded) {
       if (await page.evaluate(`!!(${FIND.loginButton}) && !(${FIND.signedIn})`).catch(() => false)) throw new AuthRequiredError(signInMessage());
-      throw new WebChatError(`ChatGPT: the chat page did not load (${page.url()}).`);
+      // A load that stalled: nothing has been sent, so a page opened just now is loaded once more.
+      if (!same) {
+        await page.goto(target, { waitUntil: "domcontentloaded", timeout: 45_000 });
+        await this.passChallenge(page);
+        loaded = await waitForFinder(page, FIND.composer, 25_000);
+      }
+      if (!loaded) throw new WebChatError(`ChatGPT: the chat page did not load (${page.url()}).`);
     }
     // The picker and the tools button render after the composer.
     await modelControl(page);
@@ -1353,7 +1360,7 @@ export class ChatGptBackend implements ChatBackend {
 
     let wake: () => void = () => {};
     const turn: TurnState = {
-      startedAt: Date.now(), lastDataAt: Date.now(), stream: new ChatGptReplyStream(), decoder: new TextDecoder(), finished: false,
+      startedAt: Date.now(), lastDataAt: Date.now(), stream: new ChatGptReplyStream(Boolean(parseBranchChatId(chatId))), decoder: new TextDecoder(), finished: false,
       onUpdate: () => wake(),
     };
     if (tool) await this.enableTool(lane, tool);

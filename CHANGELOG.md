@@ -47,6 +47,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The first reply in a new branch of a ChatGPT chat no longer repeats the earlier replies, and the tool calls in them no longer run again.
+- A ChatGPT page that stalls while loading is loaded once more before the turn fails.
 - Status distinguishes cached sign-ins from live checks and omits CDP addresses. Qwen Web suggests remote login when verification is needed on a server.
 - Gemini Web reads replies on accounts that use `executeGraphqlStream` as well as accounts that use `processSession`.
 - Gemini Web recognises the updated model picker and tools menu when opening an existing chat.

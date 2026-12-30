@@ -258,6 +258,53 @@ for (const [name, make, model, chatId] of [
   });
 }
 
+// ---------- a new branch replays the source chat before its own turn ----------
+
+const streamed = (name: string, value: unknown) => `event: ${name}\ndata: ${JSON.stringify(value)}\n\n`;
+const added = (c: number, id: string, role: string, part: string) => streamed("delta", {
+  p: "", o: "add", c,
+  v: { conversation_id: CHAT, message: { id, author: { role }, content: { content_type: "text", parts: [part] }, status: "finished_successfully", recipient: "all", ...(role === "assistant" ? { channel: "final" } : {}), metadata: {} } },
+});
+const named = (id: string) => streamed("delta", { type: "input_message", input_message: { id, author: { role: "user" } } });
+const copies = added(0, "u-old", "user", "say ALPHA") + added(1, "a-old", "assistant", "ALPHA") + added(2, "u-tool", "user", "tool result") + added(3, "a-old2", "assistant", "DONE");
+
+it("keeps the replayed messages of a new branch out of its reply", () => {
+  const stream = new ChatGptReplyStream(true);
+  stream.push(copies);
+  expect(stream.reply().text).toBe("");
+  stream.push(added(4, "u-new", "user", "say CHARLIE") + named("u-new") + added(5, "a-new", "assistant", "CHARLIE") + "data: [DONE]\n\n");
+  expect(stream.reply()).toMatchObject({ text: "CHARLIE", settledText: "CHARLIE", responseId: "a-new" });
+});
+
+it("finds a branch's own reply when its stream never names the input message", () => {
+  const stream = new ChatGptReplyStream(true);
+  stream.push(copies + added(4, "u-new", "user", "say CHARLIE") + added(5, "a-new", "assistant", "CHARLIE") + "data: [DONE]\n\n");
+  stream.end();
+  expect(stream.reply().text).toBe("CHARLIE");
+});
+
+it("keeps the whole reply of an ordinary turn, with or without its input message", () => {
+  for (const start of [added(0, "u1", "user", "hi"), named("u1")]) {
+    const stream = new ChatGptReplyStream();
+    stream.push(start + added(1, "a1", "assistant", "one") + added(2, "a2", "assistant", "two"));
+    expect(stream.reply().text).toBe("one\n\ntwo");
+  }
+});
+
+it("reads a turn on a not yet saved branch as a replaying stream", async () => {
+  vi.useFakeTimers();
+  const backend = chatgpt();
+  stubbedTurn(backend);
+  let turn: Any;
+  backend.send = vi.fn(async (_lane: unknown, sent: Any) => { turn = sent; sent.requestId = "1"; });
+  const done = backend.streamTurn({ chatId: `chatgpt-new-x~${CHAT}~a1`, parentId: null, model: "gpt-6.2", content: "hi" }, {}).catch(() => {});
+  await vi.advanceTimersByTimeAsync(1_000);
+  turn.stream.push(copies);
+  expect(turn.stream.reply().text).toBe("");
+  await vi.advanceTimersByTimeAsync(200_000);
+  await done;
+});
+
 // ---------- 6. a slow request after the composer emptied ----------
 
 it("only waits once the message has left the composer", async () => {
@@ -741,6 +788,17 @@ it("asks again in the temporary chat on screen instead of opening it by its addr
     expect(await advance(backend.openChat({ page, showing: chatId }, chatId, { temporary: true }))).toEqual({ value: undefined });
     expect(goto).not.toHaveBeenCalled();
   }
+});
+
+it("loads a new chat once more when the message box does not come up", async () => {
+  vi.useFakeTimers();
+  const backend = chatgpt();
+  let loads = 0;
+  const goto = vi.fn(async () => { loads += 1; });
+  const page = { url: () => "https://chatgpt.com/?temporary-chat=true", goto, evaluate: async () => loads >= 2, keyboard: { press: async () => {} } };
+  backend.passChallenge = backend.checkNotGated = backend.dismissDialogs = async () => {};
+  expect(await advance(backend.openChat({ page }, "chatgpt-new-x", { temporary: true }), 60_000)).toEqual({ value: undefined });
+  expect(goto).toHaveBeenCalledTimes(2);
 });
 
 // ---------- 23. no more tabs than the limit ----------

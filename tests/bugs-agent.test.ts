@@ -1496,6 +1496,8 @@ describe("programs a command leaves running", () => {
         logPath: path.join(tmp(), "log"), exitPath: path.join(tmp(), "exit"), readOffset: 0,
       };
       fs.writeFileSync(made.exitPath, "0\n");
+      // The job ended long before `other` started: without /proc, that is how a reused id is told apart.
+      fs.utimesSync(made.exitPath, new Date(made.startedAt), new Date(made.startedAt));
       expect(new JobStore(tmp()).kill(made)).toBe(false);
     } finally {
       other.kill("SIGKILL");
