@@ -76,6 +76,7 @@ import {
 } from "./models.js";
 import { refusedTool, refusedToolNudge } from "../chatgpt/client-tools.js";
 import { appendCitationSources, ClaudeReplyStream, type ClaudeArtifact, type ClaudeReply } from "./stream.js";
+import { OWN_MESSAGE } from "../agent/history.js";
 
 export { CLAUDE_DEFAULT_MODEL, CLAUDE_MODELS } from "./models.js";
 export { CLAUDE_CHAT_PREFIX, CLAUDE_NEW_CHAT_PREFIX, claudeChatId, claudeProjectId, claudeUuid, isClaudeChat } from "./api.js";
@@ -149,7 +150,7 @@ type ClaudeTurnParams = TurnParams & { nudged?: boolean };
 const USAGE_LIMIT = /rate.?limit|usage.?(limit|cap)|\b(message|weekly|session|5.?hour|opus|sonnet|haiku|fable) limit|(reached|hit) your limit|out of (free )?messages|too many (requests|messages)|exceeded_limit/i;
 
 const NATIVE_TOOLS_NUDGE =
-  "Your built-in web sandbox and artifact tools cannot reach the tools listed in <local_tools> or the user's local workspace. " +
+  `${OWN_MESSAGE.claudeTools} the tools listed in <local_tools> or the user's local workspace. ` +
   "Call those tools only by writing raw <local_tool_call> blocks in your reply, as the instructions above show, and stop to wait for <local_tool_response>.";
 
 function showWindow(): boolean {

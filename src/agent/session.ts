@@ -28,7 +28,7 @@ import {
   parseSubagentTasks,
   type SubagentTask,
 } from "./subagents.js";
-import { isToolFollowUp, UNSENT_RESULTS_HEADING, visibleUserText, type ConversationCheckpoint, type ConversationState, type TranscriptEntry } from "./history.js";
+import { isToolFollowUp, OWN_MESSAGE, UNSENT_RESULTS_HEADING, visibleUserText, type ConversationCheckpoint, type ConversationState, type TranscriptEntry } from "./history.js";
 import { FileCheckpointStore, previewFileChange, type FileChange } from "./file-changes.js";
 import { PermissionRules, ruleForCall } from "./permissions.js";
 import { isProtectedPath, type SandboxMode } from "./sandbox.js";
@@ -142,7 +142,7 @@ export interface SubagentContext {
 const SUBAGENT_CONCURRENCY = 3;
 
 const COMPACT_PROMPT = [
-  "Pause the task. Write a compact handover summary of this conversation so that work can continue in a new chat without it.",
+  `${OWN_MESSAGE.compaction} so that work can continue in a new chat without it.`,
   "Include: the user's goal and constraints, decisions made and why, files created or changed, commands and results that matter,",
   "the current state, open problems, and the next concrete steps. Use short bullet points, at most 500 words. Do not call tools.",
 ].join(" ");
@@ -507,8 +507,9 @@ export class AgentSession {
       this.chatModel = this.model;
     }
     this.lastResponseId = history.currentResponseIds[0] ?? history.currentId;
+    // chatrig's own messages stay whole: cut down, they would read as something the person typed.
     this.transcript = history.messages.map((m) => ({
-      role: m.role, content: m.role === "user" ? visibleUserText(m.content) : m.content, images: m.images,
+      role: m.role, content: m.role === "user" && !isToolFollowUp(m.content) ? visibleUserText(m.content) : m.content, images: m.images,
     }));
     this.checkpoints = history.messages.flatMap((message, offset) => {
       if (message.role !== "user" || isToolFollowUp(message.content)) return [];
@@ -1338,7 +1339,7 @@ export class AgentSession {
           const stop = await this.hooks.run("Stop", { stop_hook_active: stopHookContinuations > 0, last_message: res.answer }, undefined, signal);
           if (stop.block && !signal?.aborted) {
             stopHookContinuations += 1;
-            nextMessage = `A Stop hook asked you to continue: ${stop.reason}\n\n# Original user request\n${userPrompt}`;
+            nextMessage = `${OWN_MESSAGE.stopHook} ${stop.reason}\n\n# Original user request\n${userPrompt}`;
             continue;
           }
         }

@@ -60,8 +60,22 @@ export type ConversationCheckpoint = ConversationState["checkpoints"][number];
 /** Heads the results of an interrupted turn when they go out with the next message. */
 export const UNSENT_RESULTS_HEADING = "# Results of your last tool calls, which did not reach you before the turn stopped";
 
+/** How the messages chatrig sends on its own begin: a resumed chat must not show them as the person's. */
+export const OWN_MESSAGE = {
+  chatgptTools: "Your built-in tools (python, functions.*, the code sandbox) cannot reach",
+  claudeTools: "Your built-in web sandbox and artifact tools cannot reach",
+  ownSearch: "Your own web search, widgets and code tools are off for anything",
+  stopHook: "A Stop hook asked you to continue:",
+  compaction: "Pause the task. Write a compact handover summary of this conversation",
+} as const;
+
+/** A message that goes on with a turn (tool results, a request to try again) and is not one of the person's. */
 export function isToolFollowUp(content: string): boolean {
-  return content.trimStart().startsWith("<local_tool_response>");
+  const start = content.trimStart();
+  return start.startsWith("<local_tool_response>")
+    || Object.values(OWN_MESSAGE).some((opening) => start.startsWith(opening))
+    // The request for a call a reply said it could not make.
+    || /^`[\w.-]+` is one of the client's tools in <local_tools>:/.test(start);
 }
 
 /**

@@ -84,6 +84,7 @@ import {
 } from "./models.js";
 import { offeredTools, refusedTool, refusedToolNudge } from "./client-tools.js";
 import { ChatGptReplyStream, resumeAt, streamableText, type ChatGptReply } from "./stream.js";
+import { OWN_MESSAGE } from "../agent/history.js";
 
 export { CHATGPT_DEFAULT_MODEL, CHATGPT_MODELS } from "./models.js";
 
@@ -216,14 +217,14 @@ type ChatGptTurnResult = TurnResult & { ownTools?: string[] };
 /** Sent when the model reached for its own web search or widgets in a turn that offers the client's tools (named from its <local_tools>). */
 function clientToolsNudge(content: string): string {
   const names = offeredTools(content);
-  return `Your own web search, widgets and code tools are off for anything the client's functions${names.length ? ` (${names.join(", ")})` : ""} in <local_tools> can do. ` +
+  return `${OWN_MESSAGE.ownSearch} the client's functions${names.length ? ` (${names.join(", ")})` : ""} in <local_tools> can do. ` +
     "If one of them can do what was asked, call it now with a raw <local_tool_call> block and stop to wait for its result. " +
     "Only for a request none of them can do at all, answer it yourself; your own web search is allowed for that.";
 }
 
 /** Sent when the model reached for ChatGPT's own tools in an agent turn. */
 const NATIVE_TOOLS_NUDGE =
-  "Your built-in tools (python, functions.*, the code sandbox) cannot reach the tools listed in <local_tools> or the user's workspace. " +
+  `${OWN_MESSAGE.chatgptTools} the tools listed in <local_tools> or the user's workspace. ` +
   "Call those tools only by writing raw <local_tool_call> blocks in your reply, as the instructions above show, and stop to wait for <local_tool_response>.";
 
 function showWindow(): boolean {

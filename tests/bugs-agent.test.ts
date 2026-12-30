@@ -11,7 +11,9 @@ import { PermissionRules, permissionSubject, ruleForCall, ruleMatches } from "..
 import { deleteChats } from "../src/agent/chat-cleanup.js";
 import { buildReviewPrompt, expandCustomCommand, parseFrontmatter, readSkill } from "../src/agent/extensions.js";
 import { computeEdit, FileCheckpointStore } from "../src/agent/file-changes.js";
-import { stripClientContext } from "../src/agent/history.js";
+import { isToolFollowUp, stripClientContext } from "../src/agent/history.js";
+import { buildToolFollowUpMessage } from "../src/agent/prompt.js";
+import { refusedToolNudge } from "../src/chatgpt/client-tools.js";
 import { HookRunner } from "../src/agent/hooks.js";
 import { loadInstructionFiles } from "../src/agent/instructions.js";
 import { JobStore, type BackgroundJob } from "../src/agent/jobs.js";
@@ -1503,6 +1505,31 @@ describe("programs a command leaves running", () => {
     } finally {
       other.kill("SIGKILL");
     }
+  });
+});
+
+describe("a resumed web chat", () => {
+  it("does not show chatrig's own messages as the person's", async () => {
+    const mine = "read the note";
+    const own = [
+      buildToolFollowUpMessage(mine, ['<local_tool_response>\n{"id":"1","output":"x"}\n</local_tool_response>'], []),
+      "Your built-in tools (python, functions.*, the code sandbox) cannot reach the tools listed in <local_tools> or the user's workspace.",
+      "Your built-in web sandbox and artifact tools cannot reach the tools listed in <local_tools> or the user's local workspace.",
+      "Your own web search, widgets and code tools are off for anything the client's functions in <local_tools> can do.",
+      refusedToolNudge("read_file"),
+      "A Stop hook asked you to continue: run the tests\n\n# Original user request\nread the note",
+      "Pause the task. Write a compact handover summary of this conversation so that work can continue in a new chat without it.",
+    ];
+    const backend = new MockQwenBackend();
+    backend.getChatHistory = async () => ({
+      chatId: "c1", title: "t", chatType: "t2t", models: [], currentId: "m0", currentResponseIds: [],
+      messages: [mine, ...own].map((content, i) => ({ id: `m${i}`, parentId: null, role: "user" as const, content })),
+    }) as never;
+    const session = new AgentSession({ cwd: tmp(), backend, model: MODEL });
+    await session.attachChat("c1");
+    const state = session.snapshot();
+    expect(state.transcript.filter((e) => e.role === "user" && !isToolFollowUp(e.content)).map((e) => e.content)).toEqual([mine]);
+    expect(state.checkpoints.map((c) => c.prompt)).toEqual([mine]);
   });
 });
 
