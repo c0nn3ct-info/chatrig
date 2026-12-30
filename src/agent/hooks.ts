@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { projectConfigDir, userConfigDir } from "../config.js";
+import { afterExit, killTree } from "./processes.js";
 import { defaultShell } from "./sandbox.js";
 
 // Hooks in the common agent settings format, read from
@@ -68,28 +70,40 @@ interface HookRun {
 
 function runHookCommand(command: HookCommand, input: Record<string, unknown>, cwd: string, signal?: AbortSignal): Promise<HookRun> {
   return new Promise((resolve) => {
+    // Not detached: a hook keeps the terminal (a bell writes to /dev/tty). The mark tells its processes apart.
+    const id = randomUUID();
     const child = spawn(defaultShell(), ["-lc", command.command], {
       cwd,
-      env: { ...process.env, CHATRIG_PROJECT_DIR: cwd },
+      env: { ...process.env, CHATRIG_PROJECT_DIR: cwd, CHATRIG_HOOK: id },
       stdio: ["pipe", "pipe", "pipe"],
-      signal,
     });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
-    const timer = setTimeout(() => child.kill("SIGTERM"), Math.max(1, command.timeout ?? 60) * 1000);
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      const found = killTree(child, "SIGTERM", `CHATRIG_HOOK=${id}`);
+      setTimeout(() => killTree(child, "SIGKILL", `CHATRIG_HOOK=${id}`, found), 1500).unref();
+    };
+    const timer = setTimeout(stop, Math.max(1, Number(command.timeout) || 60) * 1000);
+    child.on("exit", () => clearTimeout(timer));
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
     child.stdout.on("data", (d: Buffer) => out.push(d));
     child.stderr.on("data", (d: Buffer) => err.push(d));
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(input));
     const done = (exitCode: number | null) => {
       clearTimeout(timer);
-      resolve({ exitCode, stdout: Buffer.concat(out).toString("utf8").trim(), stderr: Buffer.concat(err).toString("utf8").trim() });
+      signal?.removeEventListener("abort", stop);
+      // A hook that was stopped did not give its answer, whatever code it left with.
+      resolve({ exitCode: stopped ? null : exitCode, stdout: Buffer.concat(out).toString("utf8").trim(), stderr: Buffer.concat(err).toString("utf8").trim() });
     };
     child.on("error", (e) => {
       err.push(Buffer.from(e.message));
       done(null);
     });
-    child.on("close", done);
+    afterExit(child, done);
   });
 }
 
@@ -107,6 +121,8 @@ export interface HookOutcome {
   block: boolean;
   /** PreToolUse: a hook pre-approved the tool call. */
   allow: boolean;
+  /** PreToolUse: a hook wants the user asked, whatever the mode and the saved rules say. */
+  ask?: boolean;
   reason?: string;
   /** Extra context from UserPromptSubmit hooks (stdout on success). */
   context?: string;
@@ -122,7 +138,7 @@ export class HookRunner {
   async run(event: HookEvent, payload: Record<string, unknown>, toolName?: string, signal?: AbortSignal): Promise<HookOutcome> {
     const outcome: HookOutcome = { block: false, allow: false };
     const commands = (loadHooks(this.cwd)[event] ?? [])
-      .filter((m) => matches(m.matcher, toolName))
+      .filter((m) => Boolean(m) && matches(m.matcher, toolName))
       .flatMap((m) => (Array.isArray(m.hooks) ? m.hooks : []))
       .filter((h) => h?.type === "command" && typeof h.command === "string");
     const contexts: string[] = [];
@@ -137,6 +153,7 @@ export class HookRunner {
         return { block: true, allow: false, reason: reason || `Blocked by ${event} hook: ${command.command}` };
       }
       if (decision === "approve" || decision === "allow") outcome.allow = true;
+      if (decision === "ask") outcome.ask = true;
       if (event === "UserPromptSubmit" && result.exitCode === 0) {
         const extra = typeof specific.additionalContext === "string" ? specific.additionalContext : json ? "" : result.stdout;
         if (extra) contexts.push(extra);

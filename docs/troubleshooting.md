@@ -22,7 +22,7 @@ Run `chatrig status` on the machine that runs the agent. To test one account, us
 
 ## Sign-in and verification
 
-If Qwen reports `Authentication required` or a verification challenge, run `chatrig login qwen`. Sign in and complete the check in Chrome, then repeat the request. On a server without a screen, add `--remote`, or run `chatrig login qwen --ssh user@host` from your computer. Qwen shows its captcha only when a message is sent, so `login` sends one short message, waits while you answer the check and deletes that chat. For the other services, use `chatrig login gemini`, `chatrig login chatgpt` or `chatrig login claude`.
+If Qwen reports `Authentication required` or a verification challenge, run `chatrig login qwen`. Sign in and complete the check in Chrome, then repeat the request. On a server without a screen, add `--remote`, or run `chatrig login qwen --ssh user@host` from your computer. Qwen shows its captcha only when a message is sent, so `login` sends one short message, waits while you answer the check and deletes that chat. A task that meets the check while the Chrome window is on screen waits up to five minutes for you to complete it, then goes on. For the other services, use `chatrig login gemini`, `chatrig login chatgpt` or `chatrig login claude`.
 
 If you signed in but a task asks again, check the `Profile` path in `chatrig status claude --offline`. The machine, operating system user, `CHATRIG_HOME` and `--account` must match the ones you used at sign-in. See also [Gemini Web](./gemini.md#troubleshooting) and [ChatGPT](./chatgpt.md#troubleshooting).
 
@@ -59,7 +59,7 @@ After a timeout, rerun [sign-in](./browser.md#sign-in-over-ssh) with `--timeout 
 **Usage bars stay empty.** Check that the helper daemon answers:
 
 ```bash
-curl http://127.0.0.1:8788/t3/quota?instance=qwen_web
+curl "http://127.0.0.1:8788/t3/quota?instance=chatrig"
 ```
 
 `instance` must match the provider's key in T3's settings. Qwen Web's bars come from port 8788, Gemini Web's from 8789, ChatGPT's from 8790, Claude's from 8791, or the four ports starting at `CHATRIG_QUOTA_PORT`, in that order.

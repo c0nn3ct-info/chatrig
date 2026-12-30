@@ -212,9 +212,17 @@ async function projectsTool(
       return { ok: true, output: chatLines(await api.listProjectChats(backend, id, pageOf(args.page), signal), "No chats in this project page.") };
     }
     case "create": {
-      const id = await api.createProject(backend, { name: text(args.name), instruction: typeof args.instruction === "string" ? args.instruction : "" }, signal);
       const files = strings(args.paths);
-      if (files.length > 0) await api.addProjectFiles(backend, id, await uploadLocalFiles(cwd, files, backend, signal), signal);
+      // Checked before the project exists: a wrong path would leave an empty one, and another on the next try.
+      for (const file of files) readLocalFile(cwd, file);
+      const id = await api.createProject(backend, { name: text(args.name), instruction: typeof args.instruction === "string" ? args.instruction : "" }, signal);
+      if (files.length > 0) {
+        try {
+          await api.addProjectFiles(backend, id, await uploadLocalFiles(cwd, files, backend, signal), signal);
+        } catch (err) {
+          return { ok: false, output: `Created project ${text(args.name)} [${id}], but adding its files failed: ${(err as Error).message}. Add them with add_files; do not create the project again.` };
+        }
+      }
       return { ok: true, output: `Created project ${text(args.name)} [${id}]${files.length ? ` with ${files.length} file(s)` : ""}.\nOpen: https://chat.qwen.ai/p/${id}` };
     }
     case "update": {
@@ -246,6 +254,8 @@ async function projectsTool(
       return { ok: true, output: `Removed ${ids.length} file(s) from project ${id}.` };
     }
     case "move_chats": {
+      // Left out by mistake, it would take the chats out of their projects.
+      if (typeof args.project_id !== "string") throw new Error("'project_id' is required (\"\" moves chats out of their projects).");
       const id = resolveProjectId(args.project_id, context, true);
       const chatIds = strings(args.chat_ids).map((chatId) => resolveChatId(chatId, context));
       await api.moveChatsToProject(backend, id, chatIds, signal);
@@ -294,7 +304,9 @@ async function chatsTool(
       }).join("\n\n");
       const total = history.hasMoreOlder ? `${history.messages.length}+` : String(history.messages.length);
       const header = `Chat: ${history.title} [${history.chatId}] (${history.chatType}, ${total} messages, showing last ${messages.length})`;
-      return { ok: true, output: `${header}\n\n${body}`.slice(0, 40_000) };
+      // Too long for one result: the newest messages are the ones kept.
+      const tail = body.length > 39_000 ? `[earlier text cut]\n${body.slice(-39_000)}` : body;
+      return { ok: true, output: `${header}\n\n${tail}` };
     }
     case "rename": {
       const id = resolveChatId(args.chat_id, context);

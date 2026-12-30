@@ -20,6 +20,7 @@ import {
 } from "../config.js";
 import {
   AuthRequiredError,
+  HarnessError,
   isQwenOverloaded,
   QWEN_LIMIT_REACHED_PREFIX,
   QwenApiError,
@@ -49,6 +50,7 @@ import {
   QwenSseAccumulator,
 } from "./protocol.js";
 import { QwenMediaJobStore } from "./media-jobs.js";
+import { WEB_MODES } from "./web-modes.js";
 import { BrowserTabRegistry, findSessionTab, openSessionTab, runBrowserAction, type BrowserActionResult } from "./browser-tool.js";
 import { buildUsageLimits, clearSignedOut, modelLimitReached, readLimitsCache, saveLimitsCache, type QwenUsageLimits } from "./limits.js";
 import { touchBrowserActivity } from "../browser/activity.js";
@@ -62,7 +64,10 @@ import {
   readSessionSnapshot,
   USAGE_LIMIT_REQUESTS,
   writeSessionSnapshot,
+  updateSessionSnapshot,
   jwtIssuedAt,
+  unappliedCookieRotation,
+  unlessAborted,
   type AccountServiceRequest,
   type JsonResponse,
   type SessionCookie,
@@ -128,7 +133,8 @@ export function writeCachedModelsSync(models: QwenModelInfo[], account?: string)
 }
 
 function classifyHttpFailure(status: number, contentType: string, bodyText: string, url = ""): Error {
-  const lower = `${url}\n${bodyText.slice(0, 2000)}`.toLowerCase();
+  // The address without its query: that holds the person's words, such as a search for "captcha".
+  const lower = `${url.split(/[?#]/)[0]}\n${bodyText.slice(0, 2000)}`.toLowerCase();
   const looksLikeChallenge =
     lower.includes("baxia") ||
     lower.includes("captcha") ||
@@ -142,14 +148,17 @@ function classifyHttpFailure(status: number, contentType: string, bodyText: stri
     return new VerificationRequiredError();
   }
 
+  // A failing server says nothing about the sign-in: a gateway's error page links to "sign in" as any page does.
   if (
-    status === 401 ||
-    status === 403 ||
-    status === 307 ||
-    lower.includes("unauthorized") ||
-    lower.includes("not login") ||
-    lower.includes("please login") ||
-    (contentType.includes("text/html") && (lower.includes("login") || lower.includes("sign in")))
+    status < 500 && (
+      status === 401 ||
+      status === 403 ||
+      status === 307 ||
+      lower.includes("unauthorized") ||
+      lower.includes("not login") ||
+      lower.includes("please login") ||
+      (contentType.includes("text/html") && (lower.includes("login") || lower.includes("sign in")))
+    )
   ) {
     return new AuthRequiredError();
   }
@@ -161,6 +170,10 @@ function classifyHttpFailure(status: number, contentType: string, bodyText: stri
 }
 
 const EMPTY_STREAM_MESSAGE = "Qwen Web closed the stream before starting a reply";
+const RENEW_FAILED_MESSAGE =
+  "Qwen Web rejected the request and its sign-in token could not be renewed (network or server error). " +
+  "Send it again; if this keeps happening, run `chatrig login qwen`.";
+
 
 function isChatInProgress(err: unknown): boolean {
   return err instanceof QwenApiError && err.message.includes("CHAT_IN_PROGRESS");
@@ -176,7 +189,9 @@ const HARNESS_TAB_NAME = "chatrig";
 const markedTabs = new WeakSet<Page>();
 
 export async function findQwenTab(pages: Page[], accept: (url: string) => boolean = () => true): Promise<Page | undefined> {
-  const candidates = pages.filter((p) => !p.isClosed() && p.url().startsWith(DEFAULT_QWEN_ORIGIN) && accept(p.url()));
+  // The whole origin: the test browser tab may be anywhere, such as chat.qwen.ai.example.com.
+  const onQwen = (url: string) => URL.canParse(url) && new URL(url).origin === DEFAULT_QWEN_ORIGIN;
+  const candidates = pages.filter((p) => !p.isClosed() && onQwen(p.url()) && accept(p.url()));
   if (candidates.length <= 1) return candidates[0];
   for (const page of candidates) {
     if (markedTabs.has(page)) return page;
@@ -221,13 +236,15 @@ export class BrowserQwenBackend implements QwenBackend {
     this.connecting ??= acquireBrowser({
       cdpUrl: this.cdpUrl,
       headless: this.headless,
-      initialUrl: `${DEFAULT_QWEN_ORIGIN}/`,
+      // A page opened with a replaced refresh token would sign itself out before the new one is in place.
+      initialUrl: unappliedCookieRotation(readSessionSnapshot(this.account)) ? "about:blank" : `${DEFAULT_QWEN_ORIGIN}/`,
       account: this.account,
     }).then(async (acquired) => {
       this.acquired = acquired;
       // The helper daemon closes this Chrome again once it is idle.
       if (acquired.launchedNew) void ensureHelperDaemon().catch(() => {});
-      await this.restoreRotatedCookies(acquired).catch(() => {});
+      const context = acquired.browser.contexts()[0];
+      if (context) await this.restoreRotatedCookies(context).catch(() => {});
       return acquired;
     }).finally(() => {
       this.connecting = undefined;
@@ -319,6 +336,8 @@ export class BrowserQwenBackend implements QwenBackend {
    * can be read without Chrome (see direct-client.ts). At most every 5 minutes.
    */
   private async saveSession(context: BrowserContext, page: Page): Promise<void> {
+    // Not only on connecting: Node may renew while this Chrome is open, and saving its old cookie would lose the new one.
+    await this.restoreRotatedCookies(context);
     if (Date.now() - this.sessionSavedAt < 5 * 60_000) return;
     const cookies = qwenCookies(await context.cookies());
     if (!cookies.some((c) => c.name === "refresh_token")) return;
@@ -349,16 +368,28 @@ export class BrowserQwenBackend implements QwenBackend {
   }
 
   /** Copies a refresh token that Node renewed back into Chrome, so both stay signed in. */
-  private async restoreRotatedCookies(acquired: AcquiredBrowser): Promise<void> {
+  private async restoreRotatedCookies(context: BrowserContext): Promise<void> {
     const snap = readSessionSnapshot(this.account);
-    if (!snap?.cookiesChangedAt || snap.cookiesChangedAt <= snap.savedAt) return;
-    const context = acquired.browser.contexts()[0];
+    if (!unappliedCookieRotation(snap)) return;
     const cookie = snap.cookies.find((c) => c.name === "refresh_token");
-    if (!context || !cookie) return;
-    await context.addCookies([{
-      name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path ?? "/",
-      expires: cookie.expires && cookie.expires > 0 ? cookie.expires : -1, httpOnly: true, secure: true, sameSite: "Lax",
-    }]);
+    if (!cookie) return;
+    let held = false;
+    if (snap.cookiesRotatedFrom !== undefined) {
+      const inChrome = (await context.cookies()).find((c) => c.name === "refresh_token")?.value;
+      held = inChrome === cookie.value;
+      // Chrome holds neither the replaced token nor the new one: a later sign-in, which stays.
+      if (!held && inChrome !== undefined && inChrome !== snap.cookiesRotatedFrom) return;
+    }
+    if (!held) {
+      await context.addCookies([{
+        name: cookie.name, value: cookie.value, domain: cookie.domain, path: cookie.path ?? "/",
+        expires: cookie.expires && cookie.expires > 0 ? cookie.expires : -1, httpOnly: true, secure: true, sameSite: "Lax",
+      }]);
+    }
+    // Chrome has it: a later renewal replaces this one, not the one before it. Unless Node has renewed again meanwhile.
+    if (readSessionSnapshot(this.account)?.cookies.find((c) => c.name === "refresh_token")?.value === cookie.value) {
+      updateSessionSnapshot({ cookiesChangedAt: undefined, cookiesRotatedFrom: undefined }, this.account);
+    }
   }
 
   /** Read-only chat API request: without Chrome when Qwen allows it, otherwise from the Qwen tab. */
@@ -369,6 +400,7 @@ export class BrowserQwenBackend implements QwenBackend {
     if ((init?.method ?? "GET") === "GET" && init?.body === undefined && !this.cdpUrl) {
       const direct = await DirectQwenClient.load(undefined, this.account)?.chatApiGet(apiPath, init?.signal).catch(() => undefined);
       if (direct) return direct;
+      init?.signal?.throwIfAborted();
     }
     const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
     return this.fetchJsonInPage(page, apiPath, init);
@@ -486,7 +518,8 @@ export class BrowserQwenBackend implements QwenBackend {
   private async fetchJsonInPage(
     page: Page,
     apiPath: string,
-    init?: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; signal?: AbortSignal },
+    /** `settle`: on cancel, let the request answer for a moment before cutting it off. */
+    init?: { method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; signal?: AbortSignal; settle?: boolean },
   ): Promise<{
     status: number;
     contentType: string;
@@ -498,9 +531,11 @@ export class BrowserQwenBackend implements QwenBackend {
     const retryRequestId = randomUUID();
     const refreshRequestId = randomUUID();
 
+    // A long media job is followed by these requests alone, and Chrome must stay open for them.
+    touchBrowserActivity(Date.now(), this.account);
     const signal = init?.signal;
     signal?.throwIfAborted();
-    const onAbort = () => {
+    const abortInPage = () => {
       void page.evaluate((id) => {
         const w = window as unknown as { __qwenAborts?: Map<string, AbortController> };
         w.__qwenAborts?.get(id)?.abort();
@@ -524,10 +559,12 @@ export class BrowserQwenBackend implements QwenBackend {
         (w.__qwenAborts ??= new Map()).set(reqId1, controller);
         try {
           let forceRefresh = false;
+          let rejectedToken: string | undefined;
 
-          for (let attempt = 0; attempt < 2; attempt += 1) {
+          for (let attempt = 0; attempt < 3; attempt += 1) {
             let token = "";
             let expiresAtMs: number | null = null;
+            let renewFailed = false;
 
             try {
               const rawToken = window.localStorage?.getItem("token")?.trim() ?? "";
@@ -573,7 +610,11 @@ export class BrowserQwenBackend implements QwenBackend {
             const isExpiringSoon =
               Boolean(token) && expiresAtMs !== null && expiresAtMs - Date.now() < 180_000;
 
-            if (forceRefresh || isExpiringSoon || (!token && hasAuthCookie)) {
+            // The web app or another chatrig process may have renewed since the rejection; renewing again
+            // would revoke that token.
+            const renewedMeanwhile = rejectedToken !== undefined && token !== "" && token !== rejectedToken && !isExpiringSoon;
+
+            if (!renewedMeanwhile && (forceRefresh || isExpiringSoon || (!token && hasAuthCookie))) {
               try {
                 const host = window.location?.hostname ?? "chat.qwen.ai";
                 const authOrigin = host.endsWith(".com")
@@ -583,7 +624,7 @@ export class BrowserQwenBackend implements QwenBackend {
                 const rRes = await window.fetch(`${authOrigin}/api/v2/auths/refresh`, {
                   method: "GET",
                   credentials: "include",
-                  signal: requestSignal,
+                  signal: AbortSignal.any([requestSignal, AbortSignal.timeout(10_000)]),
                   headers: {
                     accept: "application/json",
                     version: clientVersion,
@@ -635,9 +676,11 @@ export class BrowserQwenBackend implements QwenBackend {
                       }),
                     );
                   }
+                } else {
+                  renewFailed = rRes.status >= 500 || rRes.status === 429;
                 }
               } catch {
-                // ignore refresh network errors
+                renewFailed = true;
               }
             }
 
@@ -678,8 +721,14 @@ export class BrowserQwenBackend implements QwenBackend {
             const answer = json as { success?: unknown; data?: { code?: unknown } } | undefined;
             const rejected = res.status === 401 ||
               (answer?.success === false && String(answer.data?.code).toLowerCase() === "unauthorized");
-            if (attempt === 0 && (rejected || text.toLowerCase().includes("token has expired"))) {
-              if (rejected) await new Promise((resolve) => setTimeout(resolve, authRetryDelayMs));
+            // An accepted request may well talk about an expired token, and must not be sent twice.
+            const expired = !(res.ok && answer?.success === true) && text.toLowerCase().includes("token has expired");
+            // A third try only where it can help: a renewal elsewhere may land, or ours could not be asked for. A
+            // page with no token at all is signed out after two.
+            const again = attempt === 0 || (attempt === 1 && (renewFailed || token !== ""));
+            if (again && (rejected || expired)) {
+              if (rejected) await new Promise((resolve) => setTimeout(resolve, authRetryDelayMs * (attempt + 1)));
+              rejectedToken = token;
               forceRefresh = true;
               continue;
             }
@@ -690,6 +739,7 @@ export class BrowserQwenBackend implements QwenBackend {
               url: res.url,
               json,
               text,
+              ...(renewFailed && (rejected || expired) ? { renewFailed: true } : {}),
             };
           }
 
@@ -709,6 +759,18 @@ export class BrowserQwenBackend implements QwenBackend {
         authRetryDelayMs: this.authRetryDelayMs,
       },
     );
+    // A request held by Qwen's captcha ignores the abort: after a short grace, stop waiting for it.
+    let onAbort = () => {};
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const cancelled = new Promise<"cancelled">((resolve) => {
+      onAbort = () => {
+        if (!init?.settle) abortInPage();
+        grace = setTimeout(() => {
+          abortInPage();
+          resolve("cancelled");
+        }, this.abortGraceMs);
+      };
+    });
     signal?.addEventListener("abort", onAbort, { once: true });
     // The page's own 30 s timeout does not reach a request that Qwen's captcha is holding.
     let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -716,16 +778,22 @@ export class BrowserQwenBackend implements QwenBackend {
       deadline = setTimeout(() => resolve("unanswered"), this.requestDeadlineMs);
     });
     try {
-      const answer = await Promise.race([result, unanswered]);
-      if (answer !== "unanswered") return answer;
+      const answer = await Promise.race([result, unanswered, cancelled]);
+      if (typeof answer === "object") {
+        // Not a sign-out: the account must not be marked as one.
+        if ("renewFailed" in answer) throw new QwenApiError(RENEW_FAILED_MESSAGE);
+        return answer;
+      }
       result.catch(() => {});
-      onAbort();
+      if (answer === "cancelled") throw signal!.reason;
+      abortInPage();
       if (await this.challengeVisible(page)) {
         throw await this.showWindowForUser(new VerificationRequiredError(), page.url());
       }
-      throw new QwenApiError(`Qwen Web did not answer ${apiPath.split("?")[0]} within ${Math.round(this.requestDeadlineMs / 1000)} s.`);
+      throw new QwenApiError(`Qwen Web did not answer ${apiPath.split("?")[0]} within ${Math.round(this.requestDeadlineMs / 1000)} s.`, { status: 504 });
     } finally {
       clearTimeout(deadline);
+      clearTimeout(grace);
       signal?.removeEventListener("abort", onAbort);
     }
   }
@@ -974,18 +1042,19 @@ export class BrowserQwenBackend implements QwenBackend {
   overloadRetryDelaysMs = [3_000, 6_000, 12_000, 20_000, 30_000, 30_000];
 
   async browserAction(key: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<BrowserActionResult> {
-    const acquired = await this.ensureBrowser();
+    const acquired = await unlessAborted(this.ensureBrowser(), signal);
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
     const registry = new BrowserTabRegistry(path.join(getHarnessPaths(this.account).accountHome, "browser-tabs.json"));
     signal?.throwIfAborted();
-    return runBrowserAction(async (create) => {
+    return unlessAborted(runBrowserAction(async (create) => {
       let page = this.sessionTabs.get(key);
-      if (!page || page.isClosed()) page = await findSessionTab(context, registry, key);
+      // A tab of an earlier connection (Chrome was restarted) is gone with it.
+      if (!page || page.isClosed() || !context.pages().includes(page)) page = await findSessionTab(context, registry, key);
       if ((!page || page.isClosed()) && create) page = await openSessionTab(context, registry, key);
       if (page && !page.isClosed()) this.sessionTabs.set(key, page);
       else this.sessionTabs.delete(key);
       return page;
-    }, args);
+    }, args), signal);
   }
 
   /**
@@ -1002,14 +1071,15 @@ export class BrowserQwenBackend implements QwenBackend {
       try {
         return await direct.accountServiceRequests(requests, signal);
       } catch {
+        signal?.throwIfAborted();
         // renew the session through the browser below
       }
     }
-    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    const { page } = await unlessAborted(this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true }), signal);
     // Refreshes the access token when it is about to expire.
     await this.fetchJsonInPage(page, "/api/v2/users/user/settings", { signal }).catch(() => {});
     signal?.throwIfAborted();
-    return page.evaluate(async ({ requests: list, clientVersion }) => {
+    return unlessAborted(page.evaluate(async ({ requests: list, clientVersion }) => {
       const token = (window.localStorage?.getItem("token") ?? "").replace(/^"|"$/g, "");
       const base = {
         biz_id: "ai_qwen", chat_client: "h5", device: "pc", fr: "pc", pr: "qwen-i18n",
@@ -1029,7 +1099,7 @@ export class BrowserQwenBackend implements QwenBackend {
           return { name, error: (err as Error).message };
         }
       }));
-    }, { requests, clientVersion: QWEN_WEB_CLIENT_VERSION });
+    }, { requests, clientVersion: QWEN_WEB_CLIENT_VERSION }), signal);
   }
 
   async getUsageLimits(signal?: AbortSignal): Promise<QwenUsageLimits> {
@@ -1054,30 +1124,38 @@ export class BrowserQwenBackend implements QwenBackend {
       .filter((r) => (r.account ?? DEFAULT_ACCOUNT) === this.account);
   }
 
-  async renderPage(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number }> {
-    const acquired = await this.ensureBrowser();
+  async renderPage(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number; urls?: string[] }> {
+    const acquired = await unlessAborted(this.ensureBrowser(), signal);
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
     const page = await context.newPage();
     const onAbort = () => void page.close().catch(() => {});
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
+      // An abort that came before the listener was added does not call it.
+      signal?.throwIfAborted();
       const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
       await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
       signal?.throwIfAborted();
       const { title, text } = await page.evaluate(() => ({ title: document.title, text: document.body?.innerText ?? "" }));
-      return { title, text, status: response?.status() };
+      // Every address the page went through: its redirects, and where it is now.
+      const urls = [page.url()];
+      for (let request = response?.request(); request; request = request.redirectedFrom() ?? undefined) urls.push(request.url());
+      return { title, text, status: response?.status(), urls };
     } finally {
       signal?.removeEventListener("abort", onAbort);
       await page.close().catch(() => {});
     }
   }
 
-  async createChat(modelId: string, chatType: QwenChatType = "t2t", projectId?: string): Promise<string> {
-    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+  async createChat(modelId: string, chatType: QwenChatType = "t2t", projectId?: string, signal?: AbortSignal): Promise<string> {
+    const { page } = await unlessAborted(this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true }), signal);
     const reqBody = buildNewChatRequest(modelId, Date.now(), chatType, projectId);
+    // A chat Qwen has made is still returned after a cancel, so that the caller knows of it.
     const res = await this.fetchJsonInPage(page, "/api/v2/chats/new", {
       method: "POST",
       body: reqBody,
+      signal,
+      settle: true,
     });
 
     if (res.status !== 200 || !res.json || typeof res.json !== "object") {
@@ -1141,21 +1219,37 @@ export class BrowserQwenBackend implements QwenBackend {
     return parseChatHistoryResponse(res.json, chatId, opts);
   }
 
-  async downloadImage(url: string): Promise<Buffer> {
+  async downloadImage(url: string, signal?: AbortSignal): Promise<Buffer> {
+    const tooLarge = "Image is larger than 25 MB.";
+    let oversized = false;
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-      if (res.ok) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.byteLength > 0) {
-          return buf;
+      const limit = AbortSignal.timeout(60_000);
+      const res = await fetch(url, { signal: signal ? AbortSignal.any([signal, limit]) : limit });
+      const reader = res.ok ? res.body?.getReader() : undefined;
+      if (reader) {
+        const parts: Uint8Array[] = [];
+        let size = 0;
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 25 * 1024 * 1024) {
+            oversized = true;
+            await reader.cancel();
+            break;
+          }
+          parts.push(value);
         }
+        if (!oversized && size > 0) return Buffer.concat(parts);
       }
     } catch {
       // fall through to in-page fetch (CDN may require browser cookies/referer)
     }
+    signal?.throwIfAborted();
+    if (oversized) throw new Error(tooLarge);
 
-    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
-    const base64 = await page.evaluate(async (target: string) => {
+    const { page } = await unlessAborted(this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true }), signal);
+    const base64 = await unlessAborted(page.evaluate(async (target: string) => {
       const res = await window.fetch(target, {
         credentials: "include",
         signal: AbortSignal.timeout(60_000),
@@ -1173,13 +1267,13 @@ export class BrowserQwenBackend implements QwenBackend {
         binary += String.fromCharCode(...buf.subarray(i, i + chunkSize));
       }
       return btoa(binary);
-    }, url);
+    }, url), signal);
     return Buffer.from(base64, "base64");
   }
 
   async uploadFile(file: { name: string; mime: string; data: Buffer; signal?: AbortSignal }): Promise<QwenUploadedFile> {
     file.signal?.throwIfAborted();
-    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    const { page } = await unlessAborted(this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true }), file.signal);
     const filetype = file.mime.startsWith("image/")
       ? "image"
       : file.mime.startsWith("video/")
@@ -1194,6 +1288,7 @@ export class BrowserQwenBackend implements QwenBackend {
         filesize: String(file.data.byteLength),
         filetype,
       },
+      signal: file.signal,
     });
     if (res.status !== 200 || !res.json || typeof res.json !== "object") {
       throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
@@ -1264,7 +1359,7 @@ export class BrowserQwenBackend implements QwenBackend {
     if (job?.status !== "running") return job;
 
     signal?.throwIfAborted();
-    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    const { page } = await unlessAborted(this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true }), signal);
     return this.pollMediaJob(page, job, signal);
   }
 
@@ -1306,14 +1401,16 @@ export class BrowserQwenBackend implements QwenBackend {
 
     let res;
     try {
+      // Cutting off a submission at once would lose the id of a task Qwen has already accepted.
       res = await this.fetchJsonInPage(page, `/api/v2/chat/completions?chat_id=${encodeURIComponent(chatId)}`, {
-        method: "POST", body, signal,
+        method: "POST", body, signal, settle: true,
       });
     } catch (err) {
       if (signal?.aborted) return result();
       throw err;
     }
     if (res.status !== 200 || (res.json as { success?: boolean } | null)?.success !== true) {
+      if (signal?.aborted) return result();
       throw classifyHttpFailure(res.status, res.contentType, res.text, res.url);
     }
     const submitted = parseAsyncCompletion(res.json);
@@ -1334,9 +1431,19 @@ export class BrowserQwenBackend implements QwenBackend {
 
     if (job) {
       const deadline = Date.now() + 12 * 60_000;
+      let lost = 0;
       try {
         while (!signal?.aborted) {
-          if (job.status === "running") job = await this.pollMediaJob(page, job, signal);
+          if (job.status === "running") {
+            try {
+              job = await this.pollMediaJob(page, job, signal);
+              lost = 0;
+            } catch (err) {
+              // A lost connection or a failing server does not end a job Qwen is still working on.
+              const transient = !(err instanceof HarnessError) || (err instanceof QwenApiError && (err.status ?? 0) >= 500);
+              if (signal?.aborted || !transient || ++lost > 3) throw err;
+            }
+          }
           if (signal?.aborted) return result();
           if (job.status === "success") {
             answer = job.answer ?? "";
@@ -1348,11 +1455,14 @@ export class BrowserQwenBackend implements QwenBackend {
           if (Date.now() >= deadline) {
             throw new QwenApiError(`Qwen media task is still running. View progress at https://chat.qwen.ai/c/${chatId}`);
           }
-          await delay(5_000, undefined, { signal });
+          await delay(this.mediaPollMs, undefined, { signal });
         }
       } catch (err) {
         if (!signal?.aborted) throw err;
       }
+    }
+    if (!job && !answer && !signal?.aborted) {
+      throw new QwenApiError("Qwen Web accepted the request but returned no media task and no reply.");
     }
     if (answer && !signal?.aborted) callbacks.onTextDelta?.(answer);
     return result();
@@ -1386,6 +1496,8 @@ export class BrowserQwenBackend implements QwenBackend {
     // A stream that closed before a reply started was not accepted, so one retry is safe.
     let emptyRetries = 1;
     let overloadRetry = 0;
+    const mode = params.webMode ? WEB_MODES[params.webMode] : undefined;
+    const startsTask = Boolean(mode && "async" in mode);
     for (;;) {
       try {
         const result = await this.streamTurnOnce(params, trackedCallbacks, signal);
@@ -1400,12 +1512,15 @@ export class BrowserQwenBackend implements QwenBackend {
         // A busy model fails before writing anything; sending the same request again
         // after a pause usually works. The failed response is left as an abandoned branch.
         const wait = this.overloadRetryDelaysMs[overloadRetry];
-        if (isQwenOverloaded(err) && !emitted && wait !== undefined && !signal?.aborted) {
+        // A video or podcast Qwen has accepted is being made (and paid for): sending it again would make a second.
+        if (isQwenOverloaded(err) && !emitted && wait !== undefined && !(startsTask && responseCreated) && !signal?.aborted) {
           // quota_limit also covers a truly used-up allowance; retrying would not help then.
           if (overloadRetry === 0) {
-            const reached = await this.getUsageLimits(AbortSignal.timeout(10_000))
+            const limitsSignal = AbortSignal.timeout(10_000);
+            const reached = await this.getUsageLimits(signal ? AbortSignal.any([signal, limitsSignal]) : limitsSignal)
               .then((limits) => modelLimitReached(limits, params.model))
               .catch(() => undefined);
+            signal?.throwIfAborted();
             if (reached) throw new QwenApiError(`${QWEN_LIMIT_REACHED_PREFIX} ${reached}`);
           }
           overloadRetry += 1;
@@ -1428,7 +1543,13 @@ export class BrowserQwenBackend implements QwenBackend {
     callbacks: QwenStreamCallbacks,
     signal?: AbortSignal,
   ): Promise<QwenTurnResult> {
-    const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+    let page: Page;
+    try {
+      ({ page } = await unlessAborted(this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true }), signal));
+    } catch (err) {
+      if (!signal?.aborted) throw err;
+      return new QwenSseAccumulator(params.chatId).result(true);
+    }
     const body = buildCompletionRequest(params);
     if (!body.stream) return this.runAsyncTurn(page, params.chatId, body, callbacks, signal);
 
@@ -1548,6 +1669,7 @@ export class BrowserQwenBackend implements QwenBackend {
           payload,
           clientVersion,
           authRetryDelayMs,
+          renewFailedMessage,
         }) => {
           const w = window as unknown as Record<string, unknown> & {
             __qwenAborts?: Map<string, AbortController>;
@@ -1575,10 +1697,13 @@ export class BrowserQwenBackend implements QwenBackend {
             let res: Response | null = null;
             let contentType = "";
             let forceRefresh = false;
+            let rejectedToken: string | undefined;
+            let renewFailed = false;
 
-            for (let attempt = 0; attempt < 2; attempt += 1) {
+            for (let attempt = 0; attempt < 3; attempt += 1) {
               let token = "";
               let expiresAtMs: number | null = null;
+              renewFailed = false;
 
               try {
                 const rawToken = window.localStorage?.getItem("token")?.trim() ?? "";
@@ -1630,7 +1755,10 @@ export class BrowserQwenBackend implements QwenBackend {
               const isExpiringSoon =
                 Boolean(token) && expiresAtMs !== null && expiresAtMs - Date.now() < 180_000;
 
-              if (forceRefresh || isExpiringSoon || (!token && hasAuthCookie)) {
+              // As in fetchJsonInPage: a token renewed by someone else since the rejection is used as it is.
+              const renewedMeanwhile = rejectedToken !== undefined && token !== "" && token !== rejectedToken && !isExpiringSoon;
+
+              if (!renewedMeanwhile && (forceRefresh || isExpiringSoon || (!token && hasAuthCookie))) {
                 try {
                   const host = window.location?.hostname ?? "chat.qwen.ai";
                   const authOrigin = host.endsWith(".com")
@@ -1648,7 +1776,7 @@ export class BrowserQwenBackend implements QwenBackend {
                       "x-request-id": refreshReqId,
                       "x-request-origin": reqOrigin,
                     },
-                    signal: ac.signal,
+                    signal: AbortSignal.any([ac.signal, AbortSignal.timeout(10_000)]),
                   });
                   if (rRes.ok) {
                     const rJson = (await rRes.json()) as {
@@ -1692,9 +1820,11 @@ export class BrowserQwenBackend implements QwenBackend {
                         }),
                       );
                     }
+                  } else {
+                    renewFailed = rRes.status >= 500 || rRes.status === 429;
                   }
                 } catch {
-                  // ignore refresh errors
+                  renewFailed = true;
                 }
               }
 
@@ -1724,10 +1854,16 @@ export class BrowserQwenBackend implements QwenBackend {
               );
 
               contentType = res.headers.get("content-type") ?? "";
-              if (attempt === 0 && res.status === 401) {
-                await new Promise((resolve) => setTimeout(resolve, authRetryDelayMs));
+              const again = attempt === 0 || (attempt === 1 && (renewFailed || token !== ""));
+              if (again && res.status === 401) {
+                await new Promise((resolve) => setTimeout(resolve, authRetryDelayMs * (attempt + 1)));
+                rejectedToken = token;
                 forceRefresh = true;
                 continue;
+              }
+              if (renewFailed && res.status === 401) {
+                await emit({ reqId: id, type: "error", message: renewFailedMessage });
+                return;
               }
               if (!res.ok || contentType.includes("text/html")) {
                 const text = await res.text();
@@ -1743,10 +1879,6 @@ export class BrowserQwenBackend implements QwenBackend {
 
               if (contentType.includes("application/json")) {
                 const text = await res.text();
-                if (attempt === 0 && text.toLowerCase().includes("token has expired")) {
-                  forceRefresh = true;
-                  continue;
-                }
                 let parsed: Record<string, unknown> | undefined;
                 try {
                   parsed = JSON.parse(text) as Record<string, unknown>;
@@ -1754,10 +1886,17 @@ export class BrowserQwenBackend implements QwenBackend {
                   parsed = undefined;
                 }
                 const code = (parsed?.data as { code?: unknown } | undefined)?.code;
-                if (attempt === 0 && parsed?.success === false && String(code).toLowerCase() === "unauthorized") {
-                  await new Promise((resolve) => setTimeout(resolve, authRetryDelayMs));
+                const rejected = parsed?.success === false && String(code).toLowerCase() === "unauthorized";
+                const expired = parsed?.success !== true && text.toLowerCase().includes("token has expired");
+                if (again && (rejected || expired)) {
+                  if (rejected) await new Promise((resolve) => setTimeout(resolve, authRetryDelayMs * (attempt + 1)));
+                  rejectedToken = token;
                   forceRefresh = true;
                   continue;
+                }
+                if (renewFailed && (rejected || expired)) {
+                  await emit({ reqId: id, type: "error", message: renewFailedMessage });
+                  return;
                 }
                 if (!parsed || parsed.success === false || parsed.error || parsed.code) {
                   await emit({
@@ -1833,6 +1972,7 @@ export class BrowserQwenBackend implements QwenBackend {
           payload: body,
           clientVersion: QWEN_WEB_CLIENT_VERSION,
           authRetryDelayMs: this.authRetryDelayMs,
+          renewFailedMessage: RENEW_FAILED_MESSAGE,
         },
       )
       .catch((err: Error) => {
@@ -1936,6 +2076,9 @@ export class BrowserQwenBackend implements QwenBackend {
   /** How often a silent turn is checked for a captcha, and how long silence is allowed. */
   stallCheckMs = 5_000;
   streamStallTimeoutMs = 5 * 60_000;
+
+  /** Pause between status requests of a video or podcast job. */
+  mediaPollMs = 5_000;
 
   /** How long to wait for Qwen to close a reply after a rejected native call. */
   responseCloseTimeoutMs = 8_000;

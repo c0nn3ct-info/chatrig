@@ -22,6 +22,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - With the workspace sandbox, commands write to the session's project only, and not to `.chatrig/` or the hooks and config of an existing repository.
 - `CHATRIG_QUOTA_PORT` is now the first of four daemon ports, one for each web chat.
 - A message is no longer sent a second time when ChatGPT or Claude is slow to start a reply.
+- The `chatrig` launcher no longer puts Homebrew and `/usr/local/bin` ahead of your own `PATH`. Tool folders missing from it go ahead of the system ones, so nvm and Python virtual environments keep their place, also in the agent's shell commands.
+- Values that were silently ignored are refused: bad numbers for `--max-steps`, `--days`, `--page`, `--limit` and `--port`, a `-w` folder that does not exist, an empty `--resume`, `--web-mode` with a model of another web chat, and Qwen Web's own commands elsewhere. `serve --port 0` picks a free port.
+- `--continue --project` continues the latest chat of that project. `login --all` goes on to the next service after a timeout and lists what to retry.
+- The OpenAI-compatible proxy follows `tool_choice: "none"`, `parallel_tool_calls: false` and `thinking: false`, returns generated images and media, and answers 429 or 503 for usage limits and overload. It answers 400 for `n` above 1, file, audio or video parts, an empty conversation and a `tools` value that is not a list. On Gemini Web, ChatGPT and Claude, an unset, `low` or `medium` effort means automatic thinking instead of the highest level.
+- `grep` searches hidden files but leaves out secret files such as `.env` and keys, paths that rules deny to `read_file`, and `node_modules`. `web_fetch` refuses binary files and says when a download stopped at 5 MB.
+- On Linux, the shell sandbox stops the programs a command leaves running when it returns. Use a background job for a server.
+- `claude_web` saves only the files of the current turn. Taking a chat out of its project (`claude_chats`, `qwen_projects`) needs an empty `project_id`, not a missing one.
 
 ### Security
 
@@ -29,6 +36,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A rule such as `bash(npm test*)` could approve a second command chained after the first.
 - One typed answer could approve two permission requests raised by parallel subagents.
 - `chatrig serve` refuses web pages of other sites and, on a loopback address, unknown host names. `CHATRIG_PROXY_HOSTS` lists extra names.
+- `web_fetch` applies deny rules to every redirect and to the address a rendered page ends on. A rule for a website also covers it written with a trailing dot.
+- A hook that answers `ask` makes chatrig ask you, also in `full-access`. Deny rules for reading cover files handed to subagents.
+- Sandboxed commands can no longer plant git hooks by replacing `.git`, creating a hooks folder, rewriting a worktree's `.git` file or writing into a submodule.
+- Sandboxed commands can no longer write outside the project by putting a symbolic link in place of a cache, temporary or project folder. A project reached through a link in a folder they may write is refused.
+- The `browser` tool hides passwords in the page snapshots it sends to the web chat, keeps screenshots readable only by you and opens no tab for a refused address.
+- The usage-bar daemons refuse requests that name a host they do not know, so web pages cannot read them. `CHATRIG_PROXY_HOSTS` applies to them too.
+- Chat and project ids `.` and `..` are refused: they could send a delete to the address of all chats.
+- The permission prompt for a protected file no longer offers **Always allow**, which held only once.
 
 ### Fixed
 
@@ -58,6 +73,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - ChatGPT and Claude report an error that cuts a reply short instead of returning the part as the answer. A chat that mentions Cloudflare's check is no longer taken for one, citation markers no longer flash in streamed text, a reply about ChatGPT's own tools failing is not shown before chatrig asks again, and file downloads, scheduled tasks and second deep research runs work as expected.
 - Qwen Web failover no longer skips an account that is only out of video or image credits, and cancel works during a captcha hold and a file upload.
 - A Chrome that fails to start is closed, two processes no longer launch Chrome on one profile, and polling usage bars no longer keeps an idle Chrome open.
+- Tool results that could not be sent, after the step limit, a cancel or a failed send, go with your next message. Tool calls in a reply recovered after a dropped connection run, and history is not sent again into a web chat that already holds it.
+- Cancel ends a turn that waits for an approval, stops commands and terminals that are still opening, and is noticed within seconds by video requests, uploads, downloads, new chats, the `browser` tool and Chrome startup.
+- A tool-call tag mentioned in text or shown in a code block is no longer run and no longer hides the rest of the reply. Calls missing their closing tags run, and text arguments stay text, also through the proxy.
+- A command that leaves a program running returns at once, very large output no longer piles up in memory, `bash_kill` stops what a finished job left without touching an unrelated process, and `edit_file` works on files with Windows line endings. Reading or writing a pipe or device is refused instead of hanging.
+- `web_fetch` decodes pages with their own character set, keeps code blocks, XML and Markdown intact and no longer stalls on very large or broken HTML.
+- Hooks that start a background program or have a broken entry no longer hang or crash the turn. Unreadable instruction files, unusual skill headers, `$` in command arguments and `/review` before the first commit no longer fail.
+- Subagents use your image and video models, count in `/usage`, show their notices and get tool call ids of their own. One forked onto another web chat receives the conversation as text.
+- ACP clients can run slash commands with files attached, and a message that only begins like a command reaches the model with its files. `/resume 2` and `/project 2` mean the rows that were listed, a chat of another service is opened and deleted there, and resuming it with another model works.
+- `--cdp` also reaches the other web chats, `status` says `signed out` when the service says so, a cancelled one-shot run exits with code 130, Ctrl+C stops a piped chat, `/compact` and `serve`, and output piped into `head` no longer crashes.
+- Qwen Web: the first turn after the token expires no longer fails when the web app renews it at the same moment, a network failure during renewal does not mark the account signed out, a busy service does not start a second video, and usage bars and billing dates are right after a window renews.
+- Gemini Web: tools, models, thinking levels, Tasks, dialogs and sign-in are recognised on a Russian interface. A stalled reply is stopped, a temporary chat stays temporary on retry, a deleted chat fails instead of starting over, and Deep Research, video and the account tools no longer repeat, drop or change the wrong thing.
+- A ChatGPT or Claude reply that stops in the middle is recovered or reported instead of returned as the answer. A reply saying it cannot use an offered tool is asked once more, a slow send is not clicked twice, and code and links are no longer rewritten.
+- ChatGPT branching works on a Russian interface, usage windows carry their real length, a Work run whose status cannot be read is not reported as finished, and projects, files, scheduled tasks and image downloads report what failed.
+- Claude keeps output file names with spaces, saves each artifact once in its last version, records a limit that fails a turn, and no longer shows an error as an empty project or a missing link.
+- `npm run dev` starts again.
 
 ## [0.2.2] - 2026-12-10
 

@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import readline from "node:readline";
 import pc from "picocolors";
 import type { AgentSession, PermissionDecision } from "../agent/session.js";
-import { defaultModelFor, inService, normalizePermissionMode, serviceName, serviceOfModel, SERVICES } from "../config.js";
+import { defaultModelFor, inService, isProvisionalChatId, normalizePermissionMode, serviceName, serviceOfModel, SERVICES } from "../config.js";
 import { readCachedModelsSync } from "../qwen/browser-backend.js";
 
 export async function readPrompt(parts: string[]): Promise<string> {
@@ -64,8 +64,10 @@ export function promptPermission(
   kind: string,
   args: Record<string, unknown>,
   cwd: string,
+  /** A protected file: it is asked about every time, so "always" is not on offer. */
+  guarded = false,
 ): Promise<PermissionDecision> {
-  const answer = asking.then(() => askPermission(controller, title, kind, args, cwd));
+  const answer = asking.then(() => askPermission(controller, title, kind, args, cwd, guarded));
   asking = answer.catch(() => {});
   return answer;
 }
@@ -76,13 +78,14 @@ async function askPermission(
   kind: string,
   args: Record<string, unknown>,
   cwd: string,
+  guarded: boolean,
 ): Promise<PermissionDecision> {
   if (!process.stdin.isTTY || controller.signal.aborted) {
     return "reject_once";
   }
   process.stderr.write(pc.yellow(`\n[permission] ${kind}: ${title}\n`));
   process.stderr.write(`${JSON.stringify({ cwd, arguments: args }, null, 2)}\n`);
-  const reply = await askTerminal(pc.yellow("Allow? [y]es / [a]lways / [n]o (default n): "));
+  const reply = await askTerminal(pc.yellow(`Allow? [y]es / ${guarded ? "" : "[a]lways / "}[n]o (default n): `));
   if (reply === undefined) controller.abort();
   const ans = reply?.trim().toLowerCase();
   if (ans === "a" || ans === "always") return "allow_always";
@@ -108,7 +111,7 @@ async function* lines(session: AgentSession) {
   }
 }
 
-export async function chat(session: AgentSession, turn: (text: string) => Promise<void>): Promise<void> {
+export async function chat(session: AgentSession, turn: (text: string) => Promise<unknown>): Promise<void> {
   const interactive = process.stdin.isTTY;
   if (interactive) console.error(`\n${pc.bold("chatrig")} · ${session.cwd}\n/help for commands, /exit to leave. Ctrl+C cancels a running turn.`);
   for await (const input of lines(session)) {
@@ -139,11 +142,29 @@ export async function chat(session: AgentSession, turn: (text: string) => Promis
         }
         console.error(`Mode: ${session.mode}`);
       } else if (command === "/compact") {
-        console.error(await session.compactNow());
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        process.on("SIGINT", cancel);
+        try {
+          console.error(await session.compactNow(controller.signal));
+        } catch (err) {
+          if (!controller.signal.aborted) throw err;
+          console.error(pc.yellow("[compaction cancelled]"));
+          if (!interactive) {
+            process.exitCode = 130;
+            break;
+          }
+        } finally {
+          process.off("SIGINT", cancel);
+        }
       } else {
         const mode = session.mode;
         try {
-          await turn(input);
+          // Ctrl+C on piped input ends the chat: the next lines were written to follow this one.
+          if (await turn(input) === "cancelled" && !interactive) {
+            process.exitCode = 130;
+            break;
+          }
         } finally {
           session.mode = mode;
         }
@@ -153,7 +174,8 @@ export async function chat(session: AgentSession, turn: (text: string) => Promis
       console.error(pc.red((err as Error).message));
     }
   }
-  if (interactive && session.chatId) console.error(`Continue with chatrig chat --account ${session.account} --resume ${session.chatId}`);
+  // A provisional id is one the service has not heard of: there is nothing to resume by it.
+  if (interactive && session.chatId && !isProvisionalChatId(session.chatId)) console.error(`Continue with chatrig chat --account ${session.account} --resume ${session.chatId}`);
 }
 
 export function comparisonModels(raw?: string): string[] {
@@ -161,7 +183,9 @@ export function comparisonModels(raw?: string): string[] {
     const name = part.trim();
     const service = SERVICES.find((one) => one === name);
     if (service) return defaultModelFor(service);
-    if (!name || (serviceOfModel(name) === "qwen" && !/^qwen/i.test(name))) {
+    // Qwen's reasoning models are named QwQ and QVQ; other ids of its list count too.
+    const qwen = () => /^q(wen|wq|vq)/i.test(name) || inService("qwen", () => readCachedModelsSync()).models.some((model) => model.id === name);
+    if (!name || (serviceOfModel(name) === "qwen" && !qwen())) {
       throw new Error("Choose two or more services or model IDs, e.g. chatrig compare -m qwen,claude \"Review this project\".");
     }
     return name;

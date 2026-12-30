@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pc from "picocolors";
@@ -16,6 +17,14 @@ interface StatusOptions {
   offline?: boolean;
   check?: boolean;
   json?: boolean;
+  headless?: boolean;
+}
+
+/** Whether the service itself said there is no sign-in, as opposed to a check that could not tell. */
+function saysSignedOut(service: HarnessProvider, reason = ""): boolean {
+  if (service === "qwen") return /^Tab is on login page|^HTTP 401 |unauthori[sz]ed/i.test(reason);
+  // Gemini gives the same words for a page that has not finished loading.
+  return service !== "gemini" && reason.startsWith("Sign in to ");
 }
 
 async function inspect(opts: StatusOptions) {
@@ -27,10 +36,13 @@ async function inspect(opts: StatusOptions) {
   let auth = mock ? "mock" : signedInAccounts().includes(paths.account) ? "saved" : "unknown";
   let ui: { checked: number; missing: string[] } | undefined;
   if (!mock && !opts.offline && (opts.check || opts.cdp || diag.alive)) {
-    const backend = backendInScope({ cdpUrl: opts.cdp });
+    // Without --headless, CHATRIG_HEADLESS decides.
+    const backend = backendInScope({ cdpUrl: opts.cdp, headless: opts.headless || undefined });
     try {
       const result = await backend.checkAuthStatus();
-      auth = !result.authenticated ? "unconfirmed" : service === "gemini" && result.reason ? "guest" : "authenticated";
+      auth = !result.authenticated
+        ? result.signedOut || saysSignedOut(service, result.reason) ? "signed-out" : "unconfirmed"
+        : service === "gemini" && result.reason ? "guest" : "authenticated";
       if (service === "qwen" && !result.authenticated && !diag.alive) {
         // Qwen reports connection failures as an auth result too.
         chrome = (await getBrokerDiagnostics(paths.account, opts.cdp)).alive ? "running" : "unreachable";
@@ -73,7 +85,8 @@ export async function status(service: HarnessProvider | undefined, opts: StatusO
     return;
   }
   for (const row of rows) {
-    const auth = row.auth === "saved" ? "saved sign-in, not checked" : row.auth === "unknown" ? "no saved sign-in detected" : row.auth;
+    const auth = row.auth === "saved" ? "saved sign-in, not checked" : row.auth === "unknown" ? "no saved sign-in detected"
+      : row.auth === "signed-out" ? "signed out" : row.auth;
     console.log(pc.bold(`${serviceName(row.service)} · ${row.account}`));
     console.log(`  ${row.auth === "authenticated" ? pc.green(auth) : pc.yellow(auth)} · Chrome ${row.chrome} · ${row.models.count} models (${row.models.fresh ? "fresh" : "fallback/stale"})`);
     if (row.next) console.log(`  ${row.next}`);
@@ -84,7 +97,10 @@ export async function status(service: HarnessProvider | undefined, opts: StatusO
   console.log(`\nChrome: ${opts.cdp ? "external CDP" : first.executable ?? "not found, set CHATRIG_CHROME_PATH"} · Login: ${first.login}`);
   if (missing.length) console.log(pc.yellow(`Missing ${missing.join(", ")}. On Debian or Ubuntu run: sudo apt install xvfb x11vnc`));
   if (!service) {
-    const launcher = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", cliName());
+    // The built file is in dist/, the source of a dev run in src/cli/.
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const built = path.resolve(here, "..", "bin", cliName());
+    const launcher = fs.existsSync(built) ? built : path.resolve(here, "..", "..", "bin", cliName());
     console.log(`T3 Code · Local ACP command: ${launcher} acp`);
   }
 }

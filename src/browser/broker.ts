@@ -207,6 +207,39 @@ export function isHarnessChrome(pid: number, profileDir: string): boolean {
 }
 
 /**
+ * Whether the browser answering at a saved endpoint runs on this profile. Chrome writes its port and browser id to
+ * DevToolsActivePort; this covers a Chrome whose recorded pid was a launcher that has exited.
+ */
+async function answersForProfile(state: BrowserState, profileDir: string): Promise<boolean> {
+  try {
+    const [port, browserPath = ""] = fs.readFileSync(path.join(profileDir, "DevToolsActivePort"), "utf8").split("\n");
+    const res = await fetch(`${state.cdpUrl.replace(/\/+$/, "")}/json/version`, { signal: AbortSignal.timeout(1500) });
+    const { webSocketDebuggerUrl } = (await res.json()) as { webSocketDebuggerUrl?: string };
+    return Number(port) === state.port && browserPath.trim() !== "" && Boolean(webSocketDebuggerUrl?.endsWith(browserPath.trim()));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Waits for a Chrome that was told to stop: a launch on its profile would hand itself to the dying process and exit.
+ * One that hangs is killed.
+ */
+async function waitForExit(pid: number, profileDir: string): Promise<void> {
+  const killAt = Date.now() + 5_000;
+  while (isHarnessChrome(pid, profileDir) && Date.now() < killAt + 2_000) {
+    if (Date.now() >= killAt) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        return;
+      }
+    }
+    await sleep(100);
+  }
+}
+
+/**
  * Stops the harness Chrome of the current service when it runs with a window.
  * `chatrig login` calls it for a web chat that runs headless: otherwise later
  * requests would connect to the sign-in window and keep it until Chrome idles
@@ -429,7 +462,14 @@ export async function acquireBrowser(opts?: {
     display?.signal.throwIfAborted();
     const existing = readSavedBrowserState(account);
     const wantsVisibleWindow = opts?.headless === false;
-    if (existing && (await probeCdpEndpoint(existing.cdpUrl, 1500))) {
+    const profileDir = getHarnessPaths(account).chromeProfileDir;
+    const ours = Boolean(existing?.pid) && isHarnessChrome(existing!.pid!, profileDir);
+    let alive = Boolean(existing) && (await probeCdpEndpoint(existing!.cdpUrl, 1500));
+    // Slow is not dead: our own Chrome gets longer before it is stopped.
+    if (!alive && ours) alive = await probeCdpEndpoint(existing!.cdpUrl, 5_000);
+    // The port of a Chrome that is gone may now be another profile's, signed in as someone else.
+    if (alive && existing!.pid && !ours && !(await answersForProfile(existing!, profileDir))) alive = false;
+    if (existing && alive) {
       if (display && (!display.chrome || existing.pid !== display.chrome.pid) && (existing.headless !== true || !existing.pid)) {
         throw new BrowserUnavailableError("This profile already has a Chrome window. Close it before remote login or use --account <name>.");
       }
@@ -451,6 +491,7 @@ export async function acquireBrowser(opts?: {
           }
           await sleep(150);
         }
+        await waitForExit(existing.pid, profileDir);
       } else {
         await ensureCdpPageTarget(existing.cdpUrl, opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`);
         const browser = await chromium.connectOverCDP(existing.cdpUrl);
@@ -464,6 +505,15 @@ export async function acquireBrowser(opts?: {
           },
         };
       }
+    } else if (ours) {
+      // Running but not answering: hung, or still shutting down.
+      display?.signal.throwIfAborted();
+      try {
+        process.kill(existing!.pid!, "SIGTERM");
+      } catch {
+        // gone meanwhile
+      }
+      await waitForExit(existing!.pid!, profileDir);
     }
 
     const paths = ensureHarnessDirs(account);
@@ -505,6 +555,19 @@ export async function acquireBrowser(opts?: {
       fs.closeSync(logFd);
     }
 
+    // Recorded before Chrome is ready: an interrupted launch (Ctrl+C) leaves a detached Chrome that the next one
+    // must know of.
+    if (launched?.pid) {
+      writeSavedBrowserState({
+        cdpUrl,
+        port,
+        pid: launched.pid,
+        headless,
+        userDataDir: paths.chromeProfileDir,
+        createdAt: new Date().toISOString(),
+      }, account);
+    }
+
     try {
       const deadline = Date.now() + 15_000;
       let ready = false;
@@ -525,17 +588,9 @@ export async function acquireBrowser(opts?: {
       }
     } catch (err) {
       await stopUnreadyChrome(launched);
+      fs.rmSync(paths.browserStatePath, { force: true });
       throw err;
     }
-
-    writeSavedBrowserState({
-      cdpUrl,
-      port,
-      pid: launched?.pid,
-      headless,
-      userDataDir: paths.chromeProfileDir,
-      createdAt: new Date().toISOString(),
-    }, account);
 
     await ensureCdpPageTarget(cdpUrl, opts?.initialUrl ?? `${DEFAULT_QWEN_ORIGIN}/`);
     const browser = await chromium.connectOverCDP(cdpUrl);

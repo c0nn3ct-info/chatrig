@@ -35,6 +35,27 @@ export interface QwenBilling {
 }
 
 const MAX_LEDGER_BYTES = 20 * 1024 * 1024;
+const STALE_LOCK_MS = 60_000;
+
+const isFull = (file: string) => (fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) > MAX_LEDGER_BYTES;
+
+/** Moves a full ledger aside, one process at a time, so a second one does not move the new file over the old. */
+function rotate(file: string): void {
+  const lock = `${file}.lock`;
+  try {
+    fs.closeSync(fs.openSync(lock, "wx", 0o600));
+  } catch {
+    // Another process is rotating. A lock left by one that died is removed, for the next request.
+    if (Date.now() - (fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > STALE_LOCK_MS) fs.rmSync(lock, { force: true });
+    return;
+  }
+  try {
+    // Looked at again: it may have been moved since.
+    if (isFull(file)) fs.renameSync(file, `${file}.1`);
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
+}
 
 export function emptyTotals(): UsageTotals {
   return { requests: 0, input: 0, output: 0, cached: 0, reasoning: 0 };
@@ -60,9 +81,7 @@ export class UsageLedger {
     };
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-      if ((fs.statSync(this.file, { throwIfNoEntry: false })?.size ?? 0) > MAX_LEDGER_BYTES) {
-        fs.renameSync(this.file, `${this.file}.1`);
-      }
+      if (isFull(this.file)) rotate(this.file);
       fs.appendFileSync(this.file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
     } catch {
       // Statistics must never break a turn.
@@ -118,8 +137,12 @@ function money(minor: number, currency: string): string {
 /** Billing period start: one plan unit before the renewal date. */
 function periodStart(renewsAt: number, unit = "MONTH"): number {
   const d = new Date(renewsAt);
+  const date = d.getDate();
+  d.setDate(1);
   if (unit === "YEAR") d.setFullYear(d.getFullYear() - 1);
   else d.setMonth(d.getMonth() - 1);
+  // A month without the renewal's day (31 March, then February) starts the period on its last day.
+  d.setDate(Math.min(date, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()));
   return d.getTime();
 }
 
@@ -172,7 +195,7 @@ export function formatUsageReport(opts: {
     const start = periodStart(plan.renewsAt, plan.unit);
     const inPeriod = opts.records.filter((r) => r.ts >= start).length;
     if (inPeriod > 0) {
-      lines.push(`Billing period since ${day(start)}: ${inPeriod} requests from this machine, about ${money(plan.price / inPeriod, plan.currency)} per request`);
+      lines.push(`Billing period since ${day(start)}: ${inPeriod} request${inPeriod === 1 ? "" : "s"} from this machine, about ${money(plan.price / inPeriod, plan.currency)} per request`);
     }
   }
 

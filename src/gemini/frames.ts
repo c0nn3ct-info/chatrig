@@ -392,14 +392,17 @@ const CANNED_REPLIES = [
   "something went wrong",
 ];
 
+/** A reply as it is compared with the stock ones; Gemini writes both apostrophes. */
+const cannedForm = (reply: string) => reply.trim().toLowerCase().replace(/\u2019/g, "'");
+
 /** Whether a short reply is one of Gemini's stock refusals or error notes. */
 export function isCannedReply(reply: string): boolean {
-  const trimmed = reply.trim().toLowerCase();
+  const trimmed = cannedForm(reply);
   return trimmed.length < 200 && CANNED_REPLIES.some((start) => trimmed.startsWith(start));
 }
 
 /** Whether a reply still being written may turn out to be a stock refusal. */
 export function couldBeCannedReply(reply: string): boolean {
-  const trimmed = reply.trim().toLowerCase();
+  const trimmed = cannedForm(reply);
   return trimmed.length < 200 && CANNED_REPLIES.some((start) => start.startsWith(trimmed) || trimmed.startsWith(start));
 }

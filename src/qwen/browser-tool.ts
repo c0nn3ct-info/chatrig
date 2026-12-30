@@ -46,7 +46,10 @@ export class BrowserTabRegistry {
     if (targetId) all[key] = targetId;
     else delete all[key];
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify(all), { mode: 0o600 });
+    // Replaced in one step: another process reading half a file would save it without the other sessions' tabs.
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(all), { mode: 0o600 });
+    fs.renameSync(tmp, this.file);
   }
 }
 
@@ -97,12 +100,14 @@ async function snapshot(page: Page): Promise<string> {
       n += 1;
       el.setAttribute("data-qwen-ref", String(n));
       const h = el as HTMLElement & { value?: string; type?: string; placeholder?: string; checked?: boolean; disabled?: boolean };
-      const name = (el.getAttribute("aria-label") || h.innerText || h.placeholder || el.getAttribute("title") || h.value || "")
+      // The snapshot goes to the web chat: a password, typed or filled in by Chrome, does not.
+      const value = h.type === "password" && h.value ? "(hidden)" : h.value ?? "";
+      const name = (el.getAttribute("aria-label") || h.innerText || h.placeholder || el.getAttribute("title") || value || "")
         .replace(/\s+/g, " ").trim().slice(0, 80);
       const role = el.getAttribute("role") || el.tagName.toLowerCase();
       const extra = [
         h.type && el.tagName !== "BUTTON" ? `type=${h.type}` : "",
-        el.tagName === "INPUT" || el.tagName === "TEXTAREA" ? `value="${(h.value ?? "").slice(0, 60)}"` : "",
+        el.tagName === "INPUT" || el.tagName === "TEXTAREA" ? `value="${value.slice(0, 60)}"` : "",
         h.checked ? "checked" : "",
         h.disabled ? "disabled" : "",
         el.tagName === "A" ? `href=${el.getAttribute("href")}` : "",
@@ -152,14 +157,14 @@ export async function runBrowserAction(
     await page?.close().catch(() => {});
     return { url: "", title: "", text: "Closed the test browser tab." };
   }
+  const url = typeof args.url === "string" ? args.url.trim() : "";
+  if (action === "open" && !/^https?:\/\//i.test(url)) throw new Error("open needs an http(s) url.");
   const page = await getTab(action === "open");
   if (!page) throw new Error("No test browser tab yet. Start with action open and a url.");
   watchConsole(page);
   const timeout = 15_000;
   switch (action) {
     case "open": {
-      const url = typeof args.url === "string" ? args.url.trim() : "";
-      if (!/^https?:\/\//i.test(url)) throw new Error("open needs an http(s) url.");
       consoleLogs.get(page)?.splice(0);
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
       await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});

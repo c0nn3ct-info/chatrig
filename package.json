@@ -49,7 +49,7 @@
     "build": "tsup src/cli.ts --format esm --platform node --target node22 --sourcemap --clean",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "dev": "node --experimental-strip-types src/cli.ts"
+    "dev": "node --experimental-transform-types --import ./scripts/dev-loader.mjs src/cli.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.1",

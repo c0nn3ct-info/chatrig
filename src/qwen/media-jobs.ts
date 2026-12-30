@@ -23,7 +23,14 @@ export class QwenMediaJobStore {
     }
     return entries
       .filter((name) => /^[a-f0-9]{64}\.json$/.test(name))
-      .flatMap((name) => this.read(path.join(this.directory, name)) ?? [])
+      .flatMap((name) => {
+        // One damaged record must not hide the others.
+        try {
+          return this.read(path.join(this.directory, name)) ?? [];
+        } catch {
+          return [];
+        }
+      })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 

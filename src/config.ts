@@ -22,7 +22,9 @@ const PERMISSION_MODE_ALIASES: Record<string, AgentPermissionMode> = {
 
 /** Accepts canonical mode ids and the short names other agents use (ask, yolo, auto-edit). */
 export function normalizePermissionMode(raw: string): AgentPermissionMode | undefined {
-  return PERMISSION_MODE_ALIASES[raw.trim().toLowerCase()];
+  const name = raw.trim().toLowerCase();
+  // Not a property every object has, such as "constructor".
+  return Object.hasOwn(PERMISSION_MODE_ALIASES, name) ? PERMISSION_MODE_ALIASES[name] : undefined;
 }
 
 export interface QwenModelInfo {

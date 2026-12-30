@@ -127,7 +127,7 @@ export function formatLimits(limits: QwenUsageLimits): string {
     lines.push(`Agent / research credits: ${limits.agent.remainingPercent}% left${limits.agent.resetAt ? `, reset ${formatTime(limits.agent.resetAt)}` : ""}${exhausted}`);
   }
   if (limits.errors.length) lines.push(`Not available: ${limits.errors.join("; ")}`);
-  return lines.join("\n") || "Qwen Web returned no limit information.";
+  return lines.join("\n") || "No limit information was returned.";
 }
 
 // ---- Limits cache and T3 Code quota source ----
@@ -148,10 +148,17 @@ export function limitsCachePath(account?: string): string {
 }
 
 export function saveLimitsCache(limits: QwenUsageLimits, now = Date.now(), account?: string): void {
+  writeLimitsCache({ fetchedAt: now, limits }, account);
+}
+
+/** Replaced in one step: a reader in another process must not take half a file for no cache at all. */
+function writeLimitsCache(cache: LimitsCache, account?: string): void {
   try {
     const file = limitsCachePath(account);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify({ fetchedAt: now, limits } satisfies LimitsCache), { mode: 0o600 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(cache), { mode: 0o600 });
+    fs.renameSync(tmp, file);
   } catch {
     // the cache is best effort
   }
@@ -163,13 +170,7 @@ export function saveLimitsCache(limits: QwenUsageLimits, now = Date.now(), accou
  */
 export function markSignedOut(account?: string, now = Date.now()): void {
   const cache = readLimitsCache(account) ?? { fetchedAt: 0, limits: { pools: [], errors: [] } };
-  try {
-    const file = limitsCachePath(account);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, JSON.stringify({ ...cache, signedOutAt: now } satisfies LimitsCache), { mode: 0o600 });
-  } catch {
-    // the cache is best effort
-  }
+  writeLimitsCache({ ...cache, signedOutAt: now }, account);
 }
 
 /** Drops the signed-out mark once the service has answered as signed in. */
@@ -177,11 +178,7 @@ export function clearSignedOut(account?: string): void {
   const cache = readLimitsCache(account);
   if (!cache?.signedOutAt) return;
   const { signedOutAt: _gone, ...rest } = cache;
-  try {
-    fs.writeFileSync(limitsCachePath(account), JSON.stringify(rest satisfies LimitsCache), { mode: 0o600 });
-  } catch {
-    // the cache is best effort
-  }
+  writeLimitsCache(rest, account);
 }
 
 export function readLimitsCache(account?: string): LimitsCache | undefined {
@@ -283,24 +280,29 @@ export function toT3Quota(limits: QwenUsageLimits, opts: {
   for (const pool of pools) {
     if (pool.total > 0) {
       if (pool.code === "task_assistant") agentPool = true;
+      // A window that renewed after it was read (the cache of a Chrome since closed) is unused again.
+      const renewed = Boolean(pool.resetAt && pool.resetAt <= now);
+      const balance = renewed ? pool.total : pool.balance;
+      // ChatGPT's first window is not always 5 hours long (30 days on the Free plan): its own label says how long.
+      const otherLength = pool.code === "chatgpt_5h" && pool.label !== "5-hour usage";
+      const ownKind = pool.label === "30-day usage" ? "monthly" : pool.label === "Weekly usage" ? "weekly" : "other";
       push({
         id: `pool:${pool.code}`,
         // T3 has no daily kind: pools that renew within two days count as "other".
-        kind: (pool.label === "30-day usage" ? "monthly" : T3_POOL_KINDS[pool.code]) ?? (pool.resetAt && pool.resetAt - now > 2 * 86_400_000 ? "monthly" : "other"),
+        kind: (otherLength ? ownKind : T3_POOL_KINDS[pool.code]) ?? (pool.resetAt && pool.resetAt - now > 2 * 86_400_000 ? "monthly" : "other"),
         // ChatGPT and Claude percentage windows are pools of 100 and show no count.
-        // The Free plan's ChatGPT window is 30 days long, so its pool's own label is the right one.
-        label: pool.label === "30-day usage"
+        label: otherLength
           ? pool.label
           : pool.code.startsWith("chatgpt_") || (pool.code.startsWith("claude_") && pool.total === 100)
           ? T3_POOL_LABELS[pool.code] ?? pool.label
-          : `${T3_POOL_LABELS[pool.code] ?? pool.label} ${shortCount(pool.balance)}/${shortCount(pool.total)}`,
-        usedPercent: clampPercent(((pool.total - pool.balance) / pool.total) * 100),
-        resetsAt: iso(pool.resetAt),
+          : `${T3_POOL_LABELS[pool.code] ?? pool.label} ${shortCount(balance)}/${shortCount(pool.total)}`,
+        usedPercent: clampPercent(((pool.total - balance) / pool.total) * 100),
+        resetsAt: renewed ? undefined : iso(pool.resetAt),
       });
     }
     // A model's own limit matters once it is in use; untouched ones would only repeat "100% left".
     for (const m of pool.perModel) {
-      const active = m.usedPercent > 0 || Boolean(m.refreshAt && m.refreshAt > now);
+      const active = m.refreshAt ? m.refreshAt > now : m.usedPercent > 0;
       if (!active) continue;
       const weekly = m.scope.toUpperCase() === "WEEKLY";
       const name = opts.modelNames?.get(m.model) ?? m.model;

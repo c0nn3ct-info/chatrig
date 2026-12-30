@@ -74,6 +74,7 @@ import {
   type ClaudeModel,
   type EffortLevel,
 } from "./models.js";
+import { refusedTool, refusedToolNudge } from "../chatgpt/client-tools.js";
 import { appendCitationSources, ClaudeReplyStream, type ClaudeArtifact, type ClaudeReply } from "./stream.js";
 
 export { CLAUDE_DEFAULT_MODEL, CLAUDE_MODELS } from "./models.js";
@@ -93,6 +94,9 @@ export function claudeChatUrl(chatId: string): string {
 
 const visible = (list: string, test = "true") =>
   `[...${list}].find((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (${test}); })`;
+
+/** The composer's Research toggle button, as an in-page test of `el`. */
+const RESEARCH_TOGGLE = `/^(research|исследование)$/i.test((el.innerText || el.getAttribute('aria-label') || '').trim())`;
 
 const FIND = {
   composer: visible(
@@ -212,6 +216,8 @@ interface Lane {
   pointer: HumanPointer;
   busy: boolean;
   turn?: TurnState;
+  /** The temporary chat the tab shows, which has no address to open it by. */
+  showing?: string;
 }
 
 /**
@@ -269,7 +275,7 @@ export class ClaudeBackend implements ChatBackend {
     await acquired?.close();
   }
 
-  async renderPage(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number }> {
+  async renderPage(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number; urls?: string[] }> {
     const acquired = await this.ensureBrowser();
     const page = await this.newTab(acquired);
     const onAbort = () => void page.close().catch(() => {});
@@ -279,7 +285,10 @@ export class ClaudeBackend implements ChatBackend {
       await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {});
       signal?.throwIfAborted();
       const { title, text } = await page.evaluate(() => ({ title: document.title, text: document.body?.innerText ?? "" }));
-      return { title, text, status: response?.status() };
+      // Every address the page went through: its redirects, and where it is now.
+      const urls = [page.url()];
+      for (let request = response?.request(); request; request = request.redirectedFrom() ?? undefined) urls.push(request.url());
+      return { title, text, status: response?.status(), urls };
     } finally {
       signal?.removeEventListener("abort", onAbort);
       await page.close().catch(() => {});
@@ -501,17 +510,21 @@ export class ClaudeBackend implements ChatBackend {
     else lane.busy = false;
   }
 
+  /** A claude.ai page to read from. A tab typing a turn may navigate at any moment, so it is the last choice. */
   private async ensurePage(): Promise<Page> {
     touchBrowserActivity(Date.now(), this.account);
-    const mine = this.lanes.find((l) => !l.page.isClosed() && l.page.url().startsWith(`${CLAUDE_ORIGIN}/`));
-    if (mine) return mine.page;
-    const acquired = await this.ensureBrowser();
-    const any = acquired.browser
-      .contexts()[0]
-      ?.pages()
-      .find((p) => !p.isClosed() && p.url().startsWith(`${CLAUDE_ORIGIN}/`));
-    if (any) return any;
-    return (await this.openLane()).page;
+    const usable = (p: Page) => !p.isClosed() && p.url().startsWith(`${CLAUDE_ORIGIN}/`);
+    const idle = this.lanes.find((l) => !l.busy && usable(l.page));
+    if (idle) return idle.page;
+    const busy = new Set(this.lanes.map((l) => l.page));
+    const acquired = await this.ensureBrowser().catch((err) => {
+      if (this.lanes.some((l) => usable(l.page))) return undefined;
+      throw err;
+    });
+    const other = acquired?.browser.contexts()[0]?.pages().find((p) => !busy.has(p) && usable(p));
+    if (other) return other;
+    const mine = this.lanes.find((l) => usable(l.page));
+    return mine ? mine.page : (await this.openLane()).page;
   }
 
   // ---------- reply stream (network) ----------
@@ -613,6 +626,8 @@ export class ClaudeBackend implements ChatBackend {
     }
     turn.stream.end();
     turn.finished = true;
+    // A body that stops in the middle of the reply is a dropped one, not a short one.
+    if (turn.stream.cut()) turn.failure ??= "the reply stream ended before the reply was complete";
     turn.onUpdate();
   }
 
@@ -653,7 +668,7 @@ export class ClaudeBackend implements ChatBackend {
     }
     await this.checkNotGated(page);
 
-    const res = await page.evaluate(
+    const call = () => page.evaluate(
       async ({ origin, method: m, url, body: b }) => {
         if (location.origin !== origin || !url.startsWith("/api/")) throw new Error("Expected the Claude web app.");
         const cookie = (name: string) => {
@@ -678,6 +693,20 @@ export class ClaudeBackend implements ChatBackend {
       },
       { origin: CLAUDE_ORIGIN, method, url: apiPath, body },
     );
+    let res: Awaited<ReturnType<typeof call>>;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await call();
+        break;
+      } catch (err) {
+        // The page moved on while the call ran: a read is made again, a change may have gone through.
+        if (!/execution context was destroyed|navigat|context.*(destroyed|closed)|frame was detached/i.test((err as Error).message)) throw err;
+        if (method !== "GET") throw new WebChatError("Claude: the page moved on while the change was being made. It may have gone through: check before doing it again.");
+        if (attempt >= 3) throw err;
+        await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => {});
+        await sleep(500);
+      }
+    }
 
     if (res.status === 403 && /just a moment|performing security verification/i.test(res.text.slice(0, 600))) {
       throw new VerificationRequiredError(verificationMessage());
@@ -796,8 +825,10 @@ export class ClaudeBackend implements ChatBackend {
 
     const shownUuid = /\/chat\/([0-9a-f-]{36})/i.exec(page.url())?.[1]?.toLowerCase();
     const alreadyOnNew = isNew && !hasProject && !opts?.temporary && /\/new\/?(?:\?|$)/.test(page.url()) && !/incognito=true/.test(page.url());
-    const same = isNew ? alreadyOnNew : shownUuid === claudeUuid(chatId);
+    const temporary = lane.showing === chatId && /incognito=true/.test(page.url());
+    const same = temporary || (isNew ? alreadyOnNew : shownUuid === claudeUuid(chatId));
     if (!same) {
+      lane.showing = undefined;
       await page.goto(target, { waitUntil: "domcontentloaded", timeout: 45_000 });
     }
     await this.checkNotGated(page);
@@ -812,7 +843,7 @@ export class ClaudeBackend implements ChatBackend {
     await waitForFinder(page, FIND.picker, 8_000);
     await sleep(300);
     await this.dismissDialogs(lane);
-    if (!isNew && !/\/chat\/[0-9a-f-]{36}/i.test(page.url())) {
+    if (!temporary && !isNew && !/\/chat\/[0-9a-f-]{36}/i.test(page.url())) {
       throw new WebChatError(`Claude chat ${chatId} was not found (redirected to ${page.url()}).`);
     }
   }
@@ -833,7 +864,10 @@ export class ClaudeBackend implements ChatBackend {
       const e = effortMatch[1].toLowerCase();
       effort = e === "extra" ? "xhigh" : (e as EffortLevel);
     }
-    return { model: claudeModelId(label), effort };
+    // The button may say more than the model ("Extended thinking"): the family and version name it. A label without
+    // one is not taken for the default model, which would then not be picked.
+    const named = /\b(sonnet|opus|haiku|fable)\s+(\d+(?:\.\d+)?)/i.exec(label);
+    return { model: named ? claudeModelId(`${named[1]} ${named[2]}`) : undefined, effort };
   }
 
   private async selectModel(lane: Lane, model: ClaudeModel, effort: EffortLevel): Promise<void> {
@@ -855,16 +889,26 @@ export class ClaudeBackend implements ChatBackend {
       await sleep(250);
     };
 
+    // A submenu by its English name; on a UI in another language, each of the menu's submenus until it shows `target`.
+    const openSubmenu = async (item: string, name: string, target: string): Promise<boolean> => {
+      if (await waitForFinder(page, item, 1_500)) {
+        await pointer.click(item, name);
+        return waitForFinder(page, target, 2_500);
+      }
+      for (let i = 0; i < 4; i++) {
+        const nth = `[...document.querySelectorAll('[role="menuitem"][aria-haspopup]')].filter(el => el.getBoundingClientRect().width > 0)[${i}]`;
+        if (!(await page.evaluate(`!!(${nth})`).catch(() => false))) break;
+        await pointer.click(nth, name);
+        if (await waitForFinder(page, target, 1_000)) return true;
+      }
+      return false;
+    };
+
     try {
       if (before.model !== model.id) {
         await openPicker();
         let rowFinder = modelRow(model.id);
-        if (!(await waitForFinder(page, rowFinder, 400))) {
-          if (await waitForFinder(page, moreModelsItem, 1_500)) {
-            await pointer.click(moreModelsItem, "More models");
-            await sleep(350);
-          }
-        }
+        if (!(await waitForFinder(page, rowFinder, 400))) await openSubmenu(moreModelsItem, "More models", rowFinder);
         if (!(await waitForFinder(page, rowFinder, 2_500))) {
           throw new WebChatError(`Claude: model ${model.name} (${model.id}) is not listed in this account's picker.`);
         }
@@ -891,13 +935,10 @@ export class ClaudeBackend implements ChatBackend {
       const mid = await this.pickerState(page);
       if (mid.effort !== effort) {
         await openPicker();
-        if (await waitForFinder(page, effortItem, 1_500)) {
-          await pointer.click(effortItem, "Effort");
-          const targetRadio = effortRadio(effort);
-          if (await waitForFinder(page, targetRadio, 2_500)) {
-            await pointer.click(targetRadio, `Effort ${effort}`);
-            await sleep(350);
-          }
+        const targetRadio = effortRadio(effort);
+        if (await openSubmenu(effortItem, "Effort", targetRadio)) {
+          await pointer.click(targetRadio, `Effort ${effort}`);
+          await sleep(350);
         }
       }
     } finally {
@@ -917,7 +958,7 @@ export class ClaudeBackend implements ChatBackend {
     await pointer.click(FIND.attach, "the tools menu");
     await sleep(300);
     try {
-      const searchBox = visible(`document.querySelectorAll('[data-testid="add-menu-web-search"], [role="menuitemcheckbox"]')`, `/web search/i.test(el.innerText || '')`);
+      const searchBox = visible(`document.querySelectorAll('[data-testid="add-menu-web-search"], [role="menuitemcheckbox"]')`, `el.getAttribute('data-testid') === 'add-menu-web-search' || /web search/i.test(el.innerText || '')`);
       if (!(await waitForFinder(page, searchBox, 2_500))) throw new WebChatError("Claude: Web search is unavailable on this account.");
       const checked = await page.evaluate(`(${searchBox})?.getAttribute('aria-checked') === 'true'`).catch(() => false);
       if (!checked) {
@@ -931,10 +972,7 @@ export class ClaudeBackend implements ChatBackend {
 
     if (webTool === "research") {
       // On plans with the Research toggle button in the composer bar, turn it on if currently off.
-      const researchToggle = visible(
-        `document.querySelectorAll('button')`,
-        `/^research$/i.test((el.innerText || el.getAttribute('aria-label') || '').trim())`,
-      );
+      const researchToggle = visible(`document.querySelectorAll('button')`, RESEARCH_TOGGLE);
       if (!(await waitForFinder(page, researchToggle, 2_500))) throw new WebChatError("Claude: Research is unavailable on this account.");
       const pressed = await page.evaluate(`(() => { const b = ${researchToggle}; return b?.getAttribute('aria-pressed') === 'true' || b?.getAttribute('data-state') === 'on'; })()`);
       if (!pressed) {
@@ -942,6 +980,14 @@ export class ClaudeBackend implements ChatBackend {
         await sleep(250);
       }
     }
+  }
+
+  /** Switches Research off: the composer keeps it on for later messages. */
+  private async releaseResearch(lane: Lane): Promise<void> {
+    const pressed = visible(`document.querySelectorAll('button')`, `${RESEARCH_TOGGLE} && (el.getAttribute('aria-pressed') === 'true' || el.getAttribute('data-state') === 'on')`);
+    if (!(await lane.page.evaluate(`!!(${pressed})`).catch(() => false))) return;
+    await lane.pointer.click(pressed, "Research");
+    await sleep(250);
   }
 
   private async clearComposer(lane: Lane): Promise<void> {
@@ -969,7 +1015,7 @@ export class ClaudeBackend implements ChatBackend {
     for (let i = 0; i < 10; i++) {
       const removeBtn = visible(
         `document.querySelectorAll('button')`,
-        `/^(remove|delete|удалить)\\b/i.test(el.getAttribute('aria-label') || '') && !!el.closest('fieldset, form, [data-testid="file-thumbnail"], main')`,
+        `/^(remove|delete|удалить)(?![a-zа-яё])/i.test(el.getAttribute('aria-label') || '') && !!el.closest('fieldset, form, [data-testid="file-thumbnail"], main')`,
       );
       if (!(await page.evaluate(`!!(${removeBtn})`).catch(() => false))) break;
       await lane.pointer.click(removeBtn, "Remove attachment").catch(() => {});
@@ -1036,9 +1082,12 @@ export class ClaudeBackend implements ChatBackend {
     await sleep(200 + Math.random() * 250);
     const taken = async () => Boolean(turn.requestId) || Boolean(await page.evaluate(`(() => { const c = ${FIND.composer}; return !c || !(c.innerText || '').trim() || !!(${FIND.stop}); })()`).catch(() => false));
     let left = false;
+    let ready = true;
     for (let attempt = 0; attempt < 3 && !left; attempt++) {
-      if (attempt < 2) await lane.pointer.click(FIND.send, "the send button");
-      else {
+      // A button gone or disabled after a click means the page is busy sending: nothing more is pressed.
+      ready = attempt === 0 || Boolean(await page.evaluate(`!!(${FIND.send})`).catch(() => false));
+      if (ready && attempt < 2) await lane.pointer.click(FIND.send, "the send button");
+      else if (ready) {
         await lane.pointer.click(FIND.composer, "the prompt box");
         await page.keyboard.press("Enter");
       }
@@ -1049,12 +1098,16 @@ export class ClaudeBackend implements ChatBackend {
         left = await taken();
       }
     }
-    if (!left) throw new WebChatError("Claude did not send the message (it remained in the prompt box).");
+    if (!left && ready) throw new WebChatError("Claude did not send the message (it remained in the prompt box).");
     // The composer has emptied, so the page is sending it: another click would find no button. A cancel is left to
     // the reply's reader, which presses stop.
     const deadline = Date.now() + SENDING_MS;
     while (!turn.requestId && !signal?.aborted) {
-      if (Date.now() >= deadline) throw new WebChatError("Claude took the message but had not sent it after two minutes. Look in the chat before sending it again.");
+      if (Date.now() >= deadline) {
+        // A click that did nothing can leave the button disabled: the text is then still there.
+        if (!left && (await this.composerText(page)).trim()) throw new WebChatError("Claude did not send the message (it remained in the prompt box).");
+        throw new WebChatError("Claude took the message but had not sent it after two minutes. Look in the chat before sending it again.");
+      }
       await sleep(200);
     }
   }
@@ -1126,7 +1179,8 @@ export class ClaudeBackend implements ChatBackend {
     try {
       const bootstrap = await this.rawApi("GET", "/api/bootstrap");
       const planType = readLimitsCache(this.account)?.limits.plan?.type;
-      const models = claudeModelInfos(parseClaudeModels(bootstrap), planType);
+      const orgId = this.cachedOrg?.id ?? (await this.activeOrg().then((o) => o.id, () => undefined));
+      const models = claudeModelInfos(parseClaudeModels(bootstrap, orgId), planType);
       writeCachedModelsSync(models, this.account);
       return models;
     } catch (err) {
@@ -1205,6 +1259,7 @@ export class ClaudeBackend implements ChatBackend {
     await this.openChat(lane, params.chatId, { temporary: params.temporary });
     await this.clearComposer(lane);
     await this.selectModel(lane, model, effort);
+    if (webTool !== "research") await this.releaseResearch(lane);
     if (webTool) await this.configureWebTool(lane, webTool);
     signal?.throwIfAborted();
 
@@ -1236,6 +1291,8 @@ export class ClaudeBackend implements ChatBackend {
         longTurn ? LONG_STALL_MS : STALL_MS,
       );
       this.checkModel(turn, model, effort, callbacks);
+      // A temporary chat cannot be opened by its address: the tab that has it keeps it.
+      if (params.temporary && result.chatId) lane.showing = result.chatId;
       if (result.aborted) return result;
 
       const reply = turn.stream.reply();
@@ -1252,6 +1309,8 @@ export class ClaudeBackend implements ChatBackend {
         isClaudeChat(result.chatId)
       ) {
         callbacks.onNotice?.(`Claude used its own web tools (${reply.nativeTools.join(", ")}) instead of the harness's; asking it again.`);
+        // What streamed already stays apart from the next reply.
+        if (result.answer) callbacks.onTextDelta?.("\n\n");
         lane.turn = undefined;
         const retry: ClaudeTurnParams = {
           ...params,
@@ -1260,6 +1319,17 @@ export class ClaudeBackend implements ChatBackend {
           files: undefined,
           nudged: true,
         };
+        return await this.sendAndCollect(lane, retry, callbacks, signal);
+      }
+
+      // A reply that only says it cannot use one of the client's tools: ask once more for the call.
+      const refused = !webTool && !(params as ClaudeTurnParams).nudged && result.chatId && isClaudeChat(result.chatId)
+        ? refusedTool(params.content, result.answer) : undefined;
+      if (refused) {
+        callbacks.onNotice?.(`Claude said it cannot use ${refused}; asking it again.`);
+        callbacks.onTextDelta?.("\n\n");
+        lane.turn = undefined;
+        const retry: ClaudeTurnParams = { ...params, chatId: result.chatId, content: refusedToolNudge(refused), files: undefined, nudged: true };
         return await this.sendAndCollect(lane, retry, callbacks, signal);
       }
 
@@ -1353,9 +1423,12 @@ export class ClaudeBackend implements ChatBackend {
         }
         // Cloudflare can replace the chat page with its check mid-reply; the stream then goes quiet.
         if (CHALLENGE_PAGE.test(page.url())) throw new VerificationRequiredError(verificationMessage());
+        // The windows a limit reports are kept also when it fails the turn.
+        const errored = Boolean(reply.error) && ((!reply.text && !reply.artifacts.length && !reply.wiggleFiles.length) || reply.failed);
+        if ((turn.failure || errored) && reply.messageLimit) this.recordMessageLimit(reply.messageLimit);
         if (turn.failure) throw await this.failure(turn.failure, turn.status, params.model, turn.conversationUuid, reply.errorType);
         // Part of a reply before an error event is not an answer; what streamed stays on screen.
-        if (reply.error && (!reply.text || reply.failed)) throw replyFailed(await this.failure(reply.error, turn.status, params.model, turn.conversationUuid, reply.errorType));
+        if (errored) throw replyFailed(await this.failure(reply.error!, turn.status, params.model, turn.conversationUuid, reply.errorType));
         if (reply.done || turn.finished) break;
 
         const quiet = Date.now() - turn.lastDataAt;
@@ -1434,6 +1507,8 @@ export class ClaudeBackend implements ChatBackend {
     }
     const before = sizes[chatId] ?? (previousChatId ? sizes[previousChatId] ?? 0 : 0);
     const total = before + sent.length + answer.length;
+    // Set anew, so the chats used last are the ones kept.
+    delete sizes[chatId];
     sizes[chatId] = total;
     if (previousChatId && previousChatId !== chatId) delete sizes[previousChatId];
     const entries = Object.entries(sizes);
@@ -1495,7 +1570,8 @@ export class ClaudeBackend implements ChatBackend {
 
   private async limitError(model?: string): Promise<WebChatError | undefined> {
     const cached = readLimitsCache(this.account)?.limits;
-    const cachedReason = cached && claudeLimitReached(cached, model);
+    // A used-up window of the cache counts while it has a time to run out; without one it is read again.
+    const cachedReason = cached && claudeLimitReached({ ...cached, pools: cached.pools.filter((p) => p.resetAt) }, model);
     if (cachedReason) return new WebChatError(`${LIMIT_REACHED_PREFIX} ${cachedReason}`);
     const limits = await this.getUsageLimits().catch(() => undefined);
     const reason = limits && claudeLimitReached(limits, model);
@@ -1564,7 +1640,12 @@ export class ClaudeBackend implements ChatBackend {
   async unshareChat(chatId: string, signal?: AbortSignal): Promise<boolean> {
     const uuid = claudeUuid(chatId);
     if (!CLAUDE_UUID.test(uuid)) throw new WebChatError(`Not a Claude chat id: ${chatId}.`);
-    const shares = await this.orgApi<unknown>("GET", "shares", undefined, signal).catch(() => []);
+    // 404 says there is no such list or snapshot; any other failure says nothing about the link.
+    const missing = (err: unknown) => {
+      if ((err as { status?: number }).status !== 404) throw err;
+      return undefined;
+    };
+    const shares = await this.orgApi<unknown>("GET", "shares", undefined, signal).catch(missing);
     const list = Array.isArray(shares)
       ? shares
       : Array.isArray((shares as { data?: unknown[] } | undefined)?.data)
@@ -1575,9 +1656,10 @@ export class ClaudeBackend implements ChatBackend {
       return (o.conversation_uuid ?? o.chat_conversation_uuid) === uuid && typeof o.uuid === "string";
     }) as Array<{ uuid: string }>;
     if (matching.length === 0) {
-      const latest = await this.orgApi<Record<string, unknown>>("GET", `chat_conversations/${uuid}/latest`, undefined, signal).catch(() => undefined);
+      const latest = await this.orgApi<Record<string, unknown>>("GET", `chat_conversations/${uuid}/latest`, undefined, signal).catch(missing);
       const snapUuid = String((latest?.snapshot as Record<string, unknown> | undefined)?.uuid ?? latest?.uuid ?? "");
-      if (CLAUDE_UUID.test(snapUuid)) matching.push({ uuid: snapUuid });
+      // The chat's own id there is the conversation, not a snapshot of it.
+      if (CLAUDE_UUID.test(snapUuid) && snapUuid.toLowerCase() !== uuid) matching.push({ uuid: snapUuid });
     }
     for (const item of matching) {
       await this.orgApi("DELETE", `share/${item.uuid}`, undefined, signal);
@@ -1597,10 +1679,11 @@ export class ClaudeBackend implements ChatBackend {
     }
   }
 
-  /** Latest generated wiggle files and inline/tool artifacts of a conversation. */
+  /** The wiggle files and inline/tool artifacts a conversation's latest reply made. */
   async chatOutputs(
     chatId: string,
     signal?: AbortSignal,
+    opts?: { recent?: boolean },
   ): Promise<{ text: string; wiggleFiles: string[]; artifacts: ClaudeArtifact[] }> {
     const uuid = claudeUuid(chatId);
     if (!CLAUDE_UUID.test(uuid)) throw new WebChatError(`Not a Claude chat id: ${chatId}.`);
@@ -1610,7 +1693,8 @@ export class ClaudeBackend implements ChatBackend {
       undefined,
       signal,
     );
-    return latestClaudeOutputs(conv);
+    // The last turn's; asked for recent files, the newest of the last few that made any.
+    return latestClaudeOutputs(conv, opts?.recent ? 6 : 1);
   }
 
   // ---------- projects and knowledge docs ----------
@@ -1648,7 +1732,10 @@ export class ClaudeBackend implements ChatBackend {
       const id = String(res?.uuid ?? parseProject(res)?.id ?? "").toLowerCase();
       if (!CLAUDE_UUID.test(id)) throw new WebChatError("Claude did not create the project.");
       if (instruction?.trim()) {
-        await this.orgApi("PUT", `projects/${id}`, { name, description: "", prompt_template: instruction }, signal);
+        await this.orgApi("PUT", `projects/${id}`, { name, description: "", prompt_template: instruction }, signal).catch((err) => {
+          // The project exists by now: its id is not to be lost, or it would be made again.
+          throw new WebChatError(`Claude created the project ${id} but did not set its instructions (${(err as Error).message}). Set them on that project.`);
+        });
       }
       return id;
     },
@@ -1679,7 +1766,11 @@ export class ClaudeBackend implements ChatBackend {
         `projects/${pid}/conversations_v2?limit=${limit}&offset=${offset}`,
         undefined,
         signal,
-      ).catch(() => (page === 1 ? this.orgApi("GET", `projects/${pid}/conversations`, undefined, signal) : { data: [] }));
+      ).catch((err) => {
+        // Only an organization without the paged list answers 404: any other failure is not an empty project.
+        if ((err as { status?: number }).status !== 404) throw err;
+        return page === 1 ? this.orgApi("GET", `projects/${pid}/conversations`, undefined, signal) : { data: [] };
+      });
       return parseChatList(res).chats.map((c) => ({ ...c, projectId: pid }));
     },
   };

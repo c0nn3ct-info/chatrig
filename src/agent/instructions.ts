@@ -49,33 +49,49 @@ function searchDirectories(cwd: string): string[] {
   return dirs;
 }
 
+/**
+ * A project's instruction file may be a link to a shared text file anywhere, but not to another kind of file outside
+ * the project: a cloned repository could link AGENTS.md to a key or credentials, which would then be sent to the chat.
+ */
+function leaksOutside(file: string, real: string, root: string): boolean {
+  if (!fs.lstatSync(file).isSymbolicLink() || /\.(md|markdown|txt)$/i.test(real)) return false;
+  const rel = path.relative(fs.realpathSync(root), real);
+  return rel.startsWith("..") || path.isAbsolute(rel);
+}
+
 export function loadInstructionFiles(cwd: string): InstructionFile[] {
+  const directories = searchDirectories(cwd);
+  const shared = globalInstructionFiles();
   const candidates = [
-    ...globalInstructionFiles(),
-    ...searchDirectories(cwd).flatMap((dir) => instructionFileNames().map((name) => path.join(dir, name))),
+    ...shared,
+    ...directories.flatMap((dir) => instructionFileNames().map((name) => path.join(dir, name))),
   ];
-  const files: InstructionFile[] = [];
+  const found: Array<{ file: string; content: string }> = [];
   const seen = new Set<string>();
-  let total = 0;
   for (const file of candidates) {
-    let real: string;
     try {
-      real = fs.realpathSync(file);
+      const real = fs.realpathSync(file);
       if (!fs.statSync(real).isFile()) continue;
+      if (!shared.includes(file) && leaksOutside(file, real, directories[0])) continue;
+      // QWEN.md is often a symlink to AGENTS.md.
+      if (seen.has(real)) continue;
+      seen.add(real);
+      const content = fs.readFileSync(real, "utf8").trim();
+      if (content) found.push({ file, content });
     } catch {
-      continue;
+      // missing or unreadable
     }
-    // QWEN.md is often a symlink to AGENTS.md.
-    if (seen.has(real)) continue;
-    seen.add(real);
-    let content = fs.readFileSync(real, "utf8").trim();
-    if (!content) continue;
+  }
+  // The nearest files take precedence, so they are the last to be cut when the budget runs out.
+  const files: InstructionFile[] = [];
+  let total = 0;
+  for (let { file, content } of found.reverse()) {
     const budget = Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - total);
     if (budget <= 0) break;
     const truncated = Buffer.byteLength(content) > budget;
     if (truncated) content = Buffer.from(content).subarray(0, budget).toString("utf8");
     total += Buffer.byteLength(content);
-    files.push({ path: file, content, truncated });
+    files.unshift({ path: file, content, truncated });
   }
   return files;
 }

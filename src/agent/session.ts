@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DEFAULT_ACCOUNT, DEFAULT_PERMISSION_MODE, defaultModelFor, inService, isProvisionalChatId, serviceName, serviceOfModel, SERVICES, type AgentPermissionMode, type HarnessProvider, type ThinkingSetting } from "../config.js";
+import { DEFAULT_ACCOUNT, DEFAULT_PERMISSION_MODE, defaultModelFor, inService, isProvisionalChatId, serviceName, serviceOfChat, serviceOfModel, SERVICES, type AgentPermissionMode, type HarnessProvider, type ThinkingSetting } from "../config.js";
 import { isQwenLimitReached, isQwenOverloaded, isReplyFailed, QwenApiError } from "../errors.js";
 import {
   DEFAULT_IMAGE_MODEL,
@@ -9,6 +9,7 @@ import {
   type QwenChatMessage,
   type QwenChatType,
   type QwenCompletionFile,
+  type QwenTurnResult,
   type QwenUsage,
 } from "../qwen/protocol.js";
 import { DEFAULT_VIDEO_MODEL, WEB_MODES, type VideoModel, type WebMode } from "../qwen/web-modes.js";
@@ -21,16 +22,17 @@ import { claudeModelForPlan } from "../claude/models.js";
 import { geminiModelForPlan } from "../gemini/models.js";
 import {
   composeSubagentMessage,
+  fitReports,
   formatContextFiles,
   formatTranscript,
   parseSubagentTasks,
   type SubagentTask,
 } from "./subagents.js";
-import { isToolFollowUp, visibleUserText, type ConversationCheckpoint, type ConversationState, type TranscriptEntry } from "./history.js";
+import { isToolFollowUp, UNSENT_RESULTS_HEADING, visibleUserText, type ConversationCheckpoint, type ConversationState, type TranscriptEntry } from "./history.js";
 import { FileCheckpointStore, previewFileChange, type FileChange } from "./file-changes.js";
 import { PermissionRules, ruleForCall } from "./permissions.js";
 import { isProtectedPath, type SandboxMode } from "./sandbox.js";
-import { HookRunner } from "./hooks.js";
+import { HookRunner, type HookOutcome } from "./hooks.js";
 import { addUsage, emptyTotals, type UsageTotals } from "../qwen/usage-ledger.js";
 import { extractToolCalls, ToolStreamFilter } from "./tool-parser.js";
 import {
@@ -62,6 +64,8 @@ export interface TurnToolStartEvent {
   locations?: ToolLocation[];
   /** Proposed file change for write_file / edit_file, shown before approval. */
   diff?: FileChange;
+  /** Set when asking to write a file that grants permissions or runs commands: it is asked about every time. */
+  protected?: boolean;
 }
 
 export interface TurnToolUpdateEvent {
@@ -154,6 +158,12 @@ function defaultThinking(service: HarnessProvider): ThinkingSetting {
   return service === "qwen" ? "enabled" : "auto";
 }
 
+/** A reply as the user sees it, without its tool calls. */
+function visibleReply(content: string): string {
+  const filter = new ToolStreamFilter();
+  return filter.push(content) + filter.flush();
+}
+
 export class AgentSession {
   readonly id: string;
   readonly cwd: string;
@@ -179,6 +189,8 @@ export class AgentSession {
   private parkedProjects: Partial<Record<HarnessProvider, { account: string; id: string }>> = {};
   /** OS sandbox applied to shell commands. */
   sandbox: SandboxMode;
+  /** The sandbox the session started with: a saved "off" has to win over another default after a restart. */
+  private readonly defaultSandbox: SandboxMode;
   private readonly jobsDir?: string;
   private readonly isSubagent: boolean;
   private readonly subagentContext?: SubagentContext;
@@ -197,20 +209,22 @@ export class AgentSession {
   private transcript: TranscriptEntry[] = [];
   private checkpoints: ConversationCheckpoint[] = [];
   private readonly externalTools: Map<string, ExternalTool>;
-  private readonly permissionDecisions = new Map<string, boolean>();
+  private permissionDecisions = new Map<string, boolean>();
   private preambleMode?: AgentPermissionMode;
   private turnCounter = 0;
   private pendingPrompt?: string;
   private pendingParentId?: string | null;
   private pendingWaited?: boolean;
-  /** Pagination cursor for messages older than the loaded window of a resumed chat. */
-  private olderHistoryCursor?: string;
+  /** Pagination cursor for messages older than the loaded window of a resumed chat, and that chat. */
+  private olderHistory?: { chatId: string; cursor: string };
+  /** Results of tool calls that ran but have not reached the web chat; they go with the next message. */
+  private unsentResults?: string;
   private contextSummary?: string;
   private plan: PlanEntry[] = [];
   private readonly fileCheckpoints: FileCheckpointStore;
   private readonly checkpointTurn?: number;
   private readonly permissionRules: PermissionRules;
-  private readonly reportedProblems = new Set<string>();
+  private reportedProblems = new Set<string>();
 
   constructor(opts: AgentSessionOptions) {
     this.id = opts.id ?? `sess_${crypto.randomUUID().slice(0, 12)}`;
@@ -229,7 +243,7 @@ export class AgentSession {
     this.projectId = opts.projectId || undefined;
     this.fileCheckpoints = opts.parentCheckpoints?.store ?? new FileCheckpointStore(opts.checkpointDir);
     this.checkpointTurn = opts.parentCheckpoints?.turn;
-    this.sandbox = opts.sandbox ?? "off";
+    this.sandbox = this.defaultSandbox = opts.sandbox ?? "off";
     this.jobsDir = opts.jobsDir;
     this.isSubagent = opts.subagent === true;
     this.subagentContext = opts.subagentContext;
@@ -252,7 +266,9 @@ export class AgentSession {
     this.pendingPrompt = undefined;
     this.contextSummary = undefined;
     this.plan = [];
-    this.olderHistoryCursor = undefined;
+    this.olderHistory = undefined;
+    this.unsentResults = undefined;
+    this.lastInputTokens = 0;
     // Turn numbers start over: the old originals would be restored over files of the new conversation.
     this.fileCheckpoints.discard(0);
   }
@@ -268,7 +284,9 @@ export class AgentSession {
       webMode: this.webMode, videoModel: this.videoModel, imageModel: this.imageModel, imageSize: this.imageSize,
       projectId: this.projectId,
       parkedProjects: Object.keys(this.parkedProjects).length ? { ...this.parkedProjects } : undefined,
-      sandbox: this.sandbox === "off" ? undefined : this.sandbox,
+      sandbox: this.sandbox === "off" && this.defaultSandbox === "off" ? undefined : this.sandbox,
+      unsentResults: this.unsentResults,
+      olderHistory: this.olderHistory,
       lastInputTokens: this.lastInputTokens || undefined,
       usageTotals: this.usageTotals.requests ? { ...this.usageTotals } : undefined,
       pendingPrompt: this.pendingPrompt, contextSummary: this.contextSummary,
@@ -305,6 +323,8 @@ export class AgentSession {
     this.pendingWaited = state.pendingWaited;
     this.contextSummary = state.contextSummary;
     this.plan = [...(state.plan ?? [])];
+    this.unsentResults = state.unsentResults;
+    this.olderHistory = state.olderHistory;
     this.transcript = [...state.transcript];
     this.checkpoints = [...state.checkpoints];
     this.ownedChatIds = [...(state.ownedChatIds ?? [])];
@@ -340,6 +360,9 @@ export class AgentSession {
     this.contextSummary = undefined;
     this.plan = [];
     this.initializedPreamble = false;
+    this.unsentResults = undefined;
+    // Measured before the cut: the next reply reports the size again.
+    this.lastInputTokens = 0;
     // Later file records no longer match this conversation point.
     this.fileCheckpoints.discard(turn);
     return checkpoint.prompt;
@@ -390,11 +413,18 @@ export class AgentSession {
       thinking: "disabled",
       autoSearch: false,
     }, {}, signal);
+    addUsage(this.usageTotals, res.usage);
     if (res.aborted || signal?.aborted) throw new Error("Compaction cancelled.");
     const filter = new ToolStreamFilter();
     const summary = (filter.push(res.answer) + filter.flush()).trim();
     if (!summary) throw new Error("Qwen returned an empty summary; the chat was not compacted.");
     this.contextSummary = `${summary}\n\n(Summary written before continuing in a new chat; earlier chat: ${this.chatLink(this.chatId!)})`;
+    this.leaveChat();
+    return summary;
+  }
+
+  /** Leaves the current web chat: the next request opens a new one. */
+  private leaveChat(): void {
     this.pendingPrompt = undefined;
     this.chatId = undefined;
     this.chatModel = undefined;
@@ -405,7 +435,11 @@ export class AgentSession {
     this.checkpoints = this.checkpoints.map((checkpoint) => ({
       ...checkpoint, chatId: undefined, chatModel: undefined, responseId: null,
     }));
-    return summary;
+  }
+
+  /** Readies the conversation as text for a new chat, without replacing the summary /compact already wrote. */
+  private carryContext(): void {
+    if (this.chatId || !this.contextSummary) this.compact();
   }
 
   fork(turn?: number): void {
@@ -413,15 +447,8 @@ export class AgentSession {
       throw new Error("Switch to Coding agent mode to fork the conversation with its text history.");
     }
     if (turn !== undefined) this.rewind(turn);
-    this.compact();
-    this.pendingPrompt = undefined;
-    this.chatId = undefined;
-    this.chatModel = undefined;
-    this.lastResponseId = null;
-    this.initializedPreamble = false;
-    this.checkpoints = this.checkpoints.map((checkpoint) => ({
-      ...checkpoint, chatId: undefined, chatModel: undefined, responseId: null,
-    }));
+    this.carryContext();
+    this.leaveChat();
   }
 
   /**
@@ -432,16 +459,9 @@ export class AgentSession {
   setProject(projectId: string | undefined): void {
     const next = projectId?.trim() || undefined;
     if (next === this.projectId) return;
-    this.compact();
-    this.pendingPrompt = undefined;
+    this.carryContext();
     this.projectId = next;
-    this.chatId = undefined;
-    this.chatModel = undefined;
-    this.lastResponseId = null;
-    this.initializedPreamble = false;
-    this.checkpoints = this.checkpoints.map((checkpoint) => ({
-      ...checkpoint, chatId: undefined, chatModel: undefined, responseId: null,
-    }));
+    this.leaveChat();
   }
 
   setWebMode(mode: WebMode): void {
@@ -460,7 +480,9 @@ export class AgentSession {
     const history = await this.backend.getChatHistory(chatId, { turns: RESUME_HISTORY_MESSAGES });
     // The checkpoints below are numbered anew, so earlier file originals no longer belong to any of them.
     this.fileCheckpoints.discard(0);
-    this.olderHistoryCursor = history.olderCursor;
+    this.olderHistory = history.olderCursor ? { chatId: history.chatId, cursor: history.olderCursor } : undefined;
+    this.unsentResults = undefined;
+    this.lastInputTokens = 0;
     this.pendingPrompt = undefined;
     this.contextSummary = undefined;
     this.plan = [];
@@ -523,13 +545,15 @@ export class AgentSession {
    * web chat. Returns an empty page once the beginning of the chat is reached.
    */
   async loadOlderMessages(): Promise<{ messages: QwenChatMessage[]; hasMore: boolean }> {
-    if (!this.chatId || !this.olderHistoryCursor || !this.backend.getChatHistory) {
+    const older = this.olderHistory;
+    // The cursor belongs to the chat it came from, which the session may have left.
+    if (!older || older.chatId !== this.chatId || !this.backend.getChatHistory) {
       return { messages: [], hasMore: false };
     }
-    const page = await this.backend.getChatHistory(this.chatId, {
-      turns: RESUME_HISTORY_MESSAGES, olderCursor: this.olderHistoryCursor,
+    const page = await this.backend.getChatHistory(older.chatId, {
+      turns: RESUME_HISTORY_MESSAGES, olderCursor: older.cursor,
     });
-    this.olderHistoryCursor = page.olderCursor;
+    this.olderHistory = page.olderCursor ? { chatId: older.chatId, cursor: page.olderCursor } : undefined;
     return { messages: page.messages, hasMore: Boolean(page.olderCursor) };
   }
 
@@ -550,7 +574,7 @@ export class AgentSession {
   setModel(model: string): void {
     const service = serviceOfModel(model);
     if (service !== this.service) {
-      const backend = this.backendFor(this.account, service) ?? this.backendFor(DEFAULT_ACCOUNT, service);
+      const backend = this.serviceBackend(service);
       if (!backend) throw new Error(`${serviceName(service)} is not available in this session.`);
       const from = this.service;
       this.continueOnAccount(backend);
@@ -560,8 +584,10 @@ export class AgentSession {
     this.model = model;
   }
 
-  private noteChatCreated(chatId: string): void {
-    const ref = chatRef(this.account, chatId);
+  private noteChatCreated(chatId: string, service: HarnessProvider = chatId.startsWith("new:") ? "gemini" : serviceOfChat(chatId)): void {
+    // A tool of another web chat creates its chats there, under that service's account.
+    const account = service === this.service ? this.account : backendAccount(this.serviceBackend(service) ?? this.backend);
+    const ref = chatRef(account, chatId);
     if (chatId && !this.ownedChatIds.includes(ref)) this.ownedChatIds.push(ref);
   }
 
@@ -596,7 +622,7 @@ export class AgentSession {
   async forkFrom(chatId: string, signal?: AbortSignal): Promise<void> {
     if (!this.backend.getChatHistory) throw new QwenApiError("This backend cannot load chat history.");
     const clone = await cloneChat(this.backend, chatId, signal);
-    this.noteChatCreated(clone.id);
+    this.noteChatCreated(clone.id, this.service);
     const history = await this.backend.getChatHistory(clone.id, { turns: 2 });
     this.chatId = clone.id;
     this.chatModel = history.models[0] ?? this.model;
@@ -642,19 +668,26 @@ export class AgentSession {
     // A sub-agent may run on another service: its model says which.
     const model = task.model ?? this.model;
     const service = serviceOfModel(model);
-    const backend = service === this.service ? this.backend : this.backendFor(this.account, service) ?? this.backendFor(DEFAULT_ACCOUNT, service);
+    const backend = this.serviceBackend(service);
     if (!backend) throw new Error(`${model} runs on ${serviceName(service)}, which is not available in this session.`);
     const child = new AgentSession({
       cwd: this.cwd, backend, model, thinking: task.thinking ?? (service === this.service ? this.thinking : defaultThinking(service)), mode,
-      maxSteps: Math.min(this.maxSteps, 25), projectId: this.projectId, sandbox: this.sandbox,
+      maxSteps: Math.min(this.maxSteps, 25), sandbox: this.sandbox, imageModel: this.imageModel, videoModel: this.videoModel,
+      // A project belongs to one service.
+      projectId: service === this.service ? this.projectId : undefined,
       jobsDir: this.jobsDir, subagent: true, tools: [...this.externalTools.values()], accounts: this.accounts,
       parentCheckpoints: { store: this.fileCheckpoints, turn: this.fileTurn() },
       subagentContext: { instructions: task.instructions, skills: task.skills, tools, system: task.system },
     });
+    // "Always" answers hold for the whole session, and each problem is reported once.
+    child.permissionDecisions = this.permissionDecisions;
+    child.reportedProblems = this.reportedProblems;
     let conversation: string | undefined;
     if (task.conversation === "summary") conversation = this.buildSummary();
     else if (task.conversation === "recent") conversation = formatTranscript(this.transcript.slice(-task.recentEntries));
     else if (task.conversation === "full") conversation = formatTranscript(this.transcript);
+    const denied = task.files.find((file) => this.permissionRules.decide("read_file", { path: file.path })?.decision === "deny");
+    if (denied) throw new Error(`a saved permission rule denies reading ${denied.path}.`);
     const files = task.files.length ? formatContextFiles(this.cwd, task.files) : undefined;
     return { child, message: composeSubagentMessage(task, { conversation: conversation || undefined, files }) };
   }
@@ -668,6 +701,7 @@ export class AgentSession {
    */
   private async runSubagents(
     args: Record<string, unknown>,
+    callId: string,
     callbacks: AgentTurnCallbacks,
     signal?: AbortSignal,
   ): Promise<ToolExecutionResult> {
@@ -675,9 +709,11 @@ export class AgentSession {
     const parsed = parseSubagentTasks(args, this.subagentToolNames("full"));
     if ("error" in parsed) return { ok: false, output: `Error: ${parsed.error}` };
     const { tasks } = parsed;
-    // Without chat cloning, a fork gets the whole conversation as text instead.
-    if (this.backend.canFork === false) {
-      for (const task of tasks) if (task.conversation === "fork") task.conversation = "full";
+    // A chat is copied only on its own service, and not every service can; then a fork gets the conversation as text.
+    for (const task of tasks) {
+      if (task.conversation === "fork" && (this.backend.canFork === false || serviceOfModel(task.model ?? this.model) !== this.service)) {
+        task.conversation = "full";
+      }
     }
     const forkable = Boolean(this.chatId) && this.webMode === "chat" && this.chatType === "t2t";
     if (tasks.some((t) => t.conversation === "fork") && !forkable) {
@@ -711,19 +747,22 @@ export class AgentSession {
     let okCount = 0;
     let next = 0;
     const worker = async () => {
-      while (next < tasks.length) {
+      while (next < tasks.length && !signal?.aborted) {
         const index = next++;
         const label = `[sub-agent ${index + 1}]`;
         const { child, message } = prepared[index];
         const title = tasks[index].prompt.split("\n")[0].slice(0, 100);
         try {
           if (tasks[index].conversation === "fork") await child.forkFrom(this.chatId!, signal);
+          // Each sub-agent counts its own calls from the start, so their ids carry this call's and its number.
+          const id = (ev: { toolCallId: string }) => `${callId}_sa${index + 1}_${ev.toolCallId}`;
           const res = await child.runTurn(message, {
-            onToolStart: (ev) => callbacks.onToolStart?.({ ...ev, toolCallId: `${ev.toolCallId}_sa${index + 1}`, title: `${label} ${ev.title}` }),
-            onToolUpdate: (ev) => callbacks.onToolUpdate?.({ ...ev, toolCallId: `${ev.toolCallId}_sa${index + 1}` }),
+            onToolStart: (ev) => callbacks.onToolStart?.({ ...ev, toolCallId: id(ev), title: `${label} ${ev.title}` }),
+            onToolUpdate: (ev) => callbacks.onToolUpdate?.({ ...ev, toolCallId: id(ev) }),
             requestPermission: callbacks.requestPermission
-              ? (ev) => callbacks.requestPermission!({ ...ev, toolCallId: `${ev.toolCallId}_sa${index + 1}`, title: `${label} ${ev.title}` })
+              ? (ev) => callbacks.requestPermission!({ ...ev, toolCallId: id(ev), title: `${label} ${ev.title}` })
               : undefined,
+            onNotice: (text) => callbacks.onNotice?.(`${label} ${text}`),
             executeShell: callbacks.executeShell,
           }, signal);
           if (res.stopReason === "end_turn") okCount++;
@@ -734,12 +773,13 @@ export class AgentSession {
           reports[index] = `## Sub-agent ${index + 1} failed: ${title}\n${(err as Error).message}`;
         } finally {
           for (const ref of child.ownedChatIds) if (!this.ownedChatIds.includes(ref)) this.ownedChatIds.push(ref);
+          for (const key of Object.keys(this.usageTotals) as Array<keyof UsageTotals>) this.usageTotals[key] += child.usageTotals[key];
           callbacks.onCheckpoint?.();
         }
       }
     };
     await Promise.all(Array.from({ length: Math.min(SUBAGENT_CONCURRENCY, tasks.length) }, worker));
-    return { ok: okCount > 0, output: reports.join("\n\n").slice(0, 60_000) };
+    return { ok: okCount > 0, output: fitReports(reports.filter(Boolean)) };
   }
 
   /**
@@ -767,6 +807,8 @@ export class AgentSession {
       }
     }
     if (reply) {
+      // Only results the prompt carried have arrived: a web mode's prompt leaves them behind.
+      if (this.unsentResults && prompt.includes(this.unsentResults)) this.unsentResults = undefined;
       this.lastResponseId = reply.id;
       this.transcript.push({ role: "user", content: prompt });
       this.transcript.push({ role: "assistant", content: reply.content, images: reply.images });
@@ -807,7 +849,7 @@ export class AgentSession {
     return this.contextSummary ?? "";
   }
 
-  formatContextReplayPrompt(nextMessage: string): string {
+  formatContextReplayPrompt(nextMessage: string, inChat = false): string {
     // The service's own instruction file (QWEN.md or GEMINI.md) joins AGENTS.md.
     const preamble = inService(this.service, () => buildAgentSystemPreamble(
       this.cwd, this.mode, [...this.externalTools.values()], this.excludedTools(this.isSubagent ? ["agent"] : []),
@@ -818,7 +860,8 @@ export class AgentSession {
         system: this.subagentContext.system,
       },
     ));
-    if (this.transcript.length === 0) {
+    // A chat that already holds the conversation (after a restart, or a change of mode) needs the system section only.
+    if (inChat || this.transcript.length === 0) {
       return `${preamble}\n\n${nextMessage}`;
     }
 
@@ -845,6 +888,16 @@ export class AgentSession {
 
   private backendFor(account: string, service: HarnessProvider = this.service): QwenBackend | undefined {
     return account === this.account && service === this.service ? this.backend : this.accounts?.get(account, service);
+  }
+
+  /** The backend to use for a service: under this session's account name when that is signed in there, else another. */
+  private serviceBackend(service: HarnessProvider): QwenBackend | undefined {
+    if (service === this.service) return this.backend;
+    if (!this.accounts) return undefined;
+    const signedIn = this.accounts.accountsOf(service);
+    const account = signedIn.includes(this.account) ? this.account
+      : signedIn.includes(DEFAULT_ACCOUNT) || !signedIn[0] ? DEFAULT_ACCOUNT : signedIn[0];
+    return this.accounts.get(account, service);
   }
 
   /**
@@ -907,7 +960,7 @@ export class AgentSession {
 
   /** Moves the conversation to another account's backend; the next request opens a new chat there. */
   continueOnAccount(backend: QwenBackend): void {
-    this.compact();
+    this.carryContext();
     const from = this.service;
     const fromAccount = this.account;
     this.backend = backend;
@@ -915,20 +968,15 @@ export class AgentSession {
     if (this.service !== "qwen") this.webMode = "chat";
     if (this.service !== from) {
       if (this.projectId) this.parkedProjects[from] = { account: fromAccount, id: this.projectId };
+      // The project was left on purpose: it must not come back with the service.
+      else if (this.parkedProjects[from]?.account === fromAccount) delete this.parkedProjects[from];
       const parked = this.parkedProjects[this.service];
       this.projectId = parked?.account === this.account ? parked.id : undefined;
     } else if (this.service !== "qwen") {
       this.projectId = undefined;
     }
-    this.pendingPrompt = undefined;
-    this.chatId = undefined;
-    this.chatModel = undefined;
-    this.lastResponseId = null;
-    this.initializedPreamble = false;
+    this.leaveChat();
     if (this.webMode === "chat") this.chatType = "t2t";
-    this.checkpoints = this.checkpoints.map((checkpoint) => ({
-      ...checkpoint, chatId: undefined, chatModel: undefined, responseId: null,
-    }));
   }
 
   private async ensureChatAndStream(
@@ -943,15 +991,15 @@ export class AgentSession {
       (!this.chatId || !this.initializedPreamble || this.preambleMode !== this.mode);
     const newChatType = this.webMode === "chat" ? this.chatType : WEB_MODES[this.webMode].chatType;
     if (!this.chatId) {
-      this.chatId = await this.backend.createChat(this.model, newChatType, this.projectId);
-      this.noteChatCreated(this.chatId);
+      this.chatId = await this.backend.createChat(this.model, newChatType, this.projectId, signal);
+      this.noteChatCreated(this.chatId, this.service);
       this.chatModel = this.model;
       this.lastResponseId = null;
       this.initializedPreamble = false;
     }
 
     const payloadContent = isFirstMessageInChat
-      ? this.formatContextReplayPrompt(messageText)
+      ? this.formatContextReplayPrompt(messageText, hadExistingChat && Boolean(this.lastResponseId))
       : messageText;
 
     const hasFiles = Boolean(files && files.length > 0);
@@ -983,7 +1031,7 @@ export class AgentSession {
             // continue in a branch of the chat, which the session then owns as well.
             if (info.chatId !== chatId) {
               if (parentId === null || isProvisionalChatId(chatId)) this.renameOwnedChat(chatId, info.chatId);
-              else this.noteChatCreated(info.chatId);
+              else this.noteChatCreated(info.chatId, this.service);
             }
             this.chatId = info.chatId;
             this.chatModel = this.model;
@@ -1056,8 +1104,9 @@ export class AgentSession {
   }
 
   /** Whether a call writes a file that grants permissions or runs commands, which is always asked about. */
-  private writesProtectedFile(kind: ToolKind, args: Record<string, unknown>): boolean {
-    if (kind === "read" || kind === "search" || typeof args.path !== "string") return false;
+  private writesProtectedFile(name: string, kind: ToolKind, args: Record<string, unknown>): boolean {
+    // read_file of an image is an upload, which changes nothing here.
+    if (name === "read_file" || kind === "read" || kind === "search" || typeof args.path !== "string") return false;
     // Full access without a sandbox already runs any command, so asking there would protect nothing.
     if (this.mode === "full-access" && this.sandbox === "off") return false;
     return isProtectedPath(this.cwd, resolvePathInCwd(this.cwd, args.path));
@@ -1074,8 +1123,11 @@ export class AgentSession {
   private async checkToolPermission(
     event: TurnToolStartEvent,
     callbacks: AgentTurnCallbacks,
+    /** A hook asks for the user's approval, whatever the mode and the rules allow. */
+    ask: boolean,
+    signal?: AbortSignal,
   ): Promise<{ allowed: boolean; reason?: string }> {
-    if (event.kind === "think") return { allowed: true };
+    if (event.kind === "think" && !ask) return { allowed: true };
     this.reportPermissionProblems(callbacks);
     const saved = this.permissionRules.decide(event.name, event.rawInput);
     if (saved?.decision === "deny") {
@@ -1086,19 +1138,19 @@ export class AgentSession {
     const withinWorkspace = (inspects || event.kind === "edit") &&
       isWorkspacePath(this.cwd, resolvePathInCwd(this.cwd, pathArg));
     if (this.mode === "plan" && event.kind !== "fetch") {
-      if (inspects && withinWorkspace) {
-        return { allowed: true };
+      if (event.kind !== "think" && !(inspects && withinWorkspace)) {
+        return {
+          allowed: false,
+          reason: inspects
+            ? "Rejected: path is outside the workspace in read-only plan mode."
+            : "Rejected: plan mode permits only read-only workspace inspection.",
+        };
       }
-      return {
-        allowed: false,
-        reason: inspects
-          ? "Rejected: path is outside the workspace in read-only plan mode."
-          : "Rejected: plan mode permits only read-only workspace inspection.",
-      };
+      if (!ask) return { allowed: true };
     }
 
-    const guarded = this.writesProtectedFile(event.kind, event.rawInput);
-    if (!guarded) {
+    const guarded = this.writesProtectedFile(event.name, event.kind, event.rawInput);
+    if (!guarded && !ask) {
       if (this.mode === "full-access") return { allowed: true };
       if (withinWorkspace && (inspects || this.mode === "auto-accept-edits")) return { allowed: true };
       if (saved?.decision === "allow") return { allowed: true };
@@ -1106,8 +1158,15 @@ export class AgentSession {
 
     const key = JSON.stringify([event.name, event.rawInput]);
     const remembered = this.permissionDecisions.get(key);
-    if (remembered !== undefined && !(guarded && remembered)) return { allowed: remembered };
-    const decision = await callbacks.requestPermission?.(event);
+    if (remembered !== undefined && !((guarded || ask) && remembered)) return { allowed: remembered };
+    let decision: PermissionDecision | undefined;
+    try {
+      decision = await callbacks.requestPermission?.(guarded ? { ...event, protected: true } : event);
+    } catch (err) {
+      // A client that gives up on the question when the turn is cancelled.
+      if (!signal?.aborted) throw err;
+      return { allowed: false, reason: "Cancelled." };
+    }
     // No allow rule covers a protected file, so none is saved for one.
     if (decision === "reject_always" || (decision === "allow_always" && !guarded)) {
       this.permissionDecisions.set(key, decision === "allow_always");
@@ -1137,6 +1196,9 @@ export class AgentSession {
     opts?: { files?: QwenCompletionFile[] },
   ): Promise<AgentTurnResult> {
     this.reportPermissionProblems(callbacks);
+    const chatMode = () => this.webMode === "chat" && this.chatType === "t2t";
+    /** A reply found in the chat history whose tool calls still have to run. */
+    let replayed: QwenChatMessage | undefined;
     if (!signal?.aborted && this.pendingPrompt !== undefined) {
       const recovered = await this.recoverPending();
       callbacks.onCheckpoint?.();
@@ -1145,21 +1207,30 @@ export class AgentSession {
       }
       if (recovered === "lost") {
         callbacks.onNotice?.("The previous reply never appeared in chat history, so the conversation continues without it.");
-      } else if (recovered?.prompt === userPrompt) {
-        callbacks.onTextDelta?.(recovered.reply.content);
-        return {
-          stopReason: "end_turn", text: recovered.reply.content, thought: "", steps: 0,
-          chatId: this.chatId, responseId: recovered.reply.id, images: recovered.reply.images,
-        };
+      } else if (recovered && (recovered.prompt === userPrompt ||
+          [UNSENT_RESULTS_HEADING, "# Context from hooks"].some((heading) => recovered.prompt.startsWith(`${userPrompt}\n\n${heading}\n`)))) {
+        if (chatMode() && extractToolCalls(recovered.reply.content).length > 0) {
+          replayed = recovered.reply;
+        } else {
+          const text = visibleReply(recovered.reply.content);
+          callbacks.onTextDelta?.(text);
+          return {
+            stopReason: "end_turn", text, thought: "", steps: 0,
+            chatId: this.chatId, responseId: recovered.reply.id, images: recovered.reply.images,
+          };
+        }
       }
     }
-    const submitted = await this.hooks.run("UserPromptSubmit", { prompt: userPrompt }, undefined, signal);
+    // The hooks, the compaction and the checkpoint of a replayed reply happened when it was first sent.
+    const submitted: HookOutcome = replayed
+      ? { block: false, allow: false }
+      : await this.hooks.run("UserPromptSubmit", { prompt: userPrompt }, undefined, signal);
     if (submitted.block) {
       const text = `Prompt blocked by a UserPromptSubmit hook: ${submitted.reason}`;
       callbacks.onTextDelta?.(text);
       return { stopReason: "end_turn", text, thought: "", steps: 0, chatId: this.chatId };
     }
-    if (!signal?.aborted && this.needsCompaction()) {
+    if (!replayed && !signal?.aborted && this.needsCompaction()) {
       try {
         await this.compactNow(signal);
         callbacks.onNotice?.("The conversation was close to the model's context limit, so it was summarized and continues in a new Qwen Web chat.");
@@ -1168,10 +1239,13 @@ export class AgentSession {
       }
     }
     this.turnCounter += 1;
-    if (!signal?.aborted) {
-      this.checkpoints.push({ ...this.position(), offset: this.transcript.length, prompt: userPrompt.slice(0, 240) });
+    if (!replayed && !signal?.aborted) {
+      this.checkpoints.push({ ...this.position(), offset: this.transcript.length, prompt: visibleUserText(userPrompt).slice(0, 240) });
     }
     let nextMessage = submitted.context ? `${userPrompt}\n\n# Context from hooks\n${submitted.context}` : userPrompt;
+    // A web mode (image, video, search) takes the prompt alone: the results wait for the chat model.
+    const carriesResults = chatMode();
+    if (carriesResults && this.unsentResults) nextMessage += `\n\n${UNSENT_RESULTS_HEADING}\n${this.unsentResults}`;
     let stopHookContinuations = 0;
     let pendingFiles = opts?.files;
     let aggregatedText = "";
@@ -1179,28 +1253,50 @@ export class AgentSession {
     const aggregatedImages: string[] = [];
     let steps = 0;
     const previousTools: string[] = [];
+    /** Results of the last tool calls, until a message carrying them is accepted. */
+    let undelivered: string[] = [];
+    const keepUndelivered = () => {
+      if (undelivered.length === 0) return;
+      this.unsentResults = undelivered.join("\n\n");
+      callbacks.onCheckpoint?.();
+    };
+    const result = (stopReason: AgentTurnResult["stopReason"]): AgentTurnResult => ({
+      stopReason,
+      text: aggregatedText,
+      thought: aggregatedThought,
+      steps,
+      chatId: this.chatId,
+      responseId: this.lastResponseId ?? undefined,
+      images: aggregatedImages.length > 0 ? [...aggregatedImages] : undefined,
+    });
+    const stopped = (stopReason: "cancelled" | "max_steps") => {
+      keepUndelivered();
+      return result(stopReason);
+    };
 
     while (steps < this.maxSteps) {
-      if (signal?.aborted) {
-        return {
-          stopReason: "cancelled",
-          text: aggregatedText,
-          thought: aggregatedThought,
-          steps,
-          chatId: this.chatId,
-          responseId: this.lastResponseId ?? undefined,
-          images: aggregatedImages.length > 0 ? [...aggregatedImages] : undefined,
-        };
-      }
+      if (signal?.aborted) return stopped("cancelled");
 
       steps += 1;
+      const recovered = replayed;
+      replayed = undefined;
 
-      const { res, emittedText } = await this.streamWithFailover(
-        nextMessage,
-        callbacks,
-        signal,
-        pendingFiles,
-      );
+      let reply: { res: Pick<QwenTurnResult, "answer" | "thought" | "images" | "aborted">; emittedText: string };
+      if (recovered) {
+        const text = visibleReply(recovered.content);
+        if (text) callbacks.onTextDelta?.(text);
+        reply = { res: { answer: recovered.content, thought: "", images: recovered.images }, emittedText: text };
+      } else {
+        const entries = this.transcript.length;
+        try {
+          reply = await this.streamWithFailover(nextMessage, callbacks, signal, pendingFiles);
+        } catch (err) {
+          // A stopped reply that was accepted is in the transcript; otherwise the results may not have arrived.
+          if (this.transcript.length === entries) keepUndelivered();
+          throw err;
+        }
+      }
+      const { res, emittedText } = reply;
       pendingFiles = undefined;
       aggregatedThought += res.thought;
       if (res.images && res.images.length > 0) {
@@ -1214,33 +1310,31 @@ export class AgentSession {
         // A reply the user cut off is not waited for; the conversation goes on from it.
         if (this.pendingPrompt !== undefined || res.answer) {
           this.transcript.push({ role: "user", content: nextMessage }, { role: "assistant", content: res.answer, images: res.images });
+          if (carriesResults) this.unsentResults = undefined;
+          undelivered = [];
         }
         this.pendingPrompt = undefined;
         callbacks.onCheckpoint?.();
-        return {
-          stopReason: "cancelled",
-          text: aggregatedText,
-          thought: aggregatedThought,
-          steps,
-          chatId: this.chatId,
-          responseId: this.lastResponseId ?? undefined,
-          images: aggregatedImages.length > 0 ? [...aggregatedImages] : undefined,
-        };
+        return stopped("cancelled");
       }
 
-      this.transcript.push({ role: "user", content: nextMessage });
-      this.transcript.push({ role: "assistant", content: res.answer, images: res.images });
-      this.pendingPrompt = undefined;
-      this.contextSummary = undefined;
+      // A replayed reply is in the transcript already.
+      if (!recovered) {
+        this.transcript.push({ role: "user", content: nextMessage });
+        this.transcript.push({ role: "assistant", content: res.answer, images: res.images });
+        this.pendingPrompt = undefined;
+        this.contextSummary = undefined;
+      }
+      if (carriesResults) this.unsentResults = undefined;
+      undelivered = [];
       callbacks.onCheckpoint?.();
 
-      const toolCalls =
-        this.chatType !== "t2t" || this.webMode !== "chat"
-          ? []
-          : extractToolCalls(res.answer, `t${this.turnCounter}_s${steps}`);
+      const toolCalls = chatMode()
+        ? extractToolCalls(res.answer, `t${this.turnCounter}_s${steps}`, (name) => this.externalTools.get(name)?.parameters ?? getToolSpec(name)?.parameters)
+        : [];
       if (toolCalls.length === 0) {
-        // Stop hooks may send the agent back to work, a bounded number of times.
-        if (stopHookContinuations < 3 && this.hooks.has("Stop")) {
+        // Stop hooks may send the agent back to work, a bounded number of times. A web mode has no agent to send back.
+        if (chatMode() && stopHookContinuations < 3 && this.hooks.has("Stop")) {
           const stop = await this.hooks.run("Stop", { stop_hook_active: stopHookContinuations > 0, last_message: res.answer }, undefined, signal);
           if (stop.block && !signal?.aborted) {
             stopHookContinuations += 1;
@@ -1248,32 +1342,16 @@ export class AgentSession {
             continue;
           }
         }
-        return {
-          stopReason: "end_turn",
-          text: aggregatedText,
-          thought: aggregatedThought,
-          steps,
-          chatId: this.chatId,
-          responseId: this.lastResponseId ?? undefined,
-          images: aggregatedImages.length > 0 ? [...aggregatedImages] : undefined,
-        };
+        return result("end_turn");
       }
 
       const responseBlocks: string[] = [];
+      undelivered = responseBlocks;
       const currentTools: string[] = [];
       const toolAttachments: QwenCompletionFile[] = [];
 
       for (const call of toolCalls) {
-        if (signal?.aborted) {
-          return {
-            stopReason: "cancelled",
-            text: aggregatedText,
-            thought: aggregatedThought,
-            steps,
-            chatId: this.chatId,
-            responseId: this.lastResponseId ?? undefined,
-          };
-        }
+        if (signal?.aborted) return stopped("cancelled");
 
         if (!call.ok) {
           currentTools.push(`${call.id} (invalid tool call)`);
@@ -1330,10 +1408,10 @@ export class AgentSession {
         const pre = await this.hooks.run("PreToolUse", { tool_name: call.name, tool_input: call.arguments }, call.name, signal);
         const perm = pre.block
           ? { allowed: false, reason: `Blocked by a PreToolUse hook: ${pre.reason}` }
-          : pre.allow && this.mode !== "plan" && this.permissionRules.decide(call.name, call.arguments)?.decision !== "deny" &&
-              !this.writesProtectedFile(meta.kind, call.arguments)
+          : pre.allow && !pre.ask && this.mode !== "plan" && this.permissionRules.decide(call.name, call.arguments)?.decision !== "deny" &&
+              !this.writesProtectedFile(call.name, meta.kind, call.arguments)
             ? { allowed: true }
-            : await this.checkToolPermission(startEvent, callbacks);
+            : await this.checkToolPermission(startEvent, callbacks, pre.ask === true, signal);
         if (!perm.allowed) {
           const msg = perm.reason ?? "Permission denied.";
           currentTools.push(`${meta.title} (denied)`);
@@ -1357,14 +1435,8 @@ export class AgentSession {
         }
 
         if (signal?.aborted) {
-          return {
-            stopReason: "cancelled",
-            text: aggregatedText,
-            thought: aggregatedThought,
-            steps,
-            chatId: this.chatId,
-            responseId: this.lastResponseId ?? undefined,
-          };
+          callbacks.onToolUpdate?.({ toolCallId: call.id, status: "failed", output: "Cancelled.", locations: meta.locations });
+          return stopped("cancelled");
         }
 
         callbacks.onToolUpdate?.({
@@ -1378,13 +1450,14 @@ export class AgentSession {
         if (externalTool) {
           execRes = await externalTool.execute(call.arguments, signal);
         } else if (call.name === "agent") {
-          execRes = await this.runSubagents(call.arguments, callbacks, signal);
+          execRes = await this.runSubagents(call.arguments, call.id, callbacks, signal);
         } else if (call.name === "bash" && callbacks.executeShell && call.arguments.background !== true) {
           execRes = await callbacks.executeShell(call.arguments, signal);
         } else {
           execRes = await executeBuiltinTool(call.name, call.arguments, this.cwd, signal, {
             backend: this.backend,
-            backendFor: (service) => this.backendFor(this.account, service) ?? this.backendFor(DEFAULT_ACCOUNT, service),
+            backendFor: (service) =>
+              service === this.service || this.accounts?.accountsOf(service).length ? this.serviceBackend(service) : undefined,
             model: this.model,
             imageModel: this.imageModel,
             chatId: this.chatId,
@@ -1438,13 +1511,6 @@ export class AgentSession {
       previousTools.push(...currentTools);
     }
 
-    return {
-      stopReason: "max_steps",
-      text: aggregatedText,
-      thought: aggregatedThought,
-      steps,
-      chatId: this.chatId,
-      responseId: this.lastResponseId ?? undefined,
-    };
+    return stopped("max_steps");
   }
 }

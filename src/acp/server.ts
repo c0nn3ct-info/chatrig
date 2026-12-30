@@ -19,9 +19,12 @@ import { AccountPool, backendAccount, chatRef, parseChatRef, startingModel } fro
 import { executeClientTerminal } from "./terminal.js";
 import { probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import {
+  currentAccount,
   DEFAULT_PERMISSION_MODE,
+  defaultModelFor,
   inService,
   SERVICES,
+  serviceOfChat,
   serviceOfModel,
   type HarnessProvider,
   envValue,
@@ -43,6 +46,7 @@ import {
   IMAGE_MODELS,
   MockQwenBackend,
   type QwenBackend,
+  type QwenChatHistory,
   type QwenChatSummary,
   type QwenCompletionFile,
 } from "../qwen/protocol.js";
@@ -74,12 +78,20 @@ interface AcpSessionRecord {
    */
   inlineHistory?: boolean;
   notifyChain: Promise<void>;
+  /** The Chrome named on the command line. */
+  cdpUrl?: string;
+  /** The session's own mode while a read-only turn runs in plan mode. */
+  savedMode?: AgentPermissionMode;
+  /** What /chats and /projects last showed, so that their numbers keep meaning the same rows. */
+  listedChats?: { of: string; rows: QwenChatSummary[] };
+  listedProjects?: { of: string; rows: QwenProject[] };
 }
 
 /** Built-in commands for the session's service plus the user's custom commands for this workspace. */
 function availableCommands(cwd: string, service: HarnessProvider): acp.AvailableCommand[] {
   const custom = loadCustomCommands(cwd)
-    .filter((c) => !BUILTIN_COMMAND_NAMES.has(c.name))
+    // A custom /review never runs: the built-in one takes its name.
+    .filter((c) => !BUILTIN_COMMAND_NAMES.has(c.name) && c.name !== "review")
     .map((c) => ({ name: c.name, description: c.description, ...(c.argumentHint ? { input: { hint: c.argumentHint } } : {}) }));
   return [...providerCommands(service), ...custom];
 }
@@ -130,6 +142,55 @@ function makeFileTracer(file: string): (event: Record<string, unknown>) => void 
 /** Commands for Qwen Web features that other providers do not have. */
 const QWEN_ONLY_COMMANDS = new Set(["image-model", "video-model", "web-mode", "search"]);
 
+const isChatModel = (m: QwenModelInfo) => !m.chatTypes || m.chatTypes.length === 0 || m.chatTypes.includes("t2t");
+
+/** A plain UUID of version 4 is a Qwen Web chat's id (ChatGPT's are of version 8, Claude's start with "cl_"). */
+const BARE_UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The services that may hold a chat, the likeliest first; `own` when the id says nothing. */
+function chatServices(chatId: string, own: HarnessProvider): HarnessProvider[] {
+  const named = serviceOfChat(chatId);
+  if (named !== "qwen") return [named];
+  if (!BARE_UUID_V4.test(chatId.trim())) return [own];
+  // Older ChatGPT chats and ids copied out of claude.ai links have this form too.
+  return own === "chatgpt" || own === "claude" ? [own, "qwen"] : ["qwen"];
+}
+
+/**
+ * Attaches a web chat on the service that holds it, then applies the model that was asked for: one of another
+ * service moves the conversation there, as switching models does.
+ */
+export async function resumeChat(session: AgentSession, chatId: string, webMode?: WebMode, model?: string): Promise<QwenChatHistory> {
+  const own = session.service;
+  const { thinking } = session;
+  const services = chatServices(chatId, own);
+  let history: QwenChatHistory | undefined;
+  let failure: unknown;
+  for (const [i, service] of services.entries()) {
+    if (service !== session.service) {
+      try {
+        session.setModel(defaultModelFor(service));
+      } catch {
+        // Out of reach from here: the current service says what it makes of the id.
+      }
+    }
+    try {
+      history = await session.attachChat(chatId, webMode);
+      break;
+    } catch (err) {
+      // What the likeliest service said is the telling error: another one's "not found" would end a
+      // session over a passing fault. A sign-in that is needed is always reported.
+      if (failure === undefined || err instanceof AuthRequiredError) failure = err;
+      if (i === services.length - 1 || err instanceof AuthRequiredError) throw failure;
+    }
+  }
+  // Attaching takes the chat's model.
+  if (model) session.setModel(model);
+  // Going to the chat's service and back must not change the thinking level that was asked for.
+  if (session.service === own) session.thinking = thinking;
+  return history!;
+}
+
 /** What a service calls its projects. */
 function projectNoun(provider: HarnessProvider): string {
   return provider === "gemini"
@@ -140,6 +201,8 @@ function projectNoun(provider: HarnessProvider): string {
         ? "Claude project"
         : "Qwen Web project";
 }
+
+const shortProjectNoun = (provider: HarnessProvider) => (provider === "qwen" ? "Qwen project" : projectNoun(provider));
 
 /** The slash commands of the service a session runs on, worded for it. */
 function providerCommands(provider: HarnessProvider): acp.AvailableCommand[] {
@@ -265,9 +328,7 @@ function buildConfigOptions(
   if (session.projectId && !projects.some((project) => project.id === session.projectId)) {
     projectOptions.push({ value: session.projectId, name: `Project ${session.projectId.slice(0, 8)}…`, description: null });
   }
-  const chatModels = models.filter(
-    (m) => !m.chatTypes || m.chatTypes.length === 0 || m.chatTypes.includes("t2t"),
-  );
+  const chatModels = models.filter(isChatModel);
   const modelList = mergeCurrentModel(chatModels, session.model);
   const chatOptions: Array<{ value: string; name: string; description: string | null }> = [
     {
@@ -444,6 +505,16 @@ function buildSessionModeState(currentMode: AgentPermissionMode): acp.SessionMod
   };
 }
 
+/** The file name a resource address ends in. */
+function resourceName(uri: string): string {
+  const base = path.basename(uri);
+  try {
+    return path.basename(decodeURIComponent(base));
+  } catch {
+    return base;
+  }
+}
+
 function promptBlocksToText(blocks: acp.ContentBlock[]): string {
   const parts: string[] = [];
   for (const block of blocks) {
@@ -478,7 +549,7 @@ async function uploadPromptFiles(
     const attachment = block.type === "image" || block.type === "audio"
       ? { data: block.data, mime: block.mimeType, name: undefined }
       : block.type === "resource" && "blob" in block.resource
-        ? { data: block.resource.blob, mime: block.resource.mimeType ?? "application/octet-stream", name: path.basename(block.resource.uri) }
+        ? { data: block.resource.blob, mime: block.resource.mimeType ?? "application/octet-stream", name: resourceName(block.resource.uri) }
         : undefined;
     if (!attachment) continue;
     if (signal?.aborted) break;
@@ -519,10 +590,11 @@ function queueSessionUpdate(
 }
 
 /** Renders chat messages as one markdown message for clients that cannot show history items. */
-function formatHistoryInline(entries: Array<{ role: string; text: string }>): string {
+function formatHistoryInline(entries: Array<{ role: string; text: string }>, service: HarnessProvider): string {
+  const speaker = service === "qwen" ? "Qwen" : serviceName(service);
   return entries.map(({ role, text }) => {
     const clipped = text.length > 1500 ? `${text.slice(0, 1500)}…` : text;
-    return `**${role === "user" ? "You" : "Qwen"}:**\n${clipped}`;
+    return `**${role === "user" ? "You" : speaker}:**\n${clipped}`;
   }).join("\n\n---\n\n");
 }
 
@@ -541,7 +613,7 @@ function replaySessionHistory(record: AcpSessionRecord, client: acp.AgentContext
     queueSessionUpdate(record, client, {
       sessionUpdate: "agent_message_chunk",
       messageId: crypto.randomUUID(),
-      content: { type: "text", text: `${formatHistoryInline(latest) || "_The chat has no messages yet._"}\n\n---\n\n` },
+      content: { type: "text", text: `${formatHistoryInline(latest, record.session.service) || "_The chat has no messages yet._"}\n\n---\n\n` },
     });
     return;
   }
@@ -561,7 +633,7 @@ async function maybeRefreshModelsInBackground(
 ): Promise<void> {
   if (backend.kind === "browser") {
     const service = backend.provider ?? "qwen";
-    const cdpOverride = getCdpUrlOverride();
+    const cdpOverride = record.cdpUrl ?? getCdpUrlOverride();
     const state = inService(service, () => readSavedBrowserState());
     const target = cdpOverride ?? state?.cdpUrl;
     if (!target) return;
@@ -608,10 +680,11 @@ async function refreshWorkspaceChoices(
   const { backend, projectId } = record.session;
   if (backend.kind === "browser") {
     // The settings probe should not launch Chrome just to fill a picker.
-    const target = getCdpUrlOverride() ?? inService(record.session.service, () => readSavedBrowserState())?.cdpUrl;
+    const target = record.cdpUrl ?? getCdpUrlOverride() ?? inService(record.session.service, () => readSavedBrowserState())?.cdpUrl;
     if (!target || !(await probeCdpEndpoint(target, 1_000))) return;
   }
-  const canApply = () => !signal.aborted && !record.closed && projectId === record.session.projectId;
+  // A list that arrives late must not replace the one of the service or project the session moved to.
+  const canApply = () => !signal.aborted && !record.closed && backend === record.session.backend && projectId === record.session.projectId;
   if (!canApply()) return;
 
   await Promise.allSettled([
@@ -722,8 +795,9 @@ async function configureSession(
       break;
     }
     case "chat": {
-      // Attaching the current chat again would post its history again and renumber the rewind points.
-      if (val && val === record.session.chatId) break;
+      // Attaching the current chat again would post its history again and renumber the rewind points, and a
+      // client sending back the empty choice of a chat not yet started must not drop the retained context.
+      if (val === (record.session.chatId ?? "")) break;
       if (val.startsWith("new:")) {
         // A stored T3 selection may be sent again when a session reconnects.
         if (record.session.chatId && val === `new:${record.session.chatId}`) record.session.resetConversation();
@@ -766,7 +840,7 @@ async function configureSession(
           const project = await getProject(backend, projectId, signal);
           record.projects = [...record.projects, project];
         } catch (err) {
-          throw acp.RequestError.invalidParams({ configId, value: val }, `Unknown Qwen project: ${(err as Error).message}`);
+          throw acp.RequestError.invalidParams({ configId, value: val }, `Unknown ${shortProjectNoun(record.session.service)}: ${(err as Error).message}`);
         }
       }
       if ((record.session.projectId ?? "") !== projectId) {
@@ -817,15 +891,24 @@ async function runSlashCommand(
   const command = ACP_COMMANDS.find((item) => item.name === match?.[1]);
   if (!command || command.name === "steer") return undefined;
   let value = match?.[2]?.trim() ?? "";
+  const { service } = record.session;
+  const usage = () => `Usage: /${command.name} <${command.input!.hint}>`;
+  const projectList = () => `${service}:${record.session.account}`;
+  const chatList = () => `${projectList()}:${record.session.projectId ?? ""}`;
+  if (QWEN_ONLY_COMMANDS.has(command.name) && service !== "qwen") {
+    return `/${command.name} works on Qwen Web only; this conversation runs on ${serviceName(service)}.`;
+  }
   if (command.name === "models") {
     return [
-      "Chat models", ...record.models.map((model) => model.id),
-      "Image models", ...IMAGE_MODELS.map((model) => model.id),
-      "Video models", ...Object.keys(VIDEO_MODELS),
+      "Chat models", ...record.models.filter(isChatModel).map((model) => model.id),
+      ...(service === "qwen"
+        ? ["Image models", ...IMAGE_MODELS.map((model) => model.id), "Video models", ...Object.keys(VIDEO_MODELS)]
+        : []),
     ].join("\n");
   }
   if (command.name === "chats") {
     record.chats = await listWorkspaceChats(record.session.backend, record.session.projectId, signal);
+    record.listedChats = { of: chatList(), rows: record.chats };
     publishConfig(record, client);
     return record.chats.slice(0, 20).map((chat, index) => `${index + 1}. ${chat.title} (${chat.id})`).join("\n")
       || `No ${serviceName(record.session.service)} chats found.`;
@@ -834,19 +917,22 @@ async function runSlashCommand(
     const backend = record.session.backend;
     if (!backend.apiRequest && !backend.projectsApi) return "This backend does not support projects.";
     record.projects = await listProjects(backend, signal);
+    record.listedProjects = { of: projectList(), rows: record.projects };
     publishConfig(record, client);
     return record.projects.map((project, index) =>
       `${index + 1}. ${project.name} (${project.id})${project.id === record.session.projectId ? " — current" : ""}`
-    ).join("\n") || "No Qwen projects found.";
+    ).join("\n") || `No ${shortProjectNoun(service)}s found.`;
   }
   if (command.name === "project" && /^\d+$/.test(value)) {
-    value = record.projects[Number(value) - 1]?.id ?? "";
+    const shown = record.listedProjects?.of === projectList() ? record.listedProjects.rows : record.projects;
+    value = shown[Number(value) - 1]?.id ?? "";
     if (!value) return "Choose an existing number from /projects.";
   }
   if (command.name === "web-mode" && !value) {
     return Object.entries(WEB_MODES).map(([id, mode]) => `${id} — ${mode.label}`).join("\n");
   }
   if (command.name === "usage") {
+    if (value && !/^0*[1-9]\d*$/.test(value)) return usage();
     const backend = record.session.backend;
     const days = Math.min(90, Math.max(1, Number(value) || 7));
     const billing = await backend.getBilling?.(signal).catch(() => undefined);
@@ -864,6 +950,7 @@ async function runSlashCommand(
   if (command.name === "compact") {
     try {
       const summary = await record.session.compactNow(signal);
+      publishConfig(record, client);
       return `Compacted. The next request starts a new ${serviceName(record.session.service)} chat with this summary:\n\n${summary}`;
     } catch (err) {
       return (err as Error).message;
@@ -881,7 +968,7 @@ async function runSlashCommand(
       })
       .filter(({ text }) => text);
     if (entries.length === 0) return "No earlier messages in this chat.";
-    return `${formatHistoryInline(entries)}\n\n---\n\n${page.hasMore ? "Run /older again for earlier messages." : "This is the beginning of the chat."}`;
+    return `${formatHistoryInline(entries, service)}\n\n---\n\n${page.hasMore ? "Run /older again for earlier messages." : "This is the beginning of the chat."}`;
   }
   if (command.name === "history") {
     const prompts = record.session.promptHistory();
@@ -892,16 +979,21 @@ async function runSlashCommand(
     }).join("\n") || "This conversation has no rewind points.";
   }
   if (command.name === "rewind" || command.name === "fork") {
-    const [turnArg, scope] = value.split(/\s+/);
-    const chatOnly = scope === "chat" || turnArg === "chat";
-    const turn = turnArg && turnArg !== "chat" ? Number(turnArg) : undefined;
+    const words = value.split(/\s+/).filter(Boolean);
+    const chatOnly = words.includes("chat");
+    const [turnArg, ...extra] = words.filter((word) => word !== "chat");
+    // A mistyped argument must not rewind another turn, or restore files that were meant to stay.
+    if (extra.length > 0) return usage();
+    const turn = turnArg === undefined ? undefined : Number(turnArg);
     try {
       if (command.name === "rewind") {
         if (chatOnly) {
           const prompt = record.session.rewind(turn);
+          publishConfig(record, client);
           return `Rewound before: ${prompt}\nWorkspace files are unchanged.`;
         }
         const { prompt, restored, skipped } = record.session.rewindWithFiles(turn);
+        publishConfig(record, client);
         return [
           `Rewound before: ${prompt}`,
           restored.length ? `Restored files:\n${restored.map((f) => `- ${f}`).join("\n")}` : "No files were changed by the agent since then.",
@@ -910,6 +1002,7 @@ async function runSlashCommand(
         ].filter(Boolean).join("\n");
       }
       record.session.fork(turn);
+      publishConfig(record, client);
       return "The next request will start a new web chat with the retained context.";
     } catch (err) {
       return (err as Error).message;
@@ -933,7 +1026,7 @@ async function runSlashCommand(
       "The next message starts a fresh conversation.",
     ].filter(Boolean).join("\n");
   }
-  if (command.input && !value) return `Usage: /${command.name} <${command.input.hint}>`;
+  if (command.input && !value) return usage();
   if (command.name === "project-new") {
     if (record.session.mode === "plan") return "Project creation is unavailable in read-only plan mode.";
     if (/\r|\n/.test(value)) return "Provide the project name on one line.";
@@ -949,12 +1042,20 @@ async function runSlashCommand(
   const chatAction = command.name === "resume" || command.name === "new";
   const configId = chatAction ? "chat" : command.name.replaceAll("-", "_");
   if (command.name === "resume" && /^\d+$/.test(value)) {
-    value = record.chats[Number(value) - 1]?.id ?? "";
+    const shown = record.listedChats?.of === chatList() ? record.listedChats.rows : record.chats;
+    value = shown[Number(value) - 1]?.id ?? "";
     if (!value) return "Choose an existing number from /chats.";
   }
-  await configureSession(record, configId, command.name === "new" ? "" : value, client, signal);
+  await configureSession(record, configId, command.name === "new" ? "new" : value, client, signal);
   publishConfig(record, client);
   return command.name === "new" ? "Ready for a new chat." : `${command.name}: ${value}`;
+}
+
+/** What session/list calls a session: the first thing the person typed, without the context a client wraps it in. */
+function sessionTitle(state: ReturnType<AgentSession["snapshot"]>): string {
+  const first = state.transcript.find((entry) => entry.role === "user" && !isToolFollowUp(entry.content));
+  const typed = first ? visibleUserText(first.content).replace(/\s+/g, " ").trim().slice(0, 240) : "";
+  return typed || (state.checkpoints[0]?.prompt ?? `New ${serviceName(serviceOfModel(state.model))} chat`);
 }
 
 export function createAcpAgentApp(opts: {
@@ -986,6 +1087,8 @@ export function createAcpAgentApp(opts: {
   trace?: (event: Record<string, unknown>) => void;
   /** On session/close, delete the web chats of sessions whose T3 Code thread was deleted. */
   cleanupDeletedT3Threads?: boolean;
+  /** The Chrome named with --cdp: the pickers are filled from it. */
+  cdpUrl?: string;
 }): acp.AgentApp {
   const { backend } = opts;
   const accounts = opts.accounts ?? new AccountPool(backend);
@@ -1024,6 +1127,7 @@ export function createAcpAgentApp(opts: {
       return {
         session, models, chats: [], projects: [], notifyChain: Promise.resolve(),
         inlineHistory: clientName.startsWith("t3"),
+        cdpUrl: opts.cdpUrl,
       };
     } catch (err) {
       await mcp.close(id);
@@ -1032,7 +1136,11 @@ export function createAcpAgentApp(opts: {
   }
 
   const workspace = (cwd: string) => path.resolve(cwd || process.cwd());
-  const save = (record: AcpSessionRecord) => store.save(record.session.id, record.session.cwd, record.session.snapshot());
+  const save = (record: AcpSessionRecord) => {
+    const state = record.session.snapshot();
+    // A restart during /review must not leave the session in plan mode.
+    store.save(record.session.id, record.session.cwd, record.savedMode ? { ...state, mode: record.savedMode } : state);
+  };
   /** Deletes a session's own web chats (queued for later when that fails) and its local state. */
   const removeSession = async (id: string, ownedChats: readonly string[]) => {
     const { failed, skipped } = await deleteChats((account, service) => accounts.get(account, service), ownedChats, AbortSignal.timeout(30_000))
@@ -1083,7 +1191,7 @@ export function createAcpAgentApp(opts: {
       }
       const record = await createRecord(sessionId, cwd, params.mcpServers ?? [], signal, saved?.state);
       try {
-        if (!saved) await record.session.attachChat(sessionId);
+        if (!saved) await resumeChat(record.session, sessionId);
         await loadWorkspaceChoices(record, signal);
         signal.throwIfAborted();
         save(record);
@@ -1152,11 +1260,10 @@ export function createAcpAgentApp(opts: {
       const record = await createRecord(sessionId, workspace(params.cwd), params.mcpServers, signal);
       let resume = opts.resume;
       try {
-        if (!resume && opts.continueLatest) resume = (await backend.listChats?.())?.[0]?.id;
+        // With --project, the latest chat of that project.
+        if (!resume && opts.continueLatest) resume = (await listWorkspaceChats(record.session.backend, record.session.projectId, signal))[0]?.id;
         if (resume) {
-          await record.session.attachChat(resume, opts.webMode);
-          // Attaching takes the chat's model.
-          if (opts.defaultModel) record.session.setModel(opts.defaultModel);
+          await resumeChat(record.session, resume, opts.webMode, opts.defaultModel);
         } else if (opts.continueLatest) throw acp.RequestError.invalidParams(undefined, `No existing ${serviceName(record.session.service)} chats found.`);
         await loadWorkspaceChoices(record, signal);
         signal.throwIfAborted();
@@ -1182,16 +1289,15 @@ export function createAcpAgentApp(opts: {
       const known = new Set([...all.map(({ id }) => id), ...saved.map(({ entry }) => entry.state.chatId)]);
       const local = page === 1 ? saved.map(({ id, entry }) => ({
         sessionId: id, cwd: entry.cwd, updatedAt: entry.updatedAt,
-        title: entry.state.checkpoints[0]?.prompt ?? `New ${serviceName(serviceOfModel(entry.state.model))} chat`,
+        title: sessionTitle(entry.state),
       })) : [];
       let web: QwenChatSummary[];
       try {
         web = await backend.listChats?.({ page }) ?? [];
       } catch (err) {
-        if (local.length && (err instanceof AuthRequiredError || err instanceof VerificationRequiredError)) {
-          return { sessions: local };
-        }
-        throw err;
+        if (!local.length) throw err;
+        process.stderr.write(`[chatrig acp] Could not list web chats: ${(err as Error).message}\n`);
+        return { sessions: local };
       }
       const online = web.filter(({ id }) => !known.has(id)).map((chat) => ({
         sessionId: chat.id, cwd, title: chat.title,
@@ -1228,6 +1334,8 @@ export function createAcpAgentApp(opts: {
     })
     .onRequest(acp.methods.agent.session.delete, async ({ params }) => {
       trace("session.delete", params);
+      // A load still running would save the session again after it was deleted.
+      if (loading.has(params.sessionId)) throw acp.RequestError.invalidParams(undefined, "Wait for the active session operation to finish.");
       const record = sessions.get(params.sessionId);
       if (record) {
         if (record.configuring) throw acp.RequestError.invalidParams(undefined, "Wait for the active session operation to finish.");
@@ -1245,7 +1353,13 @@ export function createAcpAgentApp(opts: {
         // An entry of session/list that is a web chat without a local session.
         const known = store.list().some(({ entry }) => entry.state.chatId === params.sessionId);
         if (known) throw acp.RequestError.invalidParams(undefined, "Delete the local session that uses this chat instead.");
-        const { failed } = await deleteChats(backend, [chatRef(backendAccount(backend), params.sessionId)], AbortSignal.timeout(20_000));
+        // A session of this agent that is already gone, not a web chat.
+        if (params.sessionId.startsWith("qwen_")) return {};
+        const own = backend.provider ?? "qwen";
+        const [service] = chatServices(params.sessionId, own);
+        const target = service === own ? backend : accounts.get(backendAccount(backend), service);
+        if (!target) throw acp.RequestError.internalError(undefined, `Could not delete the web chat: ${serviceName(service)} is not available in this session.`);
+        const { failed } = await deleteChats(() => target, [chatRef(backendAccount(backend), params.sessionId)], AbortSignal.timeout(20_000));
         if (failed.length) throw acp.RequestError.internalError(undefined, `Could not delete the web chat: ${failed[0].error}`);
       }
       return {};
@@ -1325,19 +1439,28 @@ export function createAcpAgentApp(opts: {
         throw acp.RequestError.invalidParams(undefined, "Wait for the active session operation to finish.");
       }
       const text = promptBlocksToText(params.prompt);
-      const control = params.prompt.every((block) => block.type === "text")
-        ? /^\/([\w-]+)(?:\s+(.*))?$/s.exec(text.trim())
-        : null;
+      // With attachments or @-mentions, the command is what the typed text block says.
+      const typed = params.prompt.every((block) => block.type === "text") ? undefined : params.prompt.find((block) => block.type === "text");
+      const head = typed ? typed.text : text;
+      const attached = typed ? promptBlocksToText(params.prompt.filter((block) => block !== typed)) : "";
+      const control = /^\/([\w-]+)(?:\s+(.*))?$/s.exec(head.trim());
       // /review and the user's own commands expand into a normal prompt.
-      const expanded = control ? expandUserCommand(record.session.cwd, text, BUILTIN_COMMAND_NAMES) : undefined;
+      const expanded = control ? expandUserCommand(record.session.cwd, head, BUILTIN_COMMAND_NAMES) : undefined;
       if (expanded?.kind === "error") {
         queueSessionUpdate(record, client, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: expanded.message } });
         await record.notifyChain;
         return { stopReason: "end_turn" as const };
       }
-      const command = expanded ? undefined : ACP_COMMANDS.find(({ name }) => name === control?.[1]);
+      const named = expanded ? undefined : ACP_COMMANDS.find(({ name }) => name === control?.[1]);
+      // A command beside attachments must not swallow them: a picture or a file makes it a message,
+      // and so does text after a command that takes no argument.
+      const isMessage = typed !== undefined && named !== undefined && named.name !== "steer" && (
+        params.prompt.some((block) => block.type === "image" || block.type === "audio" || (block.type === "resource" && "blob" in block.resource))
+        || (!named.input && Boolean(control?.[2]?.trim())));
+      const command = isMessage ? undefined : named;
       const isSteer = command?.name === "steer";
-      if (isSteer && !control?.[2]?.trim()) {
+      // A bare /steer beside an attachment steers with the attachment.
+      if (isSteer && !control?.[2]?.trim() && !typed) {
         throw acp.RequestError.invalidParams(undefined, "Usage: /steer <instruction>.");
       }
       const previous = record.activeDone;
@@ -1346,7 +1469,8 @@ export function createAcpAgentApp(opts: {
       }
       const previousPrompt = record.activePrompt;
       const ac = new AbortController();
-      const instruction = isSteer ? control![2].trim() : expanded?.prompt ?? text;
+      const expandedText = isSteer ? (control![2] ?? "").trim() : expanded?.prompt;
+      const instruction = expandedText === undefined ? text : [expandedText, attached].filter(Boolean).join("\n\n");
       if (signal.aborted) return { stopReason: "cancelled" as const };
       record.activeAbort?.abort();
       record.activeAbort = ac;
@@ -1366,13 +1490,13 @@ export function createAcpAgentApp(opts: {
         }
         if (ac.signal.aborted) return { stopReason: "cancelled" as const };
         if (command && !isSteer) {
-          const reply = await runSlashCommand(text, record, client, ac.signal);
+          const reply = await runSlashCommand(head, record, client, ac.signal);
           if (reply !== undefined) {
             queueSessionUpdate(record, client, {
               sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply },
             });
             await record.notifyChain;
-            return { stopReason: "end_turn" as const };
+            return { stopReason: ac.signal.aborted ? "cancelled" as const : "end_turn" as const };
           }
         }
         const { files, notes } = await uploadPromptFiles(record.session.backend, params.prompt, ac.signal);
@@ -1384,7 +1508,22 @@ export function createAcpAgentApp(opts: {
         record.session.contextWindow = record.models.find((m) => m.id === record.session.model)?.contextWindow;
         // /review runs read-only whatever the session mode is.
         const restoreMode = expanded?.readOnly && record.session.mode !== "plan" ? record.session.mode : undefined;
-        if (restoreMode) record.session.mode = "plan";
+        if (restoreMode) {
+          record.savedMode = restoreMode;
+          record.session.mode = "plan";
+        }
+        const startedOn = record.session.backend;
+        /** After a failover to another web chat or account, the pickers and commands are the new one's. */
+        const followMove = () => {
+          if (record.session.backend === startedOn) return;
+          record.chats = [];
+          record.projects = [];
+          record.models = mergeCurrentModel(record.models, record.session.model);
+          queueSessionUpdate(record, client, { sessionUpdate: "available_commands_update", availableCommands: availableCommands(record.session.cwd, record.session.service) });
+          publishConfig(record, client);
+        };
+        /** The diffs of this turn's edits: a result's content would replace them in the client. */
+        const diffs = new Map<string, acp.ToolCallContent>();
         const result = await record.session.runTurn(
           userText,
           {
@@ -1419,6 +1558,7 @@ export function createAcpAgentApp(opts: {
               });
             },
             onToolStart: (ev) => {
+              if (ev.diff) diffs.set(ev.toolCallId, { type: "diff", ...ev.diff });
               queueSessionUpdate(record, client, {
                 sessionUpdate: "tool_call",
                 toolCallId: ev.toolCallId,
@@ -1435,12 +1575,14 @@ export function createAcpAgentApp(opts: {
               });
             },
             onToolUpdate: (ev) => {
+              const diff = ev.status === "completed" ? diffs.get(ev.toolCallId) : undefined;
               queueSessionUpdate(record, client, {
                 sessionUpdate: "tool_call_update",
                 toolCallId: ev.toolCallId,
                 status: ev.status,
                 content: ev.output
                   ? [
+                      ...(diff ? [diff] : []),
                       {
                         type: "content",
                         content: { type: "text", text: ev.output },
@@ -1457,6 +1599,8 @@ export function createAcpAgentApp(opts: {
             requestPermission: async (ev): Promise<PermissionDecision> => {
               // Ensure tool_call notification lands before permission prompt
               await record.notifyChain;
+              // No "always" holds for a protected file, so it is not offered for one.
+              const guarded = ev.protected === true;
               const permReq: acp.RequestPermissionRequest = {
                 sessionId: record.session.id,
                 toolCall: {
@@ -1479,7 +1623,7 @@ export function createAcpAgentApp(opts: {
                 },
                 options: [
                   { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
-                  { optionId: "allow_always", name: "Always allow", kind: "allow_always" },
+                  ...(guarded ? [] : [{ optionId: "allow_always", name: "Always allow", kind: "allow_always" as const }]),
                   { optionId: "reject_once", name: "Reject", kind: "reject_once" },
                 ],
               };
@@ -1511,6 +1655,8 @@ export function createAcpAgentApp(opts: {
           { files: files.length > 0 ? files : undefined },
         ).finally(() => {
           if (restoreMode) record.session.mode = restoreMode;
+          record.savedMode = undefined;
+          followMove();
         });
 
         if (result.images && result.images.length > 0) {
@@ -1560,6 +1706,9 @@ export function createAcpAgentApp(opts: {
           return { stopReason: "end_turn" as const };
         }
 
+        // A value the person typed was refused: the web chat had no part in it.
+        const refused = err instanceof acp.RequestError && err.code === -32602;
+
         // A failed prompt makes clients such as T3 discard the ACP session and
         // start a new one, which loses the web chat. Report the error and keep it.
         queueSessionUpdate(record, client, {
@@ -1568,7 +1717,9 @@ export function createAcpAgentApp(opts: {
             type: "text",
             text: isQwenOverloaded(err)
               ? `\n\n**${serviceName(record.session.service)} is still overloaded after several retries.** Send the request again in a minute; the conversation continues from the last reply.\n`
-              : `\n\n**${serviceName(record.session.service)} error:** ${(err as Error).message}\n`,
+              : refused
+                ? `\n\n**Error:** ${err.message.replace(/^Invalid params: /, "")}\n`
+                : `\n\n**${serviceName(record.session.service)} error:** ${(err as Error).message}\n`,
           },
         });
         await record.notifyChain;
@@ -1610,7 +1761,13 @@ export async function runAcpServer(
     : createBrowserBackend({ service: serviceOfModel(startModel), cdpUrl: opts?.cdpUrl, headless: opts?.headless });
 
   const accounts = new AccountPool(backend, backend.kind === "browser"
-    ? { create: (account, service) => createBrowserBackend({ service, account, headless: opts?.headless }) }
+    ? {
+        create: (account, service) => createBrowserBackend({
+          service, account, headless: opts?.headless,
+          // --cdp names the Chrome of the account in use; another account has its own.
+          cdpUrl: account === currentAccount() ? opts?.cdpUrl : undefined,
+        }),
+      }
     : {});
   const mcp = new McpTools();
   const persistent = backend.kind === "browser" || envValue("CHATRIG_HOME");

@@ -162,10 +162,11 @@ const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof
 
 /**
  * Parses `claude_ai_bootstrap_models_config` from `/api/bootstrap` (or an
- * organization object). Primary models come first, with Sonnet 5.5 leading when
+ * organization object): of the account's organizations, the one in use (`orgId`)
+ * when it lists any. Primary models come first, with Sonnet 5.5 leading when
  * present; inactive models are skipped.
  */
-export function parseClaudeModels(response: unknown): ClaudeModel[] {
+export function parseClaudeModels(response: unknown, orgId?: string): ClaudeModel[] {
   let rawList: unknown[] = [];
   if (Array.isArray(response)) {
     rawList = response;
@@ -173,8 +174,8 @@ export function parseClaudeModels(response: unknown): ClaudeModel[] {
     if (Array.isArray(response.claude_ai_bootstrap_models_config)) {
       rawList = response.claude_ai_bootstrap_models_config;
     } else if (isObj(response.account) && Array.isArray(response.account.memberships)) {
-      for (const m of response.account.memberships) {
-        const org = isObj(m) && isObj(m.organization) ? m.organization : undefined;
+      const orgs = response.account.memberships.map((m) => (isObj(m) && isObj(m.organization) ? m.organization : undefined));
+      for (const org of [...orgs.filter((o) => orgId && o?.uuid === orgId), ...orgs]) {
         if (org && Array.isArray(org.claude_ai_bootstrap_models_config)) {
           rawList = org.claude_ai_bootstrap_models_config;
           break;

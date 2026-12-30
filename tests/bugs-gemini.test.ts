@@ -4,8 +4,11 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeGeminiAccountTool } from "../src/agent/gemini-account-tools.js";
 import { getHarnessPaths } from "../src/config.js";
+import { AuthRequiredError } from "../src/errors.js";
 import { GeminiBackend } from "../src/gemini/backend.js";
-import { cleanReplyText, GeminiReplyStream } from "../src/gemini/frames.js";
+import { cleanReplyText, couldBeCannedReply, GeminiReplyStream, isCannedReply } from "../src/gemini/frames.js";
+import { geminiLimitReached, parseGeminiUsage } from "../src/gemini/limits.js";
+import { parseSchedules, scheduleUpdateRequest } from "../src/gemini/rpc.js";
 
 // The backend runs against a fake page: the in-page finders are evaluated against a fake DOM,
 // typing and clicking change it, and replies are fed in as the bytes of the reply stream.
@@ -43,6 +46,8 @@ class FakePage {
   log: string[] = [];
   /** The messages that left the composer. */
   sent: string[] = [];
+  /** The UI language the page declares. */
+  lang = "en";
   name = "";
   closed = false;
   private selected = false;
@@ -89,6 +94,7 @@ class FakePage {
     });
     const response = (text: string) => ({ innerText: text, querySelector: () => null, querySelectorAll: () => [] });
     return {
+      documentElement: { lang: this.lang },
       querySelector: (selector: string) => (selector.includes("contenteditable") ? { innerText: this.composer } : selector.startsWith("button.send-button") ? { offsetWidth: 10 } : null),
       querySelectorAll: (selector: string) => (selector === "button" ? this.buttons.map(element) : selector === "model-response" ? this.replies.map(response) : []),
     };
@@ -826,5 +832,741 @@ describe("account tools", () => {
     } finally {
       process.off("unhandledRejection", listener);
     }
+  });
+});
+
+// ---------- a fake DOM for finders that look further than buttons ----------
+
+interface El {
+  /** The selectors it matches, e.g. "button" or '[role="menuitemradio"]'. */
+  is: string[];
+  innerText?: string;
+  attrs?: Record<string, string>;
+  offsetWidth?: number;
+  find?: (selector: string) => unknown;
+  findAll?: (selector: string) => unknown[];
+  closest?: (selector: string) => unknown;
+  click?: () => void;
+}
+
+class Dom {
+  els: El[] = [];
+  address = `${APP}/abc`;
+  lang = "en";
+  keys: string[] = [];
+  keyboard = { press: async (key: string) => void this.keys.push(key) };
+  url = () => this.address;
+  isClosed = () => false;
+  goto = async (url: string) => void (this.address = url);
+  reload = async () => {};
+
+  add(el: El): El {
+    const full = Object.assign(el, {
+      offsetWidth: el.offsetWidth ?? 10,
+      getBoundingClientRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+      innerText: el.innerText ?? "",
+      dataset: {},
+      className: "",
+      getAttribute: (name: string) => el.attrs?.[name] ?? null,
+      querySelector: (selector: string) => el.find?.(selector) ?? null,
+      querySelectorAll: (selector: string) => el.findAll?.(selector) ?? [],
+      closest: el.closest ?? (() => null),
+      click: el.click ?? (() => {}),
+    });
+    this.els.push(full);
+    return full;
+  }
+
+  private query(selector: string): El[] {
+    const parts = selector.split(",").map((s) => s.trim());
+    return this.els.filter((el) => parts.some((part) => el.is.includes(part)));
+  }
+
+  evaluate = async (script: unknown, arg?: unknown): Promise<unknown> => {
+    const document = {
+      documentElement: { lang: this.lang },
+      querySelector: (selector: string) => this.query(selector)[0] ?? null,
+      querySelectorAll: (selector: string) => this.query(selector),
+    };
+    const location = { pathname: new URL(this.address).pathname };
+    const run = new Function("document", "location", `return (${String(script)})`)(document, location) as unknown;
+    return typeof script === "function" ? (run as (a: unknown) => unknown)(arg) : run;
+  };
+}
+
+/** A backend whose clicks act on the fake DOM: a finder's element is clicked. */
+function domBackend(dom: Dom) {
+  const backend = new GeminiBackend({ account: "default", headless: true });
+  const hidden = backend as unknown as Hidden;
+  const clicked: string[] = [];
+  vi.spyOn(hidden, "click").mockImplementation(async (...args: unknown[]) => {
+    const el = (await dom.evaluate(String(args[2]))) as El | undefined;
+    if (!el) throw new Error(`${String(args[3])} is not on the page`);
+    clicked.push(String(args[3]));
+    el.click?.();
+  });
+  vi.spyOn(hidden, "waitFor").mockImplementation(async (...args: unknown[]) => Boolean(await dom.evaluate(`!!(${String(args[1])})`)));
+  vi.spyOn(hidden, "moveTo").mockResolvedValue({ x: 0, y: 0 });
+  return { backend, hidden, clicked };
+}
+
+const radio = (dom: Dom, text: string, checked: boolean, click: () => void = () => {}) =>
+  dom.add({ is: ['[role="menuitemradio"]'], innerText: text, attrs: { "aria-checked": String(checked) }, click });
+
+const picker = (dom: Dom, text: string) => dom.add({ is: ["button"], innerText: text, attrs: { "aria-label": "Выбор режима" } });
+
+describe("a Russian UI", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("switches off a composer tool left on", async () => {
+    const dom = new Dom();
+    const chip = dom.add({ is: ["button"], attrs: { "aria-label": "Отключить поиск" }, click: () => void dom.els.splice(dom.els.indexOf(chip), 1) });
+    const { hidden, clicked } = domBackend(dom);
+    await finish(watch(hidden.disableTools({}, dom)));
+    expect(clicked).toEqual(["a tool chip"]);
+  });
+
+  it("picks Auto under its translated name", async () => {
+    const dom = new Dom();
+    const button = picker(dom, "4 Neon");
+    radio(dom, "Авто\nМодель подбирается для запроса", false, () => void (button.innerText = "Авто"));
+    const { hidden, clicked } = domBackend(dom);
+    const state = await finish(watch(hidden.selectModel({}, dom, "gemini-auto")));
+    expect(state.error).toBeUndefined();
+    expect(clicked).toContain("the Auto model");
+  });
+
+  it("sets the thinking level by its translated name", async () => {
+    const dom = new Dom();
+    picker(dom, "4 Neon");
+    let high = 0;
+    radio(dom, "Низкий", true);
+    radio(dom, "Высокий", false, () => void high++);
+    const { hidden } = domBackend(dom);
+    await finish(watch(hidden.selectThinking({}, dom, "enabled")));
+    expect(high).toBe(1);
+  });
+
+  it("does not type over the one-time consent for Tasks", async () => {
+    const dom = new Dom();
+    dom.add({ is: ["button"], innerText: "Задача", attrs: { "aria-pressed": "true" } });
+    dom.add({ is: ["mat-dialog-container"], innerText: "Поручайте задачи агенту, который действует от вашего имени" });
+    const { hidden } = domBackend(dom);
+    const state = await finish(watch(hidden.useTaskMode({}, dom)));
+    expect(state.error?.message).toContain("consent");
+  });
+
+  it("sees that a task waits for an answer", async () => {
+    const dom = new Dom();
+    const footer = { querySelector: (s: string) => (s === ".processing-state-text" ? { innerText: "Ожидает вашего ответа" } : null) };
+    dom.add({ is: ["model-response"], find: (s) => (s === "remy-goal-status-footer" ? footer : null) });
+    const { hidden } = domBackend(dom);
+    expect(await hidden.taskState(dom)).toMatchObject({ waiting: true, ended: false });
+  });
+
+  it("deletes a chat's public link whatever the exact wording of its button", async () => {
+    const dom = new Dom();
+    const deleted: string[] = [];
+    dom.add({ is: ["button"], attrs: { "aria-label": "Удалить чат: Second" }, click: () => void deleted.push("chat") });
+    dom.add({ is: ["button"], attrs: { "aria-label": "Удалить общедоступную ссылку: Second" }, click: () => void deleted.push("link") });
+    dom.add({ is: ['[role="dialog"] button'], innerText: "Удалить", click: () => void deleted.push("confirm") });
+    const { backend, hidden } = domBackend(dom);
+    vi.spyOn(hidden, "rpc").mockResolvedValue([null, null, [["c_b", "Second"]]]);
+    vi.spyOn(hidden, "acquireLane").mockResolvedValue({ page: dom, cdp: {} });
+    vi.spyOn(hidden, "releaseLane").mockImplementation(() => {});
+    const state = await finish(watch(backend.unshareChat("c_b")));
+    expect(state.value).toBe(true);
+    expect(deleted).toEqual(["link", "confirm"]);
+    expect(dom.address).toBe("https://gemini.google.com/sharing?hl=en");
+  });
+
+  it("does not claim there is no public link when it cannot tell the button", async () => {
+    const dom = new Dom();
+    let clicks = 0;
+    dom.add({ is: ["button"], attrs: { "aria-label": "Supprimer le lien public : Second" }, click: () => void clicks++ });
+    const { backend, hidden } = domBackend(dom);
+    vi.spyOn(hidden, "rpc").mockResolvedValue([null, null, [["c_b", "Second"]]]);
+    vi.spyOn(hidden, "acquireLane").mockResolvedValue({ page: dom, cdp: {} });
+    vi.spyOn(hidden, "releaseLane").mockImplementation(() => {});
+    const state = await finish(watch(backend.unshareChat("c_b")));
+    expect(state.error?.message).toContain("could not tell");
+    expect(clicks).toBe(0);
+  });
+
+  it("closes a notice left open", async () => {
+    const dom = new Dom();
+    let closed = 0;
+    const dialog = dom.add({ is: ["mat-dialog-container"], findAll: () => [{ innerText: "Понятно", getAttribute: () => null, click: () => void (closed++, dom.els.splice(dom.els.indexOf(dialog), 1)) }] });
+    const { hidden } = domBackend(dom);
+    await finish(watch(hidden.dismissDialogs(dom)));
+    expect(closed).toBe(1);
+  });
+});
+
+describe("the thinking level", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("returns to the account's own level on the next auto turn", async () => {
+    const dom = new Dom();
+    picker(dom, "4 Neon");
+    const picked: string[] = [];
+    const levels = ["Low", "High"].map((name) => radio(dom, name, name === "High", () => {
+      picked.push(name);
+      for (const level of levels) level.attrs!["aria-checked"] = String(level.innerText === name);
+    }));
+    const { hidden, clicked } = domBackend(dom);
+    await finish(watch(hidden.selectThinking({}, dom, "disabled")));
+    await finish(watch(hidden.selectThinking({}, dom, "auto")));
+    expect(picked).toEqual(["Low", "High"]);
+    // Nothing more to restore: the picker stays closed.
+    clicked.length = 0;
+    await finish(watch(hidden.selectThinking({}, dom, "auto")));
+    expect(clicked).toEqual([]);
+  });
+
+  it("is skipped on a page without a model picker", async () => {
+    const dom = new Dom();
+    const { hidden, clicked } = domBackend(dom);
+    const state = await finish(watch(hidden.selectThinking({}, dom, "disabled")));
+    expect(state.error).toBeUndefined();
+    expect(clicked).toEqual([]);
+  });
+});
+
+describe("replies cut short or left running", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("does not end a paused reply early in a UI whose stop button it cannot name", async () => {
+    const t = setup();
+    t.page.lang = "de";
+    t.page.button("Antwort stoppen");
+    const r = run(t);
+    await pass(5_000);
+    t.reply("The first half,");
+    await pass(8_000);
+    expect(r.state.done).toBe(false);
+    t.reply("The first half, and the second.", { done: true });
+    await finish(r.state);
+    expect(r.state.value?.answer).toBe("The first half, and the second.");
+  });
+
+  it("knows a stock refusal written with a typographic apostrophe", () => {
+    expect(isCannedReply("I\u2019m having a hard time fulfilling your request.")).toBe(true);
+    expect(couldBeCannedReply("I\u2019m having")).toBe(true);
+  });
+
+  it("stops a second attempt that stalls before showing anything", async () => {
+    const t = setup();
+    let stops = 0;
+    t.page.button("Stop response", () => stops++);
+    const r = run(t);
+    await finish(r.state);
+    expect(t.page.sent).toHaveLength(2);
+    expect(stops).toBe(2);
+  });
+
+  it("stops a reply it gives up on after 15 minutes", async () => {
+    const t = setup();
+    let stops = 0;
+    t.page.button("Stop response", () => stops++);
+    const r = run(t);
+    await pass(5_000);
+    for (let i = 0; i < 17 && !r.state.done; i++) {
+      t.reply(`part ${i}`);
+      await pass(60_000);
+    }
+    expect(r.state.error?.message).toContain("longer than 15 minutes");
+    expect(stops).toBe(1);
+  });
+
+  it("sends a stalled temporary chat's message to a temporary chat again", async () => {
+    const t = setup();
+    const temporary = vi.spyOn(t.hidden, "useTemporaryChat").mockResolvedValue(undefined);
+    const r = run(t, { chatId: "new:1", temporary: true });
+    await pass(5_000);
+    t.reply("", { id: "r_1" });
+    await pass(100_000);
+    t.reply("Fresh.", { id: "r_2", done: true });
+    await finish(r.state);
+    expect(t.page.sent).toHaveLength(2);
+    expect(temporary).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not wait on a tab that was closed", async () => {
+    const t = setup();
+    const r = run(t);
+    await pass(5_000);
+    t.reply("Half");
+    await t.page.close();
+    await pass(2_000);
+    expect(r.state.error?.message).toContain("tab was closed");
+  });
+
+  it("refuses to send into a new chat when the asked one is gone", async () => {
+    const dom = new Dom();
+    dom.goto = async () => void (dom.address = APP);
+    const { hidden } = domBackend(dom);
+    hidden.waitFor.mockResolvedValue(true);
+    vi.spyOn(hidden, "dismissDialogs").mockResolvedValue(undefined);
+    const state = await finish(watch(hidden.openChat(dom, "c_gone")));
+    expect(state.error?.message).toContain("c_gone");
+    const there = await finish(watch(hidden.openChat(dom, "new:1")));
+    expect(there.error).toBeUndefined();
+  });
+
+  it("says a signed-out tab needs a sign-in, not that the chat was deleted", async () => {
+    const dom = new Dom();
+    dom.add({ is: ['a[href*="accounts.google.com/ServiceLogin"]'] });
+    dom.goto = async () => void (dom.address = APP);
+    const { hidden } = domBackend(dom);
+    hidden.waitFor.mockResolvedValue(true);
+    vi.spyOn(hidden, "dismissDialogs").mockResolvedValue(undefined);
+    const state = await finish(watch(hidden.openChat(dom, "c_gone")));
+    expect(state.error).toBeInstanceOf(AuthRequiredError);
+  });
+
+  it.each([
+    ["Google's sign-in page", "https://accounts.google.com/v3/signin/identifier", false, true],
+    ["a guest page whose composer is not there", `${APP}`, true, true],
+    ["a page that has not finished loading", `${APP}`, false, undefined],
+  ])("tells a status check whether %s means signed out", async (_name, address, guestLink, signedOut) => {
+    const dom = new Dom();
+    dom.address = address;
+    if (guestLink) dom.add({ is: ['a[href*="accounts.google.com/ServiceLogin"]'] });
+    const { hidden } = domBackend(dom);
+    vi.spyOn(hidden, "ensureBrowser").mockResolvedValue({ browser: { contexts: () => [{ pages: () => [] }] } });
+    vi.spyOn(hidden, "ensurePage").mockResolvedValue({ page: dom });
+    const result = (await finish(watch(hidden.checkAuthStatus()))).value as unknown as { signedOut?: boolean };
+    expect(result).toMatchObject({ authenticated: false });
+    expect(result.signedOut).toBe(signedOut);
+  });
+
+  it("does not send with a file that is still uploading", async () => {
+    const dom = new Dom() as Dom & { locator: () => unknown };
+    dom.locator = () => ({ first: () => ({ setInputFiles: async () => {} }) });
+    const { hidden } = domBackend(dom);
+    hidden.waitFor.mockResolvedValue(true);
+    dom.evaluate = async (script) => String(script).includes("progressbar") && !String(script).includes("click()");
+    const state = await finish(watch(hidden.attachFiles({}, dom, [{ name: "a", mime: "text/plain", data: Buffer.from("a") }])));
+    expect(state.error?.message).toContain("still uploading");
+  });
+});
+
+describe("Deep Research", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("does not press the Start research button of an earlier plan", async () => {
+    const dom = new Dom();
+    const old = dom.add({ is: ["model-response"] });
+    dom.add({ is: ["button"], innerText: "Start research", closest: () => old });
+    const { hidden, clicked } = domBackend(dom);
+    const plan = { chatId: "c_abc", thought: "", answer: "Which years?" };
+    const state = await finish(watch(hidden.startResearch(dom, {}, params(), {}, undefined, plan, 1)));
+    expect(clicked).toEqual([]);
+    expect(state.value).toBe(plan);
+  });
+
+  it("does not send the research again when its start is not confirmed", async () => {
+    const t = setup();
+    let starts = 0;
+    t.page.button("Start research", () => starts++);
+    const r = run(t, { webTool: "deep_research" });
+    await pass(5_000);
+    t.reply("", { id: "r_1", done: true });
+    await finish(r.state, 400_000);
+    expect(t.page.sent).toHaveLength(1);
+    expect(t.page.log.filter((l) => l === "click Start research")).toHaveLength(1);
+    expect(r.state.error?.message).toContain("not sent again");
+  });
+
+  it("is cancelled at once, not at the next look", async () => {
+    const t = setup();
+    const cancel = new AbortController();
+    const state = watch(t.hidden.followTurn("c_abc", 3_600_000, 30_000, () => undefined, () => undefined, {}, cancel.signal));
+    await pass(1_000);
+    cancel.abort();
+    await pass(10);
+    expect(state.error?.name).toBe("AbortError");
+  });
+});
+
+describe("video that will not come", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  function video(signal?: AbortSignal) {
+    const t = setup();
+    return { t, ...run(t, { webTool: "video" }, signal) };
+  }
+
+  it("returns Gemini's question instead of waiting for a video", async () => {
+    const v = video();
+    const poll = vi.spyOn(v.t.hidden, "followTurn");
+    await pass(5_000);
+    v.t.reply("Which style do you want: realistic or animated?", { done: true });
+    await finish(v.state);
+    expect(poll).not.toHaveBeenCalled();
+    expect(v.state.value?.answer).toContain("realistic or animated");
+  });
+
+  it.each([
+    ["keeps waiting when the announcement's own words are read again", "I’m generating your video now. I can't create speech in Klingon!", false],
+    ["stops when a failure the announcement lacks appears", "I'm generating your video now. I can't create speech in Klingon. Sorry, I couldn't generate that video.", true],
+  ])("%s", async (_name, stored, failed) => {
+    const v = video();
+    let found: unknown;
+    vi.spyOn(v.t.hidden, "followTurn").mockImplementation(async (...args: unknown[]) => {
+      found = (args[3] as (payload: unknown) => unknown)([[[["c_abc", "r_1"], null, null, [[["rc", [stored]]]]]]]);
+      return found as never;
+    });
+    await pass(5_000);
+    v.t.reply("I'm generating your video now. I can't create speech in Klingon.", { done: true });
+    await finish(v.state);
+    expect(Boolean(found)).toBe(failed);
+  });
+
+  it("stops waiting when the started video fails", async () => {
+    const v = video();
+    vi.spyOn(v.t.hidden, "rpc").mockResolvedValue([[[["c_abc", "r_1"], null, null, [[["rc", ["Sorry, I couldn't generate that video."]]]]]]]);
+    await pass(5_000);
+    v.t.reply("I'm generating your video.", { done: true });
+    await finish(v.state, 60_000);
+    expect(v.state.value?.answer).toBe("Sorry, I couldn't generate that video.");
+  });
+
+  it("reports a used-up limit when no reply starts at all", async () => {
+    const v = video();
+    v.t.hidden.limitError.mockResolvedValue(new Error("Gemini usage limit reached"));
+    await finish(v.state);
+    expect(v.state.error?.message).toBe("Gemini usage limit reached");
+    expect(v.t.page.sent).toHaveLength(1);
+  });
+
+  it("presses the stop control when cancelled while the video is made", async () => {
+    const cancel = new AbortController();
+    const v = video(cancel.signal);
+    let stops = 0;
+    v.t.page.button("Stop response", () => stops++);
+    vi.spyOn(v.t.hidden, "rpc").mockResolvedValue([]);
+    vi.spyOn(v.t.hidden, "send").mockImplementation(async () => {});
+    await pass(5_000);
+    v.t.reply("I'm generating your video.", { done: true });
+    await pass(2_000);
+    cancel.abort();
+    await finish(v.state, 2_000);
+    expect(v.state.error?.name).toBe("AbortError");
+    expect(stops).toBe(1);
+  });
+});
+
+describe("tasks", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  it("keeps following after one failed look at the page", async () => {
+    const t = setup();
+    const running = { responses: 1, status: "", ended: false, waiting: false, options: [], question: "", text: "" };
+    let looks = 0;
+    vi.spyOn(t.hidden, "taskState").mockImplementation(async () => {
+      looks++;
+      if (looks === 20) return { ...running, responses: 0 };
+      return looks < 25 ? { ...running, status: "Working" } : { ...running, status: "Complete", ended: true, text: "All done." };
+    });
+    const state = await finish(watch(t.hidden.followTask(t.page, { chatId: "c_abc", thought: "", answer: "On it." })));
+    expect(state.value).toMatchObject({ answer: "All done." });
+  });
+
+  it("opens the task's chat when its link names another Google account slot", async () => {
+    const t = setup();
+    vi.spyOn(t.hidden, "waitFor").mockResolvedValue(true);
+    vi.spyOn(t.hidden, "taskState").mockResolvedValue({ responses: 1, status: "Complete", ended: true, waiting: false, options: [], question: "", text: "" });
+    await finish(run(t, { webTool: "task", taskAnswer: "yes", taskChatId: "https://gemini.google.com/u/1/app/5acdbc?hl=en" }).state);
+    expect(t.hidden.openChat).toHaveBeenCalledWith(t.page, "c_5acdbc");
+  });
+});
+
+describe("sign-in and downloads", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  /** Google's sign-in pages: each Enter moves on along `paths` and then stays on the last one. */
+  function google(paths: string[]) {
+    const backend = new GeminiBackend({ account: "default", headless: true });
+    const hidden = backend as unknown as Hidden;
+    let at = 0;
+    let typed = "";
+    const submitted: string[] = [];
+    const page = {
+      url: () => paths[at]!,
+      goto: async () => {},
+      close: async () => {},
+      evaluate: async () => false,
+      keyboard: { press: async () => {
+        submitted.push(typed);
+        typed = "";
+        at = Math.min(at + 1, paths.length - 1);
+      } },
+    };
+    const cdp = { send: async (method: string, p?: { text: string }) => void (method === "Input.insertText" && (typed += p!.text)), detach: async () => {} };
+    vi.spyOn(hidden, "ensureBrowser").mockResolvedValue({ browser: { contexts: () => [{ newCDPSession: async () => cdp }] } });
+    vi.spyOn(hidden, "newTab").mockResolvedValue(page);
+    vi.spyOn(hidden, "waitFor").mockResolvedValue(true);
+    vi.spyOn(hidden, "click").mockResolvedValue(undefined);
+    return { backend, submitted };
+  }
+
+  it("types a password Google does not accept only once", async () => {
+    const accounts = "https://accounts.google.com";
+    const g = google([`${accounts}/v3/signin/identifier`, `${accounts}/v3/signin/challenge/pwd`]);
+    const state = await finish(watch(g.backend.signInWithPassword({ email: "a@b.c", password: "secret" })));
+    expect(state.error?.message).toContain("did not finish");
+    expect(g.submitted).toEqual(["a@b.c", "secret"]);
+  });
+
+  it("types nothing into a profile that is signed in already", async () => {
+    const g = google([APP]);
+    const state = await finish(watch(g.backend.signInWithPassword({ email: "a@b.c", password: "secret" })));
+    expect(state.error).toBeUndefined();
+    expect(g.submitted).toEqual([]);
+  });
+
+  it("tries the other addresses of an image when one fails or is a web page", async () => {
+    const backend = new GeminiBackend({ account: "default", headless: true });
+    const hidden = backend as unknown as Hidden;
+    let calls = 0;
+    const response = (type: string, body: string) => ({ ok: () => true, headers: () => ({ "content-type": type }), body: async () => Buffer.from(body) });
+    const get = async () => {
+      calls++;
+      if (calls === 1) throw new Error("socket hang up");
+      return calls === 2 ? response("text/html; charset=utf-8", "<html>Sign in</html>") : response("image/png", "PNGDATA");
+    };
+    vi.spyOn(hidden, "ensureBrowser").mockResolvedValue({ browser: { contexts: () => [{ request: { get } }] } });
+    await expect(backend.downloadImage("https://lh3.googleusercontent.com/gg-dl/abc")).resolves.toEqual(Buffer.from("PNGDATA"));
+  });
+});
+
+describe("account tool arguments and results", () => {
+  function tools(context: Record<string, unknown> = {}) {
+    const backend = new GeminiBackend({ account: "default", headless: true });
+    const hidden = backend as unknown as Hidden;
+    const rpc = vi.spyOn(hidden, "rpc").mockResolvedValue([]);
+    const call = (name: string, args: Record<string, unknown>) => executeGeminiAccountTool(name, args, home, undefined, { backend, ...context } as never);
+    return { backend, hidden, rpc, call };
+  }
+
+  const source = (title: string) => ({ ref: `notebooks/n/sources/${title}`, id: title, title, ready: true });
+
+  it.each(["https://share.gemini.google/abc", "My chat"])("deletes nothing for %j", async (chat_id) => {
+    const { call, rpc } = tools();
+    expect((await call("gemini_chats", { action: "delete", chat_id })).ok).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it.each(["new:1f2e", "8f3a5c1e-4c1e-9a2b-3aea-e21f6c47aa01"])("says there is no Gemini chat for the current chat %j", async (chatId) => {
+    const { call, rpc } = tools({ chatId });
+    const res = await call("gemini_chats", { action: "share", chat_id: "current" });
+    expect(res.output).toContain("no Gemini chat");
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("lists a notebook's chats past the first page", async () => {
+    const { call, rpc } = tools();
+    rpc.mockImplementation(async (...args: unknown[]) => ((args[1] as unknown[])[1] ? [null, null, [["c_b", "Second"]]] : [null, "next", [["c_a", "First"]]]));
+    const res = await call("gemini_notebooks", { action: "list_chats", notebook_id: "n" });
+    expect(res.output).toBe("c_a  First\nc_b  Second");
+  });
+
+  it("does not report an update that changed nothing", async () => {
+    const { call, rpc } = tools();
+    expect((await call("gemini_notebooks", { action: "update", notebook_id: "n" })).ok).toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("refuses an address it cannot add instead of leaving it out", async () => {
+    const { backend, call } = tools();
+    const add = vi.spyOn(backend, "addNotebookWebSources").mockResolvedValue();
+    const res = await call("gemini_notebooks", { action: "add_source", notebook_id: "n", urls: ["https://a.com", "b.com"] });
+    expect(res.ok).toBe(false);
+    expect(res.output).toContain("b.com");
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it("takes one address or file given as text", async () => {
+    const { backend, call } = tools();
+    const add = vi.spyOn(backend, "addNotebookWebSources").mockResolvedValue();
+    vi.spyOn(backend, "addNotebookTextSource").mockResolvedValue();
+    vi.spyOn(backend, "notebookSources").mockResolvedValue([]);
+    await call("gemini_notebooks", { action: "add_source", notebook_id: "n", urls: "https://a.com", text: "note" });
+    expect(add).toHaveBeenCalledWith("n", ["https://a.com"], undefined);
+  });
+
+  it("says which sources were added before one failed, and when files did not upload", async () => {
+    const { backend, call } = tools();
+    fs.writeFileSync(path.join(home, "a.txt"), "a");
+    fs.writeFileSync(path.join(home, "b.txt"), "b");
+    const order: string[] = [];
+    const files = vi.spyOn(backend, "addNotebookFileSources").mockImplementation(async () => {
+      order.push("files");
+      return [source("a.txt")];
+    });
+    vi.spyOn(backend, "notebookSources").mockResolvedValue([source("a.txt")]);
+    vi.spyOn(backend, "addNotebookWebSources").mockImplementation(async (_id, urls) => {
+      order.push("url");
+      if (urls[0] === "https://b.com") throw new Error("HTTP 500");
+    });
+    const short = await call("gemini_notebooks", { action: "add_source", notebook_id: "n", paths: ["a.txt", "b.txt"] });
+    expect(short.ok).toBe(false);
+    expect(short.output).toContain("1 of 2 files");
+    files.mockClear();
+    order.length = 0;
+    const failed = await call("gemini_notebooks", { action: "add_source", notebook_id: "n", paths: ["a.txt"], urls: ["https://a.com", "https://b.com"] });
+    expect(failed.ok).toBe(false);
+    expect(failed.output).toContain("Already added: a.txt, https://a.com");
+    // Files first: the upload tells new sources by what was listed before it.
+    expect(order).toEqual(["files", "url", "url"]);
+  });
+
+  it("does not delete one of two skills of the same name", async () => {
+    const { backend, call } = tools();
+    const skill = (id: string) => ({ id, name: "notes", description: "", instructions: "", enabled: true, skillMd: "" });
+    vi.spyOn(backend, "listSkills").mockResolvedValue([skill("s1"), skill("s2")]);
+    const remove = vi.spyOn(backend, "deleteSkill").mockResolvedValue();
+    const res = await call("gemini_skills", { action: "delete", skill: "notes" });
+    expect(res.ok).toBe(false);
+    expect(res.output).toContain("s1, s2");
+    expect(remove).not.toHaveBeenCalled();
+    expect((await call("gemini_skills", { action: "delete", skill: "s2" })).ok).toBe(true);
+  });
+
+  it("reads a SKILL.md description that runs over several lines", async () => {
+    const { backend, call } = tools();
+    const create = vi.spyOn(backend, "createSkill").mockResolvedValue({ id: "i", name: "notes", description: "", instructions: "", enabled: true, skillMd: "" });
+    fs.writeFileSync(path.join(home, "SKILL.md"), "---\nname: notes\ndescription: >\n  Use for meeting\n  notes.\n---\nSummarize.\n");
+    await call("gemini_skills", { action: "create", path: "SKILL.md" });
+    expect(create.mock.calls[0]![0].description).toBe("Use for meeting notes.");
+    fs.writeFileSync(path.join(home, "SKILL.md"), "---\nname: notes\ndescription: Use for meeting\n  notes.\n---\nSummarize.\n");
+    await call("gemini_skills", { action: "create", path: "SKILL.md" });
+    expect(create.mock.calls[1]![0].description).toBe("Use for meeting notes.");
+  });
+
+  it("adds a skill again that was deleted in the web app meanwhile", async () => {
+    vi.useFakeTimers();
+    const { backend, rpc } = tools();
+    rpc.mockImplementation(async (...args: unknown[]) => (args[0] === "fqaGEc" ? [["id1", "fresh-ideas", "", "", true]] : []));
+    vi.spyOn(backend, "listSkills").mockResolvedValue([]);
+    await backend.addSkill("fresh-ideas");
+    vi.advanceTimersByTime(5 * 60_000);
+    rpc.mockClear();
+    await backend.addSkill("fresh-ideas");
+    expect(rpc.mock.calls.map((c) => c[0])).toContain("fqaGEc");
+  });
+
+  it("finds the skill it created under the name Gemini gave it", async () => {
+    vi.useFakeTimers();
+    const { backend, hidden } = tools();
+    const skill = { id: "new", name: "meeting-notes", description: "", instructions: "", enabled: true, skillMd: "md" };
+    vi.spyOn(backend, "listSkills").mockResolvedValueOnce([]).mockResolvedValue([skill]);
+    const page = { goto: async () => {}, evaluate: async () => "" };
+    vi.spyOn(hidden, "acquireLane").mockResolvedValue({ page, cdp: { send: async () => ({}) } });
+    vi.spyOn(hidden, "releaseLane").mockImplementation(() => {});
+    vi.spyOn(hidden, "waitFor").mockResolvedValue(true);
+    vi.spyOn(hidden, "click").mockResolvedValue(undefined);
+    const state = await finish(watch(backend.createSkill({ name: "Meeting Notes", description: "d", instructions: "i" })));
+    expect(state.value?.id).toBe("new");
+  });
+
+  it("refuses days that are not a list, and shows when a plan is cut", async () => {
+    const { backend, call } = tools();
+    const update = vi.spyOn(backend, "updateSchedule");
+    const res = await call("gemini_scheduled", { action: "update", schedule: "s", name: "n", days: "mon" });
+    expect(res.ok).toBe(false);
+    expect(update).not.toHaveBeenCalled();
+    const plan = "word ".repeat(1_000);
+    vi.spyOn(backend, "listSchedules").mockResolvedValue([{ id: "s", name: "s", active: true, when: "", timeZone: "", plan, raw: [] }]);
+    expect((await call("gemini_scheduled", { action: "list" })).output).toContain("characters in all");
+  });
+
+  it("does not turn a schedule that is neither daily nor weekly into a daily one", () => {
+    const monthly = parseSchedules([[["s1", "rent", true, null, null, [[1], [9]]]]])[0]!;
+    expect(() => scheduleUpdateRequest(monthly, { hour: 10 })).toThrow(/daily nor weekly/);
+    expect(() => scheduleUpdateRequest(monthly, { days: ["mon"] })).toThrow(/hour/);
+    expect(() => scheduleUpdateRequest(monthly, { days: ["mon"], hour: 8 })).not.toThrow();
+  });
+
+  it("keeps the minutes of a schedule when only its days change", () => {
+    const daily = parseSchedules([[["s1", "hello", true, [[8, 30]]]]])[0]!;
+    const [weekly] = scheduleUpdateRequest(daily, { days: ["mon"] }) as unknown[][];
+    expect(weekly![4]).toEqual([[1], [8, 30]]);
+  });
+
+  it("does not answer an unknown account action with the limits", async () => {
+    const { backend, call } = tools();
+    const limits = vi.spyOn(backend, "getUsageLimits");
+    expect((await call("gemini_account", { action: "schedules" })).ok).toBe(false);
+    expect(limits).not.toHaveBeenCalled();
+  });
+
+  it("does not call a pool without a credit count used up", () => {
+    const limits = parseGeminiUsage({ data: { viewer: { if_can_see_usage_limits: { rpcs: { getUsageInfo: { pools: [{ poolType: "GXU_FIVE_HOURLY", percentageUsed: 0.2 }] } } } } } });
+    expect(geminiLimitReached(limits)).toBeUndefined();
+    expect(limits.pools[0]).toMatchObject({ balance: 80, total: 100 });
+  });
+
+  it("keeps earlier downloads of a chat's media, and says when a file failed", async () => {
+    const { backend, call } = tools();
+    const mp4 = (mark: string) => Buffer.from(`0000ftyp${mark}`);
+    vi.spyOn(backend, "chatMedia").mockResolvedValue({ text: "", media: ["a", "b"], previews: [] });
+    const download = vi.spyOn(backend, "downloadImage").mockImplementation(async (url) => {
+      if (url === "b") throw new Error("gone");
+      return mp4("one");
+    });
+    const first = await call("gemini_chats", { action: "media", chat_id: "c_a" });
+    expect(first.output).toContain("1 file could not be downloaded");
+    download.mockResolvedValue(mp4("two"));
+    await call("gemini_chats", { action: "media", chat_id: "c_a" });
+    const saved = fs.readdirSync(path.join(home, "gemini-media")).map((f) => fs.readFileSync(path.join(home, "gemini-media", f)).toString());
+    expect(saved).toContain("0000ftypone");
+    expect(saved).toContain("0000ftyptwo");
+  });
+
+  it("does not return the chat page as the daily brief", async () => {
+    vi.useFakeTimers();
+    const { backend, hidden } = tools();
+    const page = { url: () => APP, goto: async () => {}, evaluate: async () => "Hello, Ivan" };
+    vi.spyOn(hidden, "acquireLane").mockResolvedValue({ page });
+    vi.spyOn(hidden, "releaseLane").mockImplementation(() => {});
+    const state = await finish(watch(backend.dailyBrief()));
+    expect(state.value).toContain("no Daily brief");
+  });
+
+  it("does not report a Personal Intelligence change that did not happen", async () => {
+    vi.useFakeTimers();
+    const dom = new Dom();
+    dom.add({ is: ["button"], attrs: { "aria-label": "Upload & tools" } });
+    // Turning it on closes the menu and asks for consent instead.
+    const toggle = dom.add({ is: ['[role="switch"]'], innerText: "Personal Intelligence", attrs: { "aria-checked": "false" }, click: () => void dom.els.splice(dom.els.indexOf(toggle), 1, ...[]) });
+    const { backend, hidden } = domBackend(dom);
+    const menu = toggle;
+    hidden.click.mockImplementation(async (...args: unknown[]) => {
+      if (args[3] === "the tools menu" && !dom.els.includes(menu)) dom.els.push(menu);
+      else if (args[3] === "Personal Intelligence") menu.click!();
+    });
+    vi.spyOn(hidden, "acquireLane").mockResolvedValue({ page: dom, cdp: {} });
+    vi.spyOn(hidden, "releaseLane").mockImplementation(() => {});
+    vi.spyOn(hidden, "openChat").mockResolvedValue(undefined);
+    vi.spyOn(hidden, "dismissDialogs").mockResolvedValue(undefined);
+    const state = await finish(watch(backend.personalIntelligence(true)));
+    expect(state.error?.message).toContain("did not switch");
   });
 });

@@ -93,7 +93,8 @@ describe("direct Qwen client", () => {
     expect(await DirectQwenClient.load(fetchImpl)!.chatApiGet("/api/v2/chats/?page=1")).toBeUndefined();
     expect(readSessionSnapshot()?.chatApiBlockedUntil).toBeGreaterThan(Date.now());
     expect(await DirectQwenClient.load(fetchImpl)!.chatApiGet("/api/v2/chats/?page=1")).toBeUndefined();
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    // The request and the one renewal tried before giving up; nothing for the second request.
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it("returns chat API data when Qwen accepts the request", async () => {

@@ -333,7 +333,7 @@ describe("agent self-call tools", () => {
         model: "qwen3.7-plus",
         chatId,
         parentId: parent,
-        onWebTurn: (rid) => advanced.push(rid),
+        onWebTurn: (rid) => advanced.push(rid!),
       },
     );
     expect(res.ok).toBe(true);

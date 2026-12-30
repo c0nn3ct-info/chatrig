@@ -1,7 +1,37 @@
 #!/bin/sh
 set -eu
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH"
+# A client started from a desktop or from cron has a short PATH. Add the usual tool folders that are
+# missing ahead of the system ones. A folder already listed keeps its place, so the user's own node
+# and tools (nvm, a Python venv) still come first, here and in the agent's shell commands.
+missing=""
+for dir in /opt/homebrew/bin /usr/local/bin "${HOME:-}/.bun/bin" "${HOME:-}/.local/bin"; do
+  case ":${PATH:-}:" in
+    *":$dir:"*) ;;
+    *) missing="${missing:+$missing:}$dir" ;;
+  esac
+done
+
+own=""
+system="${PATH:-}"
+while [ -n "$system" ]; do
+  dir="${system%%:*}"
+  case "$dir" in
+    /usr/bin | /bin | /usr/sbin | /sbin) break ;;
+  esac
+  own="${own:+$own:}$dir"
+  case "$system" in
+    *:*) system="${system#*:}" ;;
+    *) system="" ;;
+  esac
+done
+
+# Joined part by part: an empty entry in PATH would mean the current folder.
+PATH="$own"
+for part in "$missing" "$system"; do
+  if [ -n "$part" ]; then PATH="${PATH:+$PATH:}$part"; fi
+done
+export PATH
 
 SCRIPT_PATH="$0"
 while [ -L "$SCRIPT_PATH" ]; do

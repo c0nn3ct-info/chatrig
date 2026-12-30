@@ -7,7 +7,7 @@ Run `chatrig` for examples, `chatrig --help` for the full command list or `chatr
 
 ## Sign in and check a profile
 
-Run `chatrig login` in a terminal and choose the services you use. You can enter names or numbers. For example, `qwen,chatgpt` and `1,3` select the same pair. Press Enter for all four. Skip the menu with `chatrig login --all` or name one service.
+Run `chatrig login` in a terminal and choose the services you use. You can enter names or numbers. For example, `qwen,chatgpt` and `1,3` select the same pair. Press Enter for all four. Skip the menu with `chatrig login --all` or name one service. If sign-in to one service times out, chatrig goes on to the next and then lists the ones to retry.
 
 ```bash
 chatrig login claude --account work
@@ -29,7 +29,7 @@ Use the same account name for your tasks. Omit `--account work` to use the defau
 
 For a script that requires Claude, run `chatrig status claude --check --json`. The command exits with code 1 if any selected service cannot confirm sign-in. Gemini guest access also returns code 1, and so does a web app in which chatrig cannot find the parts it needs (listed in `ui`). Choose either `--check` or `--offline`.
 
-The JSON object contains one entry per service in `services`. Inspect `auth` for the result. Only `authenticated` confirms a live session. With Chrome closed, `saved` means there is evidence of an earlier sign-in and `unknown` means none was found. A live check can also return `guest` or `unconfirmed`. Each entry includes `profile`, `chrome`, `login` and a model count in `models.count`. The top-level `missingLoginTools` lists missing programs for remote sign-in.
+The JSON object contains one entry per service in `services`. Inspect `auth` for the result. Only `authenticated` confirms a live session. With Chrome closed, `saved` means there is evidence of an earlier sign-in and `unknown` means none was found. A live check can also return `guest`, `signed-out` when the service says there is no session, or `unconfirmed` when it cannot tell. Each entry includes `profile`, `chrome`, `login` and a model count in `models.count`. The top-level `missingLoginTools` lists missing programs for remote sign-in.
 
 `chatrig models claude --offline --json` lists cached or built-in models. Use `chatrig models claude --refresh` to fetch the current list through Chrome.
 
@@ -59,7 +59,7 @@ Ctrl+C cancels a running turn. Ctrl+D at an empty prompt exits. If a chat is act
 
 Find a chat ID with `chatrig chats claude` and supply it to `chatrig chat --resume <chatId>`. You can also use `--resume` with `run` or `-p`.
 
-`--continue` uses the first chat in the selected account's list. That chat may have come from a different client. Qwen can also omit project chats from the list. For scripts, keep the chat ID and pass `--resume`. The two flags are mutually exclusive.
+`--continue` uses the first chat in the selected account's list, or with `--project` the first chat of that project. That chat may have come from a different client. Qwen can also omit project chats from the list. For scripts, keep the chat ID and pass `--resume`. The two flags are mutually exclusive.
 
 ## Compare models
 
@@ -160,12 +160,12 @@ This table covers ACP clients such as T3 Code. For the commands available in `ch
 | `/thinking <enabled\|auto\|disabled>` | Set the thinking mode |
 | `/search <on\|off>` | Toggle Qwen web search |
 | `/sandbox <off\|workspace\|workspace-offline>` | Set the shell sandbox |
-| `/chats`, `/resume <id or number>`, `/new` | List, resume or start Qwen Web chats |
+| `/chats`, `/resume <id or number>`, `/new` | List, resume or start chats on the current model's web chat |
 | `/clear` | Delete the web chats this session created and start fresh ([Sessions](/docs/sessions#deleting-chats)) |
-| `/projects`, `/project <id\|number\|none>`, `/project-new <name>` | Work inside [Qwen projects](/docs/qwen#projects) |
+| `/projects`, `/project <id\|number\|none>`, `/project-new <name>` | Work inside the web chat's projects ([Qwen projects](/docs/qwen#projects), Gemini notebooks, ChatGPT and Claude projects) |
 | `/history`, `/older`, `/rewind [n] [chat]` | Navigate and rewind the conversation ([Sessions](/docs/sessions)) |
 | `/compact`, `/fork [n]`, `/steer <text>` | Manage context ([Sessions](/docs/sessions)) |
 | `/review [branch]` | Read-only review of uncommitted changes or a branch diff |
 | `/limits`, `/usage [days]` | [Limits, usage and cost](/docs/qwen#limits) |
 
-Custom commands from `.chatrig/commands/` and `.agents/commands/` appear in the same list.
+`/image-model`, `/video-model`, `/web-mode` and `/search` are offered only on Qwen Web. Custom commands from `.chatrig/commands/` and `.agents/commands/` appear in the same list. A message with an attached image or file goes to the model even when it starts like a built-in command, unless the command can run without losing any of it. Custom commands and `/review` expand with attachments too.

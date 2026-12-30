@@ -152,6 +152,15 @@ export function contentImages(content: ChatGptContent | undefined): string[] {
 }
 
 /**
+ * Spans that are the model's own text, where nothing reads as the page's markup: code (fenced or inline), its tool
+ * call blocks and what it escaped. A span still open at the end counts, so a reply reads the same while it streams.
+ */
+const LITERAL = /(`{3,})[\s\S]*?(?:\1|$)|<escape>[\s\S]*?(?:<\/escape>|$)|<(local_tool_call|tool_call)\b[^<>]*>[\s\S]*?(?:<\/\2>|$)|`[^`\n]+`/g;
+
+/** A link without the tag ChatGPT adds to it; the link's other parameters stay. */
+const untracked = (text: string): string => text.replace(/\?utm_source=chatgpt\.com&/g, "?").replace(/[?&]utm_source=chatgpt\.com/g, "");
+
+/**
  * Reply text as a reader sees it: citation and entity markers (private-use
  * characters U+E200..U+E206 around "cite", "entity", "turn0search1") are
  * replaced with the links the page shows, or dropped.
@@ -165,8 +174,12 @@ export function cleanReplyText(text: string, references?: unknown): string {
     if (typeof ref.alt === "string" && ref.alt.trim()) replacement = ref.alt;
     else if (Array.isArray(ref.items) && isObj(ref.items[0]) && typeof ref.items[0].url === "string") {
       const item = ref.items[0];
-      replacement = ` ([${typeof item.title === "string" && item.title ? item.title : "source"}](${String(item.url).replace(/[?&]utm_source=chatgpt\.com/, "")}))`;
-    } else if (ref.type === "entity" && Array.isArray(ref.name ? [ref.name] : [])) replacement = String(ref.name);
+      replacement = ` ([${typeof item.title === "string" && item.title ? item.title : "source"}](${untracked(String(item.url))}))`;
+    } else if (ref.type === "entity") {
+      // Without a name of its own, the marker's is read below.
+      if (typeof ref.name !== "string" || !ref.name) continue;
+      replacement = ref.name;
+    }
     out = out.split(ref.matched_text).join(replacement);
   }
   // Markers without a reference: an entity keeps its name, anything else goes.
@@ -175,24 +188,35 @@ export function cleanReplyText(text: string, references?: unknown): string {
   // A marker still arriving.
   out = out.replace(/\uE200[^\uE200\uE201\n]*$/, "");
   out = out.replace(/[\uE200-\uE206]/g, "");
-  // The model wraps literal markup (tags the page would otherwise read) in <escape>; the page shows what is inside.
+
+  const literal: string[] = [];
+  out = out.replace(LITERAL, (span: string) => {
+    // The model wraps literal markup (tags the page would otherwise read) in <escape>; the page shows what is inside.
+    const shown = span.startsWith("<escape>")
+      ? span.replace(/<\/?escape>/g, "").replace(/<\/?e(?:s(?:c(?:a(?:p(?:e)?)?)?)?)?$/, "")
+      : span.replace(/<escape>([\s\S]*?)<\/escape>/g, "$1");
+    return `\u0000${literal.push(shown) - 1}\u0000`;
+  });
   out = out.replace(/<\/?escape>/g, "").replace(/<\/?e(?:s(?:c(?:a(?:p(?:e)?)?)?)?)?$/, "");
   // Citations in the page's component markup point at the turn's search results, which only the page can show.
   out = out.replace(/ ?<Cite\s+refs=\{\[[^\]]*\]\}\s*\/>/g, "");
-  // The page's own components (weather cards, status badges) become plain text; code blocks stay as they are.
-  out = outsideCode(out, (part) =>
-    part
-      .replace(/<card\b[^>]*>([\s\S]*?)<\/card>/g, (_, body: string) => cardText(body))
-      .replace(/<(badge|caption)(?:\s+[a-z-]+="[^"]*")*\s*>([^<]*)<\/\1>/g, "$2")
-      // A component the page draws from its own data ('<CurrencyConverterWidgetWithSource from_currency="EUR" ... />',
-      // '<Cite ref="turn0search1"/>'): the reply's text carries what it shows; one with a text of its own keeps that text.
-      // Only tags with attributes: a bare '<Button />' in the text is the text's own.
-      .replace(/([ \t]*)<[A-Z][A-Za-z0-9]*(\s+[A-Za-z_][\w-]*=[^<>]*)\/>([ \t]*)/g, (_m: string, before: string, attrs: string, after: string) => {
-        const own = /(?:^|\s)(?:name|label|text|title)="([^"]+)"/.exec(attrs)?.[1];
-        return own ? `${before}${own}${after}` : "";
-      })
-      .replace(/\n{3,}/g, "\n\n"));
-  return out.replace(/\?utm_source=chatgpt\.com\)/g, ")").replace(/[?&]utm_source=chatgpt\.com/g, "");
+  // The page's own components (weather cards, status badges) become plain text.
+  out = out
+    .replace(/<card\b[^>]*>([\s\S]*?)<\/card>/g, (_, body: string) => cardText(body))
+    .replace(/<(badge|caption)(?:\s+[a-z-]+="[^"]*")*\s*>([^<]*)<\/\1>/g, "$2")
+    // A component the page draws from its own data ('<CurrencyConverterWidgetWithSource from_currency="EUR" ... />',
+    // '<Cite ref="turn0search1"/>'): the reply's text carries what it shows; one with a text of its own keeps that text.
+    // Only tags with attributes: a bare '<Button />' in the text is the text's own.
+    .replace(/([ \t]*)<[A-Z][A-Za-z0-9]*(\s+[A-Za-z_][\w-]*=[^<>]*)\/>([ \t]*)/g, (tag: string, before: string, attrs: string, after: string, at: number, whole: string) => {
+      const own = /(?:^|\s)(?:name|label|text|title)="([^"]+)"/.exec(attrs)?.[1];
+      if (own) return `${before}${own}${after}`;
+      // The words around it stay apart; at a line's edge or before punctuation the spaces go with it.
+      const left = whole[at - 1];
+      const right = whole[at + tag.length];
+      return (before || after) && left && left !== "\n" && right && !/[\n.,;:!?)\]]/.test(right) ? " " : "";
+    })
+    .replace(/\n{3,}/g, "\n\n");
+  return untracked(out).replace(/\u0000(\d+)\u0000/g, (mark: string, i: string) => literal[Number(i)] ?? mark);
 }
 
 /** Where the first web citation without a link yet starts, or -1. */
@@ -201,11 +225,6 @@ function unlinkedCitation(raw: string, references: unknown): number {
     if (!cleanReplyText(m[0], references)) return m.index;
   }
   return -1;
-}
-
-/** Runs `fn` on the text outside fenced code blocks (a fence still open at the end counts as code). */
-function outsideCode(text: string, fn: (part: string) => string): string {
-  return text.split(/(```[\s\S]*?(?:```|$))/).map((part, i) => (i % 2 ? part : fn(part))).join("");
 }
 
 /** A component card of the page ('<card><row><icon/><title>1°C</title>...</row></card>') as lines of text; a row's (or grid item's) parts share a line. */
@@ -250,7 +269,8 @@ function expandEach(text: string): string {
 
 /**
  * The part of a reply's text that can be shown while it streams: a page component still open at the end (a card or
- * badge the page has not closed yet, or the start of its tag) waits until it is whole and reads as text.
+ * badge the page has not closed yet, or the start of its tag) waits until it is whole and reads as text, and so does
+ * what may go once more text arrives (spaces before a component's tag, a link's tracking tag).
  */
 export function streamableText(text: string): string {
   const fences = text.match(/```/g)?.length ?? 0;
@@ -265,10 +285,33 @@ export function streamableText(text: string): string {
     const m = /<[A-Z][A-Za-z0-9]*(?:\s[^<>]*)?$/.exec(text);
     return m ? m.index : -1;
   })();
-  const cut = [open("card"), open("badge"), open("caption"), widget, text.search(/<(?:c(?:a(?:r(?:d)?|p(?:t(?:i(?:o(?:n)?)?)?)?)?)?|b(?:a(?:d(?:g(?:e)?)?)?)?)?$/)]
+  // "?utm_source=chatgpt.com" arriving: it is taken out once whole.
+  const parameter = Math.max(text.lastIndexOf("?"), text.lastIndexOf("&"));
+  const tracking = parameter >= 0 && "utm_source=chatgpt.com".startsWith(text.slice(parameter + 1)) ? parameter : -1;
+  const cut = [open("card"), open("badge"), open("caption"), widget, tracking, text.search(/<(?:c(?:a(?:r(?:d)?|p(?:t(?:i(?:o(?:n)?)?)?)?)?)?|b(?:a(?:d(?:g(?:e)?)?)?)?)?$/)]
     .filter((i) => i >= tail)
     .sort((a, b) => a - b)[0];
-  return cut === undefined ? text : text.slice(0, cut);
+  if (cut === undefined) return text;
+  return cut === widget ? text.slice(0, cut).replace(/[ \t]+$/, "") : text.slice(0, cut);
+}
+
+/**
+ * Where `full` goes on from the `shown` text of the same reply: its end, or, when the reply's text changed under what
+ * was already streamed, the place after the last words both have. Nothing after that is lost.
+ */
+export function resumeAt(shown: string, full: string): number {
+  if (full.startsWith(shown)) return shown.length;
+  for (let n = Math.min(24, shown.length); n >= 6; n--) {
+    const words = shown.slice(-n);
+    let best = -1;
+    for (let i = full.indexOf(words); i >= 0; i = full.indexOf(words, i + 1)) {
+      if (best < 0 || Math.abs(i + n - shown.length) < Math.abs(best - shown.length)) best = i + n;
+    }
+    if (best >= 0) return best;
+  }
+  let same = 0;
+  while (same < shown.length && shown[same] === full[same]) same++;
+  return same;
 }
 
 /** The model slug a message reports. */
@@ -309,7 +352,8 @@ export class ChatGptReplyStream {
 
   /** Feeds a chunk of the response body; returns whether anything changed. */
   push(chunk: string): boolean {
-    this.buffer += chunk.replace(/\r\n/g, "\n");
+    // On the whole buffer: a chunk may end between the two characters of a line break.
+    this.buffer = (this.buffer + chunk).replace(/\r\n/g, "\n");
     let changed = false;
     for (;;) {
       const end = this.buffer.indexOf("\n\n");
@@ -326,6 +370,11 @@ export class ChatGptReplyStream {
     if (this.buffer.trim()) this.event(this.buffer);
     this.buffer = "";
     this.ended = true;
+  }
+
+  /** Whether the body ended in the middle of a message, without the stream's closing event. */
+  cut(): boolean {
+    return this.ended && !this.complete && !this.asyncPending && this.turnMessages().at(-1)?.status === "in_progress";
   }
 
   private event(block: string): boolean {
@@ -381,6 +430,10 @@ export class ChatGptReplyStream {
         return true;
       case "message_stream_complete":
         this.complete = true;
+        return true;
+      case "stream_handoff":
+        // The rest comes another way: the reply is still being written.
+        this.asyncPending = true;
         return true;
       case "conversation_detail_metadata": {
         const limits = Array.isArray(value.model_limits) ? value.model_limits : [];

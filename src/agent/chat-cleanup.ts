@@ -12,7 +12,9 @@ import { deleteChat } from "../qwen/workspace-api.js";
 
 /** Whether a failed delete means the chat is already gone. */
 export function isMissingChat(err: unknown): boolean {
-  return /not.?found|404|does not exist|不存在/i.test((err as Error)?.message ?? "");
+  if ((err as { status?: number })?.status === 404) return true;
+  // Whole words only: a network failure says ENOTFOUND, and ids may hold "404".
+  return /\bnot[ _-]?found\b|\b404\b|does not exist|不存在/i.test((err as Error)?.message ?? "");
 }
 
 /** The backend for an account's chats on a service, or undefined when it cannot be reached now. */

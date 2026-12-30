@@ -9,7 +9,7 @@ import net from "node:net";
 import { browserIdleMinutes, lastBrowserActivity, withoutBrowserActivity } from "../browser/activity.js";
 import { isHarnessChrome, probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import { quotaPort } from "../browser/daemon.js";
-import { currentAccount, currentProvider, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, listAccounts, validateAccountName } from "../config.js";
+import { currentAccount, currentProvider, DEFAULT_ACCOUNT, envValue, getCdpUrlOverride, getHarnessPaths, listAccounts, validateAccountName } from "../config.js";
 import { readCachedModelsSync } from "./browser-backend.js";
 import { cliCommand, cliName, createBrowserBackend, serviceName } from "../backends.js";
 import { DirectQwenClient, USAGE_LIMIT_REQUESTS } from "./direct-client.js";
@@ -69,6 +69,18 @@ export interface QuotaServerOptions {
   fetchLimits?: (account: string) => Promise<QwenUsageLimits | undefined>;
 }
 
+/**
+ * Whether a request on the loopback address names a host that a web page could own: such a page can point its name at
+ * this machine and read the answers as same-origin. Addresses, local names and CHATRIG_PROXY_HOSTS are answered.
+ */
+function isForeignHost(req: http.IncomingMessage): boolean {
+  const { host } = req.headers;
+  if (host === undefined || !/^(::1$|(::ffff:)?127\.)/.test(req.socket.localAddress ?? "")) return false;
+  const name = host.replace(/:\d*$/, "").replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "").toLowerCase();
+  if (net.isIP(name) || name === "localhost" || name.endsWith(".localhost") || name === "host.docker.internal") return false;
+  return !(envValue("CHATRIG_PROXY_HOSTS")?.split(",") ?? []).some((n) => n.trim().toLowerCase() === name);
+}
+
 export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
   const read = opts.fetchLimits ?? fetchLimits;
   const refreshing = new Map<string, Promise<unknown>>();
@@ -86,6 +98,10 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
       res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       res.end(JSON.stringify(body));
     };
+    if (isForeignHost(req)) {
+      send(403, { error: "Call the quota source by a loopback name or address, e.g. 127.0.0.1." });
+      return;
+    }
     // A target such as "//[" is no URL; a throw here would end the daemon.
     let url: URL;
     try {
@@ -206,19 +222,22 @@ export async function cleanupDeletedChats(opts: {
   const pending = readPendingDeletions();
   if (pending.length === 0) return { removedSessions: removed, pending: 0 };
   const accounts = [...new Set(pending.map((ref) => parseChatRef(ref).account))];
-  const backends = new Map<string, QwenBackend>();
-  for (const account of accounts) {
-    const backend = await (opts.backend ?? runningBrowserBackend)(account);
-    if (backend) backends.set(account, backend);
-  }
-  if (backends.size === 0) return { removedSessions: removed, pending: pending.length };
-  try {
-    // This daemon serves one service; another service's chats wait in that service's own queue.
-    const left = await drainPendingDeletions((account, service) => (service === currentProvider() ? backends.get(account) : undefined), AbortSignal.timeout(60_000));
-    return { removedSessions: removed, pending: left };
-  } finally {
-    for (const backend of backends.values()) await backend.close?.().catch(() => {});
-  }
+  // Not activity: a deletion that keeps failing is retried every minute and must not keep an idle Chrome open.
+  return withoutBrowserActivity(async () => {
+    const backends = new Map<string, QwenBackend>();
+    for (const account of accounts) {
+      const backend = await (opts.backend ?? runningBrowserBackend)(account);
+      if (backend) backends.set(account, backend);
+    }
+    if (backends.size === 0) return { removedSessions: removed, pending: pending.length };
+    try {
+      // This daemon serves one service; another service's chats wait in that service's own queue.
+      const left = await drainPendingDeletions((account, service) => (service === currentProvider() ? backends.get(account) : undefined), AbortSignal.timeout(60_000));
+      return { removedSessions: removed, pending: left };
+    } finally {
+      for (const backend of backends.values()) await backend.close?.().catch(() => {});
+    }
+  });
 }
 
 async function runningBrowserBackend(account: string): Promise<QwenBackend | undefined> {

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { currentProvider, getDefaultModelId, defaultModelFor, serviceName, type HarnessProvider } from "../config.js";
+import { isQwenLimitReached, isQwenOverloaded, isReplyFailed } from "../errors.js";
 import { executeGeminiAccountTool, GEMINI_ACCOUNT_TOOL_SPECS } from "./gemini-account-tools.js";
 import { CHATGPT_ACCOUNT_TOOL_SPECS, executeChatGptAccountTool, isChatGptAccountReadCall } from "./chatgpt-account-tools.js";
 import {
@@ -23,9 +24,11 @@ import {
 } from "../qwen/protocol.js";
 import { parseVideoModel, parseWebMode, VIDEO_MODELS, WEB_MODES } from "../qwen/web-modes.js";
 import { computeEdit } from "./file-changes.js";
+import { PermissionRules } from "./permissions.js";
 import { webFetchTool } from "./web-fetch.js";
 import { JobStore } from "./jobs.js";
 import { shellInvocation, type SandboxMode } from "./sandbox.js";
+import { afterExit, killGroup } from "./processes.js";
 import { readSkill } from "./extensions.js";
 import {
   describeQwenAccountCall,
@@ -73,7 +76,7 @@ export interface ToolExecutionContext {
   browserKey?: string;
   /** Called for every web chat a tool creates, so the session can delete it later. */
   onChatCreated?: (chatId: string) => void;
-  onWebTurn?: (responseId: string) => void;
+  onWebTurn?: (responseId: string | null) => void;
   onPlan?: (entries: PlanEntry[]) => void;
 }
 
@@ -164,7 +167,7 @@ export const BUILTIN_TOOL_SPECS: ToolSpec[] = [
   {
     name: "grep",
     kind: "search",
-    description: "Search file contents by regex pattern (max 100 matches per file, 30 KB total).",
+    description: "Search file contents by regex pattern (max 100 matches per file, 30 KB total). Secret files (.env, keys) and paths denied to read_file are not searched.",
     parameters: {
       type: "object",
       properties: {
@@ -800,11 +803,30 @@ function formatByteCap(text: string, maxBytes: number): string {
 }
 
 /** The end of a command's output stream, where failures and summaries are. */
-function tailBytes(buf: Buffer, maxBytes: number): string {
-  if (buf.byteLength <= maxBytes) return buf.toString("utf8");
-  let start = buf.byteLength - maxBytes;
+function tailBytes(buf: Buffer, maxBytes: number, dropped = 0): string {
+  if (buf.byteLength <= maxBytes && !dropped) return buf.toString("utf8");
+  let start = Math.max(0, buf.byteLength - maxBytes);
   while (start < buf.byteLength && (buf[start] & 0xc0) === 0x80) start += 1;
-  return `[${start} earlier bytes skipped]\n${buf.subarray(start).toString("utf8")}`;
+  return `[${dropped + start} earlier bytes skipped]\n${buf.subarray(start).toString("utf8")}`;
+}
+
+/** Collects a stream but keeps only its last `max` bytes or so: a command can write more than memory holds. */
+function keepTail(max: number) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let dropped = 0;
+  return {
+    push(chunk: Buffer) {
+      chunks.push(chunk);
+      size += chunk.byteLength;
+      while (chunks.length > 1 && size - chunks[0].byteLength >= max) {
+        const first = chunks.shift()!;
+        size -= first.byteLength;
+        dropped += first.byteLength;
+      }
+    },
+    read: () => ({ data: Buffer.concat(chunks), dropped }),
+  };
 }
 
 const VIEWABLE_MIME_BY_EXT: Record<string, string> = {
@@ -867,6 +889,10 @@ async function readFileTool(
   const stat = fs.statSync(absPath);
   if (stat.isDirectory()) {
     return { ok: false, output: `Error: path is a directory, use list_dir: ${absPath}` };
+  }
+  // Reading a pipe or a device would never end.
+  if (!stat.isFile()) {
+    return { ok: false, output: `Error: not a regular file: ${absPath}` };
   }
   const viewMime = VIEWABLE_MIME_BY_EXT[path.extname(absPath).toLowerCase()];
   if (viewMime) {
@@ -936,6 +962,9 @@ function writeFileTool(cwd: string, args: Record<string, unknown>): ToolExecutio
     return { ok: false, output: "Error: 'content' must be a string." };
   }
   const absPath = resolvePathInCwd(cwd, target);
+  if (fs.statSync(absPath, { throwIfNoEntry: false })?.isFIFO()) {
+    return { ok: false, output: `Error: ${absPath} is a named pipe; writing to it would wait for a reader.` };
+  }
   fs.mkdirSync(path.dirname(absPath), { recursive: true });
   fs.writeFileSync(absPath, args.content, "utf8");
   const lines = args.content === "" ? 0 : args.content.split(/\r?\n/).length;
@@ -961,6 +990,9 @@ function editFileTool(cwd: string, args: Record<string, unknown>): ToolExecution
   const absPath = resolvePathInCwd(cwd, target);
   if (!fs.existsSync(absPath)) {
     return { ok: false, output: `Error: file not found: ${absPath}` };
+  }
+  if (!fs.statSync(absPath).isFile()) {
+    return { ok: false, output: `Error: not a regular file: ${absPath}` };
   }
 
   const bytes = fs.readFileSync(absPath);
@@ -1046,14 +1078,19 @@ function listDirTool(cwd: string, args: Record<string, unknown>): ToolExecutionR
   };
 }
 
+/** A glob as ripgrep reads it, for searching without it: "*.ts" matches a name in any folder, braces and classes work. */
 function globToRegex(pattern: string): RegExp {
-  let out = "^";
+  let glob = pattern.replace(/^\.\//, "");
+  const anywhere = !glob.includes("/");
+  glob = glob.replace(/^\//, "");
+  let out = "";
+  let braces = 0;
   let i = 0;
-  while (i < pattern.length) {
-    const ch = pattern[i];
+  while (i < glob.length) {
+    const ch = glob[i];
     if (ch === "*") {
-      if (pattern[i + 1] === "*") {
-        if (pattern[i + 2] === "/") {
+      if (glob[i + 1] === "*") {
+        if (glob[i + 2] === "/") {
           out += "(?:.*/)?";
           i += 3;
           continue;
@@ -1065,6 +1102,19 @@ function globToRegex(pattern: string): RegExp {
       out += "[^/]*";
     } else if (ch === "?") {
       out += "[^/]";
+    } else if (ch === "[" && glob.indexOf("]", i + 2) > 0) {
+      const end = glob.indexOf("]", i + 2);
+      const body = glob.slice(i + 1, end).replace(/\\/g, "\\\\");
+      out += `[${body.startsWith("!") ? `^${body.slice(1)}` : body.replace(/^\^/, "\\^")}]`;
+      i = end;
+    } else if (ch === "{" && glob.indexOf("}", i) > 0) {
+      braces += 1;
+      out += "(?:";
+    } else if (ch === "}" && braces) {
+      braces -= 1;
+      out += ")";
+    } else if (ch === "," && braces) {
+      out += "|";
     } else if ("\\^$.|+()[]{}".includes(ch)) {
       out += `\\${ch}`;
     } else {
@@ -1072,8 +1122,7 @@ function globToRegex(pattern: string): RegExp {
     }
     i += 1;
   }
-  out += "$";
-  return new RegExp(out);
+  return new RegExp(`^${anywhere ? "(?:.*/)?" : ""}${out}$`);
 }
 
 function runCommandSimple(
@@ -1166,12 +1215,14 @@ async function globTool(
     return { ok: false, output: `Error: path not found: ${baseDir}` };
   }
 
+  // Later globs win in rg, so the exclusions come last: "*" would bring node_modules back otherwise.
   const rg = await runCommandSimple(
     "rg",
-    ["--no-config", "--files", "--hidden", "--glob=!.git", "--glob=!node_modules", `--glob=${pattern}`],
+    ["--no-config", "--files", "--hidden", `--glob=${pattern}`, "--glob=!.git", "--glob=!node_modules"],
     baseDir,
     signal,
   );
+  if (signal?.aborted) return { ok: false, output: "Search cancelled." };
 
   let files: string[];
   if (rg && (rg.code === 0 || rg.code === 1)) {
@@ -1196,6 +1247,15 @@ async function globTool(
   };
 }
 
+/** Files that hold credentials; their examples do not. */
+const SECRET_FILE = /^(\.env(\..*)?|\.envrc|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p12|pfx|keystore|jks))$/i;
+const EXAMPLE_FILE = /\.(example|sample|template|dist|defaults)$/i;
+
+function isSecretFile(file: string): boolean {
+  const name = path.basename(file);
+  return SECRET_FILE.test(name) && !EXAMPLE_FILE.test(name);
+}
+
 async function grepTool(
   cwd: string,
   args: Record<string, unknown>,
@@ -1210,27 +1270,28 @@ async function grepTool(
     return { ok: false, output: `Error: path not found: ${targetDir}` };
   }
 
-  const rgArgs = [
-    "--no-config",
-    "-n",
-    "--no-heading",
-    "--color",
-    "never",
-    "--max-count",
-    "100",
-    "--glob",
-    "!.git",
-    "--glob",
-    "!node_modules",
-  ];
+  // A search must not bring into the web chat what read_file is denied, nor secrets nobody asked for by name.
+  const denied = new PermissionRules(cwd).deniedPaths(["read_file", "grep"]);
+  const wholeFile = fs.statSync(targetDir).isFile();
+  if (wholeFile && denied(targetDir)) return { ok: false, output: `Error: a permission rule denies reading ${targetDir}.` };
+  const hidden = (file: string) => !wholeFile && (isSecretFile(file) || denied(file));
+  /** rg's lines without those of hidden files; --null ends each path with a zero byte. */
+  const shown = (stdout: string) => stdout.split("\n")
+    .filter((line) => !hidden(line.slice(0, Math.max(0, line.indexOf("\0")))))
+    .join("\n").replace(/\0/g, ":").trim();
+
+  // Hidden files too (CI workflows, .env.example), as glob and the search without rg do.
+  const rgArgs = ["--no-config", "-n", "--no-heading", "--null", "--hidden", "--color", "never", "--max-count", "100"];
   if (typeof args.include === "string" && args.include.trim()) {
     rgArgs.push(`--glob=${args.include.trim()}`);
   }
+  rgArgs.push("--glob=!.git", "--glob=!node_modules");
   rgArgs.push("--", pattern, targetDir);
 
   const rg = await runCommandSimple("rg", rgArgs, cwd, signal);
+  if (signal?.aborted) return { ok: false, output: "Search cancelled." };
   if (rg && (rg.code === 0 || rg.code === 1)) {
-    const out = rg.stdout.trim();
+    const out = shown(rg.stdout);
     return {
       ok: true,
       output: out ? formatByteCap(out, MAX_GREP_BYTES) : `No matches for /${pattern}/ in ${targetDir}.`,
@@ -1239,7 +1300,7 @@ async function grepTool(
   if (rg && rg.code === 2 && rg.stderr) {
     // An unreadable file or folder makes rg exit 2 after it has searched all the rest.
     const warning = rg.stderr.trim();
-    const out = rg.stdout.trim();
+    const out = shown(rg.stdout);
     if (out || warning.split("\n").every((line) => /\(os error \d+\)$/.test(line))) {
       const found = out ? formatByteCap(out, MAX_GREP_BYTES) : `No matches for /${pattern}/ in ${targetDir}.`;
       return { ok: true, output: `${found}\n\nWarning: some paths could not be searched:\n${formatByteCap(warning, 2000)}` };
@@ -1275,6 +1336,7 @@ async function grepTool(
       continue;
     }
     const full = path.join(baseForRead, rel);
+    if (hidden(full)) continue;
     let content: string;
     try {
       const st = fs.statSync(full);
@@ -1314,10 +1376,11 @@ async function browserTool(
     let shot = "";
     let attachments: QwenCompletionFile[] | undefined;
     if (result.screenshot) {
-      const dir = path.join(os.tmpdir(), "chatrig-screenshots");
-      fs.mkdirSync(dir, { recursive: true });
-      shot = path.join(dir, `shot-${Date.now()}.png`);
-      fs.writeFileSync(shot, result.screenshot);
+      // Pages can show private data: a folder and files of this user alone.
+      const dir = path.join(os.tmpdir(), `chatrig-screenshots-${process.getuid?.() ?? "user"}`);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      shot = path.join(dir, `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`);
+      fs.writeFileSync(shot, result.screenshot, { mode: 0o600 });
       if (backend.uploadFile) {
         const uploaded = await backend.uploadFile({ name: path.basename(shot), mime: "image/png", data: result.screenshot, signal });
         attachments = [asCompletionFile(uploaded)];
@@ -1380,8 +1443,10 @@ function killBackgroundJob(args: Record<string, unknown>, context?: ToolExecutio
   const store = new JobStore(context?.jobsDir);
   const job = store.get(typeof args.id === "string" ? args.id.trim() : "");
   if (!job) return { ok: false, output: "Unknown background job." };
-  if (store.status(job).state !== "running") return { ok: true, output: `Job ${job.id} is not running.` };
-  return store.kill(job) ? { ok: true, output: `Stopped job ${job.id}.` } : { ok: false, output: `Could not stop job ${job.id}.` };
+  const running = store.status(job).state === "running";
+  // A job whose shell has ended may have left programs running.
+  if (store.kill(job)) return { ok: true, output: running ? `Stopped job ${job.id}.` : `Stopped what job ${job.id} left running.` };
+  return running ? { ok: false, output: `Could not stop job ${job.id}.` } : { ok: true, output: `Job ${job.id} is not running.` };
 }
 
 function bashTool(
@@ -1415,36 +1480,23 @@ function bashTool(
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
+    const stdoutTail = keepTail(MAX_BASH_BYTES);
+    const stderrTail = keepTail(MAX_BASH_BYTES);
     let timedOut = false;
     let aborted = false;
     let settled = false;
 
-    const killGroup = (sig: NodeJS.Signals) => {
-      if (child.pid) {
-        try {
-          process.kill(-child.pid, sig);
-        } catch {
-          try {
-            child.kill(sig);
-          } catch {
-            // ignore
-          }
-        }
-      }
-    };
-
     const timer = setTimeout(() => {
       timedOut = true;
-      killGroup("SIGTERM");
-      setTimeout(() => killGroup("SIGKILL"), 1500).unref();
+      killGroup(child, "SIGTERM");
+      setTimeout(() => killGroup(child, "SIGKILL"), 1500).unref();
     }, timeoutMs);
+    child.on("exit", () => clearTimeout(timer));
 
     const onAbort = () => {
       aborted = true;
-      killGroup("SIGTERM");
-      setTimeout(() => killGroup("SIGKILL"), 1500).unref();
+      killGroup(child, "SIGTERM");
+      setTimeout(() => killGroup(child, "SIGKILL"), 1500).unref();
     };
     if (signal?.aborted) {
       onAbort();
@@ -1452,20 +1504,20 @@ function bashTool(
       signal?.addEventListener("abort", onAbort, { once: true });
     }
 
-    child.stdout?.on("data", (d: Buffer) => stdoutChunks.push(d));
-    child.stderr?.on("data", (d: Buffer) => stderrChunks.push(d));
+    child.stdout?.on("data", (d: Buffer) => stdoutTail.push(d));
+    child.stderr?.on("data", (d: Buffer) => stderrTail.push(d));
 
-    const finish = (code: number | null, errMsg?: string) => {
+    const finish = (code: number | null, errMsg?: string, left?: boolean) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
 
-      const out = Buffer.concat(stdoutChunks);
-      const err = Buffer.concat(stderrChunks);
+      const out = stdoutTail.read();
+      const err = stderrTail.read();
       // Each stream has half the cap, and what one leaves unused goes to the other.
-      const stdout = tailBytes(out, Math.max(MAX_BASH_BYTES / 2, MAX_BASH_BYTES - err.byteLength));
-      const stderr = tailBytes(err, Math.max(MAX_BASH_BYTES / 2, MAX_BASH_BYTES - out.byteLength));
+      const stdout = tailBytes(out.data, Math.max(MAX_BASH_BYTES / 2, MAX_BASH_BYTES - err.data.byteLength), out.dropped);
+      const stderr = tailBytes(err.data, Math.max(MAX_BASH_BYTES / 2, MAX_BASH_BYTES - out.data.byteLength), err.dropped);
       const parts: string[] = [];
       if (errMsg) parts.push(`Spawn error: ${errMsg}`);
       if (timedOut) parts.push(`Command timed out after ${timeoutMs}ms.`);
@@ -1473,6 +1525,9 @@ function bashTool(
       parts.push(`Exit code: ${code ?? "null"}`);
       if (stdout) parts.push(`STDOUT:\n${stdout}`);
       if (stderr) parts.push(`STDERR:\n${stderr}`);
+      if (left && !timedOut && !aborted) {
+        parts.push("A program this command started is still running, and its later output is not captured. Use background: true for servers and watchers.");
+      }
 
       resolve({
         ok: !errMsg && !timedOut && !aborted && code === 0,
@@ -1481,7 +1536,7 @@ function bashTool(
     };
 
     child.on("error", (err) => finish(null, err.message));
-    child.on("close", (code) => finish(code));
+    afterExit(child, (code, left) => finish(code, undefined, left));
   });
 }
 
@@ -1523,7 +1578,7 @@ async function collectInputImages(
     let name: string;
     let mime: string;
     if (/^https?:\/\//i.test(trimmed)) {
-      data = await backend.downloadImage(trimmed);
+      data = await backend.downloadImage(trimmed, signal);
       name = decodeURIComponent(new URL(trimmed).pathname.split("/").pop() || "input.png");
       if (!/\.(png|jpe?g|webp|gif|bmp)$/i.test(name)) name += ".png";
       mime = IMAGE_MIME_BY_EXT[path.extname(name).toLowerCase()] ?? "image/png";
@@ -1553,6 +1608,11 @@ async function collectInputImages(
     });
   }
   return files;
+}
+
+/** A reply that failed outright is not continued from: the conversation goes on from the one before, as in its own turns. */
+function dropFailedReply(err: unknown, context: ToolExecutionContext | undefined): void {
+  if (isQwenOverloaded(err) || isQwenLimitReached(err) || isReplyFailed(err)) context?.onWebTurn?.(context.parentId ?? null);
 }
 
 async function generateImageTool(
@@ -1600,7 +1660,7 @@ async function generateImageTool(
     const chatType = files.length > 0 ? "image_edit" : "t2i";
     const reuseSessionChat = Boolean(context?.chatId);
     let chatId = context?.chatId;
-    if (!chatId) chatId = await backend.createChat(chatModel, (backend.provider ?? "qwen") === "qwen" ? "t2i" : "t2t", context?.projectId);
+    if (!chatId) chatId = await backend.createChat(chatModel, (backend.provider ?? "qwen") === "qwen" ? "t2i" : "t2t", context?.projectId, combined);
     let advancedResponseId: string | undefined;
     const res = await backend.streamTurn(
       {
@@ -1616,10 +1676,13 @@ async function generateImageTool(
         files: files.length > 0 ? files : undefined,
       },
       {
-        onResponseCreated: ({ responseId }) => {
+        onResponseCreated: ({ chatId: created, responseId }) => {
           if (reuseSessionChat) {
             advancedResponseId = responseId;
             context?.onWebTurn?.(responseId);
+          } else {
+            // Noted at once: a reply that then fails leaves a chat to delete all the same.
+            context?.onChatCreated?.(created);
           }
         },
       },
@@ -1658,7 +1721,7 @@ async function generateImageTool(
       let savedPath: string | null = null;
       if (backend.downloadImage) {
         try {
-          const buf = await backend.downloadImage(url);
+          const buf = await backend.downloadImage(url, signal);
           const filePath = looksLikeFile
             ? resolvePathInCwd(cwd, i === 0 ? rawPath : rawPath.replace(/(\.[^.]+)$/, `-${i + 1}$1`))
             : path.join(targetDir, `img-${stamp}-${i + 1}${mediaExtension(buf) === ".bin" ? ".png" : mediaExtension(buf)}`);
@@ -1667,6 +1730,7 @@ async function generateImageTool(
           savedPath = filePath;
           locations.push({ path: filePath });
         } catch {
+          signal?.throwIfAborted();
           // keep URL-only result if download fails
         }
       }
@@ -1675,6 +1739,7 @@ async function generateImageTool(
 
     return { ok: true, output: lines.join("\n"), locations: locations.length > 0 ? locations : undefined };
   } catch (err) {
+    if (context?.chatId) dropFailedReply(err, context);
     return { ok: false, output: `Image generation failed: ${(err as Error).message}` };
   }
 }
@@ -1713,10 +1778,12 @@ async function askQwenTool(
   if (rawProject === "current" && !projectId) {
     return { ok: false, output: "This session is not bound to a Qwen project. Pass an explicit project_id." };
   }
-  const combined = combineWithTimeout(signal, 180_000);
   const askOne = async (prompt: string): Promise<ToolExecutionResult> => {
+    // Each question has its own time: the later ones of a long list wait for a free slot first.
+    const combined = combineWithTimeout(signal, 180_000);
+    if (signal?.aborted) return { ok: false, output: "The sub-chat was cancelled or timed out (180s)." };
     try {
-      const chatId = await backend.createChat(model, "t2t", projectId);
+      const chatId = await backend.createChat(model, "t2t", projectId, combined);
       // A one-off question goes into a temporary chat where the service has them (Gemini, ChatGPT, Claude):
       // it stays out of the history and needs no cleanup.
       const temporary = backend.provider === "gemini" || backend.provider === "chatgpt" || backend.provider === "claude";
@@ -1792,7 +1859,7 @@ async function geminiWebTool(
   const long = tool === "video" || tool === "music" || tool === "task";
   // From a conversation on Qwen Web the tool runs in a Gemini chat of its own.
   const ownChat = !context.chatId;
-  const chatId = context.chatId ?? (await backend.createChat(context.model ?? defaultModelFor("gemini"), "t2t"));
+  const chatId = context.chatId ?? (await backend.createChat(context.model ?? defaultModelFor("gemini"), "t2t", undefined, signal));
   const combined = combineWithTimeout(signal, tool === "deep_research" ? 70 * 60_000 : long ? 30 * 60_000 : 300_000);
   try {
     const files = await collectInputImages(cwd, args.images, backend, combined);
@@ -1808,8 +1875,9 @@ async function geminiWebTool(
       ...(answer ? { taskAnswer: answer, taskChatId: taskChat } : {}),
       files: files.length ? files : undefined,
     }, {
-      onResponseCreated: ({ responseId }) => {
+      onResponseCreated: ({ chatId: created, responseId }) => {
         advanced = responseId;
+        if (ownChat) context.onChatCreated?.(created);
         context.onWebTurn?.(responseId);
       },
     }, combined);
@@ -1829,7 +1897,7 @@ async function geminiWebTool(
       lines.push("", "Generated media:");
       for (const [i, url] of media.entries()) {
         try {
-          const buf = await backend.downloadImage(url);
+          const buf = await backend.downloadImage(url, signal);
           const ext = mediaExtension(buf);
           // Gemini also links its own project data next to the media; keep only media files.
           if (ext === ".bin") continue;
@@ -1839,6 +1907,7 @@ async function geminiWebTool(
           locations.push({ path: file });
           lines.push(`${i + 1}. ${file}`);
         } catch {
+          signal?.throwIfAborted();
           lines.push(`${i + 1}. ${url} (download failed)`);
         }
       }
@@ -1846,6 +1915,7 @@ async function geminiWebTool(
     lines.push("", `[chat: ${chatLink(backend, res.chatId || chatId)}]`);
     return { ok: true, output: lines.join("\n"), locations: locations.length ? locations : undefined };
   } catch (err) {
+    dropFailedReply(err, context);
     return { ok: false, output: `gemini_web ${tool} failed: ${(err as Error).message}` };
   }
 }
@@ -1872,7 +1942,7 @@ async function chatgptWebTool(
   // A given chat (answering deep research's or Work's questions), else this conversation's chat, else one of its own.
   // Work always starts in a chat of its own: it is a mode of a new chat.
   const ownChat = !given && (!context.chatId || tool === "work");
-  const chatId = given || (ownChat ? await backend.createChat(model, "t2t", context.projectId) : context.chatId!);
+  const chatId = given || (ownChat ? await backend.createChat(model, "t2t", context.projectId, signal) : context.chatId!);
   const long = tool !== "search" && tool !== "study";
   const combined = combineWithTimeout(signal, long ? 70 * 60_000 : 20 * 60_000);
   try {
@@ -1895,8 +1965,9 @@ async function chatgptWebTool(
       webTool: tool,
       files: files.length ? files : undefined,
     }, {
-      onResponseCreated: ({ responseId }) => {
+      onResponseCreated: ({ chatId: created, responseId }) => {
         advanced = responseId;
+        if (ownChat) context.onChatCreated?.(created);
         if (sameChat) context.onWebTurn?.(responseId);
       },
     }, combined);
@@ -1908,18 +1979,19 @@ async function chatgptWebTool(
     const lines: string[] = [];
     const dir = typeof args.path === "string" && args.path.trim() ? resolvePathInCwd(cwd, args.path.trim()) : path.join(cwd, "chatgpt-files");
     // Files ChatGPT made (sandbox links in the reply) and images, saved locally.
-    const download = (backend as { downloadReplyFile?: (chatId: string, messageId: string | undefined, link: string) => Promise<{ name: string; data: Buffer }> }).downloadReplyFile;
+    const download = (backend as { downloadReplyFile?: (chatId: string, messageId: string | undefined, link: string, signal?: AbortSignal) => Promise<{ name: string; data: Buffer }> }).downloadReplyFile;
     const links = [...new Set([...answer.matchAll(/\((sandbox:(?:[^()\n]|\([^()\n]*\))+)\)/g)].map((m) => m[1]))];
     if (download && links.length) {
       for (const link of links) {
         try {
-          const file = await download.call(backend, res.chatId || chatId, res.responseId, link);
+          const file = await download.call(backend, res.chatId || chatId, res.responseId, link, signal);
           const target = path.join(dir, path.basename(file.name));
           fs.mkdirSync(dir, { recursive: true });
           fs.writeFileSync(target, file.data);
           locations.push({ path: target });
           answer = answer.split(link).join(target);
         } catch (err) {
+          signal?.throwIfAborted();
           lines.push(`Could not download ${link}: ${(err as Error).message}`);
         }
       }
@@ -1928,13 +2000,14 @@ async function chatgptWebTool(
       lines.push("Images:");
       for (const [i, url] of res.images.entries()) {
         try {
-          const buf = await backend.downloadImage(url);
+          const buf = await backend.downloadImage(url, signal);
           const file = path.join(dir, `${tool}-${Date.now()}-${i + 1}${mediaExtension(buf) === ".bin" ? ".png" : mediaExtension(buf)}`);
           fs.mkdirSync(dir, { recursive: true });
           fs.writeFileSync(file, buf);
           locations.push({ path: file });
           lines.push(`${i + 1}. ${file}`);
         } catch {
+          signal?.throwIfAborted();
           lines.push(`${i + 1}. ${url} (download failed)`);
         }
       }
@@ -1942,6 +2015,7 @@ async function chatgptWebTool(
     const output = [answer, ...(lines.length ? ["", ...lines] : []), "", `[chat: ${chatLink(backend, res.chatId || chatId)}]`].join("\n");
     return { ok: true, output, locations: locations.length ? locations : undefined };
   } catch (err) {
+    dropFailedReply(err, context);
     return { ok: false, output: `chatgpt_web ${tool} failed: ${(err as Error).message}` };
   }
 }
@@ -1966,7 +2040,7 @@ async function claudeWebTool(
   const given = typeof args.chat === "string" ? args.chat.trim() : "";
   const model = context.model ?? defaultModelFor("claude");
   const ownChat = !given && !context.chatId;
-  const chatId = given || context.chatId || (await backend.createChat(model, "t2t", context.projectId));
+  const chatId = given || context.chatId || (await backend.createChat(model, "t2t", context.projectId, signal));
   const combined = combineWithTimeout(signal, tool === "research" ? 30 * 60_000 : 15 * 60_000);
   try {
     const files = await collectInputImages(cwd, args.images, backend, combined);
@@ -1984,8 +2058,9 @@ async function claudeWebTool(
         files: files.length ? files : undefined,
       },
       {
-        onResponseCreated: ({ responseId }) => {
+        onResponseCreated: ({ chatId: created, responseId }) => {
           advanced = responseId;
+          if (ownChat) context.onChatCreated?.(created);
           if (sameChat) context.onWebTurn?.(responseId);
         },
       },
@@ -2014,6 +2089,7 @@ async function claudeWebTool(
     const output = [answer, ...(lines.length ? ["", ...lines] : []), "", `[chat: ${chatLink(backend, resolvedChatId)}]`].join("\n");
     return { ok: true, output, locations: locations.length ? locations : undefined };
   } catch (err) {
+    dropFailedReply(err, context);
     return { ok: false, output: `claude_web ${tool} failed: ${(err as Error).message}` };
   }
 }
@@ -2049,7 +2125,7 @@ async function runWebTool(
   // From a conversation on Gemini Web the mode runs in a Qwen chat of its own.
   const ownChat = !context.chatId;
   const model = context.model ?? defaultModelFor("qwen");
-  const chatId = context.chatId ?? (await backend.createChat(model, WEB_MODES[mode].chatType));
+  const chatId = context.chatId ?? (await backend.createChat(model, WEB_MODES[mode].chatType, undefined, signal));
   if (ownChat) context.onChatCreated?.(chatId);
   const res = await backend.streamTurn({
     chatId,
@@ -2065,7 +2141,10 @@ async function runWebTool(
     videoRatio,
     videoDuration: duration,
     files,
-  }, { onResponseCreated: ({ responseId }) => context.onWebTurn?.(responseId) }, signal);
+  }, { onResponseCreated: ({ responseId }) => context.onWebTurn?.(responseId) }, signal).catch((err: unknown) => {
+    dropFailedReply(err, context);
+    throw err;
+  });
   if (res.responseId) context.onWebTurn?.(res.responseId);
   if (res.aborted || signal?.aborted) return { ok: false, output: "Qwen Web task cancelled." };
   const output = [res.answer, ...(res.images ?? [])].filter(Boolean).join("\n").slice(0, 40_000);
@@ -2102,6 +2181,12 @@ export async function executeBuiltinTool(
     const routed = contextOn(service, context);
     if ("error" in routed) return { ok: false, output: routed.error };
     context = routed;
+  }
+  if (context?.onChatCreated) {
+    // A tool names its chat as soon as the reply starts and again when it ends: it is reported once.
+    const report = context.onChatCreated;
+    const reported = new Set<string>();
+    context = { ...context, onChatCreated: (chatId) => { if (!reported.has(chatId)) { reported.add(chatId); report(chatId); } } };
   }
   try {
     switch (name) {
@@ -2157,8 +2242,13 @@ export async function executeBuiltinTool(
       case "gemini_scheduled":
       case "gemini_settings":
         return await executeGeminiAccountTool(name, args, cwd, signal, context);
-      case "web_fetch":
-        return await webFetchTool(args, context?.backend, signal);
+      case "web_fetch": {
+        const rules = new PermissionRules(cwd);
+        return await webFetchTool(args, context?.backend, signal, (url) => {
+          const found = rules.decide("web_fetch", { url });
+          return found?.decision === "deny" ? found.rule : undefined;
+        });
+      }
       case "browser":
         return await browserTool(args, signal, context);
       case "skill":

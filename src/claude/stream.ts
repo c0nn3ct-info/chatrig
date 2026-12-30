@@ -104,7 +104,9 @@ function pathAt(text: string, at: number): string {
   const close = closer ? line.indexOf(closer) : -1;
   // "\n" written out is JSON's line break inside a string, not part of a name.
   if (close > 0) return line.slice(0, close).split(/\\[nrt]/)[0].replace(/\\+$/, "");
-  let path = /^(?:\\ |(?!\\[nrt])[^\s"'`<>|])*/.exec(line)![0].replace(/\\ /g, " ");
+  const read = /^(?:\\ |(?!\\[nrt])[^\s"'`<>|])*/.exec(line)![0];
+  let path = read.replace(/\\ /g, " ");
+  if (!/[.,;:!?]$/.test(path)) path += restOfName(path, line.slice(read.length));
   // The sentence's own punctuation, and a bracket the path did not open.
   const unopened = () => {
     const last = path.at(-1) ?? "";
@@ -131,37 +133,91 @@ export function claudeOutputPaths(value: unknown, key = ""): string[] {
   return out;
 }
 
+/** Extensions of the files Claude makes, which close a name written with spaces in bare prose. */
+const NAME_END = "xlsx|xlsm|xls|csv|tsv|docx|doc|pptx|ppt|pdf|png|jpe?g|gif|webp|svg|zip|md|txt|html|json|ya?ml|py|ipynb";
+/** Words a sentence puts between a file without an extension and the next thing it names. */
+const NOT_IN_A_NAME = new Set("and or is are was were has have then also both plus in to as into from with и или в на".split(" "));
+/** Files that have no extension to miss. */
+const NO_EXTENSION = /(?:^|\/)(?:Makefile|Dockerfile|LICENSE|README|Gemfile|Procfile|Rakefile)$/;
+
+/**
+ * The rest of a name with spaces that was read up to the first one ("Sales" of "Sales Q3.xlsx"): a few words without
+ * punctuation between them, up to a file extension. "" when the sentence reads otherwise.
+ */
+function restOfName(path: string, rest: string): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (!name || /\.[A-Za-z0-9]{1,8}$/.test(name) || NO_EXTENSION.test(path)) return "";
+  const word = "[^\\s\"'`<>|\\\\/,;:!?]";
+  const found = new RegExp(`^(?: +[^\\s"'\`<>|\\\\/.,;:!?]+){0,7}? +${word}*?\\.(?:${NAME_END})(?=$|[\\s"'\`<>|,;:!?)\\]}*_]|\\.(?:\\s|$))`, "i").exec(rest)?.[0] ?? "";
+  return found.trim().split(/ +/).some((w) => NOT_IN_A_NAME.has(w.toLowerCase())) ? "" : found;
+}
+
 /** Each file once, without a name read only up to its first space when it was also read whole. */
 export function wholePaths(paths: string[]): string[] {
   return [...new Set(paths)].filter((p) => /\.[A-Za-z0-9]{1,8}$/.test(p) || !paths.some((q) => q.startsWith(`${p} `)));
 }
 
 function cleanCitationUrl(raw: string): string {
-  return raw.trim().replace(/[?&]utm_source=claude\.ai\b/g, "");
+  // The link's other parameters stay.
+  return raw.trim().replace(/\?utm_source=claude\.ai&/g, "?").replace(/[?&]utm_source=claude\.ai\b/g, "");
 }
 
-/** Extracts `<antArtifact ...>...</antArtifact>` blocks from text when present. */
+/** Extracts `<antArtifact ...>...</antArtifact>` blocks from text when present; of one written twice, the last. */
 export function extractInlineArtifacts(text: string): ClaudeArtifact[] {
-  const out: ClaudeArtifact[] = [];
+  const out = new Map<string, ClaudeArtifact>();
   const re = /<antArtifact\b([^>]*)>([\s\S]*?)<\/antArtifact>/g;
   for (const m of text.matchAll(re)) {
     const attrs = m[1] ?? "";
-    const attr = (name: string) => new RegExp(`${name}=["']([^"']+)["']`).exec(attrs)?.[1];
-    const id = attr("identifier") ?? `artifact-${out.length + 1}`;
-    out.push({
-      id,
-      title: attr("title"),
-      type: attr("type"),
-      language: attr("language"),
-      content: m[2] ?? "",
-    });
+    const attr = (name: string) => new RegExp(`${name}=(["'])([\\s\\S]*?)\\1`).exec(attrs)?.[2] || undefined;
+    const id = attr("identifier") ?? `artifact-${out.size + 1}`;
+    out.set(id, { id, title: attr("title"), type: attr("type"), language: attr("language"), content: m[2] ?? "" });
+  }
+  return [...out.values()];
+}
+
+/**
+ * Applies one call of the `artifacts` tool (create, rewrite, or an update that replaces `old_str` with `new_str`) to
+ * the artifacts so far, and gives the one it made or changed.
+ */
+export function applyArtifactCall(artifacts: Map<string, ClaudeArtifact>, input: Json, fallbackId?: string): ClaudeArtifact | undefined {
+  const text = (value: unknown, before?: string) => (typeof value === "string" && value ? value : before);
+  const id = text(input.id, fallbackId) ?? `artifact-${artifacts.size + 1}`;
+  const before = artifacts.get(id);
+  let content = typeof input.content === "string" ? input.content : undefined;
+  if (content === undefined && before && typeof input.old_str === "string" && typeof input.new_str === "string") {
+    const next = input.new_str;
+    content = before.content.replace(input.old_str, () => next);
+  }
+  if (content === undefined) return undefined;
+  const artifact = { id, title: text(input.title, before?.title), type: text(input.type, before?.type), language: text(input.language, before?.language), content };
+  artifacts.set(id, artifact);
+  return artifact;
+}
+
+/**
+ * A reply's text blocks as one text. What a citation splits is joined as it was; blocks on the two sides of a tool
+ * call or of thinking are separate passages.
+ */
+export function joinTextBlocks(blocks: Array<{ type: string; text?: string }>): string {
+  let out = "";
+  let apart = false;
+  for (const block of blocks) {
+    if (block.type !== "text") {
+      apart = true;
+      continue;
+    }
+    if (!block.text) continue;
+    out += out && apart && !/\s$/.test(out) && !/^\s/.test(block.text) ? `\n\n${block.text}` : block.text;
+    apart = false;
   }
   return out;
 }
 
 /** Formats citations as a Markdown `Sources:` footer when none of the URLs are already linked in `text`. */
 export function appendCitationSources(text: string, citations: ClaudeCitation[]): string {
-  const missing = citations.filter((c) => c.url && !text.includes(c.url));
+  // Linked already: the address itself, not one that only starts the same.
+  const linked = (url: string) => new RegExp(`${url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w\\-%=&#]|/[\\w\\-%=&#?.]|[.?]\\w)`).test(text);
+  const missing = citations.filter((c) => c.url && !linked(c.url));
   if (missing.length === 0) return text;
   const lines = missing.map((c) => `- [${c.title?.trim() || c.url}](${c.url})`);
   return `${text.trimEnd()}\n\nSources:\n${lines.join("\n")}`;
@@ -181,6 +237,7 @@ export class ClaudeReplyStream {
   private messageLimit?: Json;
   private legacyText = "";
   private complete = false;
+  private ended = false;
 
   /** Feeds a network chunk; returns true when visible state changed. */
   push(chunk: string): boolean {
@@ -200,6 +257,12 @@ export class ClaudeReplyStream {
   end(): void {
     if (this.buffer.trim()) this.onEvent(this.buffer);
     this.buffer = "";
+    this.ended = true;
+  }
+
+  /** Whether the body ended in the middle of the reply: neither its stop reason nor its closing event arrived. */
+  cut(): boolean {
+    return this.ended && !this.complete && !this.stopReason && !this.error && this.blocks.size > 0;
   }
 
   private onEvent(rawBlock: string): boolean {
@@ -368,12 +431,11 @@ export class ClaudeReplyStream {
 
   reply(): ClaudeReply {
     const ordered = [...this.blocks.entries()].sort(([a], [b]) => a - b).map(([, b]) => b);
-    const textParts: string[] = [];
     let thinkingText = "";
     const thoughts: string[] = [];
     const citations: ClaudeCitation[] = [];
     const seenUrls = new Set<string>();
-    const artifacts: ClaudeArtifact[] = [];
+    const made = new Map<string, ClaudeArtifact>();
     const wiggleFiles: string[] = [];
     const nativeTools: string[] = [];
 
@@ -390,10 +452,7 @@ export class ClaudeReplyStream {
         else if (block.thinking.trim()) thoughts.push(block.thinking.trim());
         continue;
       }
-      if (block.type === "text") {
-        if (block.text) textParts.push(block.text);
-        continue;
-      }
+      if (block.type === "text") continue;
       if (block.type === "tool_use" && block.toolName) {
         if (!SEARCH_TOOLS.has(block.toolName) && !nativeTools.includes(block.toolName)) {
           nativeTools.push(block.toolName);
@@ -408,15 +467,7 @@ export class ClaudeReplyStream {
           }
         }
         if (parsed) {
-          if (block.toolName === "artifacts" && typeof parsed.content === "string") {
-            artifacts.push({
-              id: String(parsed.id ?? block.toolId ?? `artifact-${artifacts.length + 1}`),
-              title: typeof parsed.title === "string" ? parsed.title : undefined,
-              type: typeof parsed.type === "string" ? parsed.type : undefined,
-              language: typeof parsed.language === "string" ? parsed.language : undefined,
-              content: parsed.content,
-            });
-          }
+          if (block.toolName === "artifacts") applyArtifactCall(made, parsed, block.toolId);
           wiggleFiles.push(...claudeOutputPaths(parsed));
         }
         continue;
@@ -426,10 +477,8 @@ export class ClaudeReplyStream {
       }
     }
 
-    const text = textParts.length > 0 ? textParts.join("") : this.legacyText;
-    for (const inline of extractInlineArtifacts(text)) {
-      if (!artifacts.some((a) => a.id === inline.id)) artifacts.push(inline);
-    }
+    const text = joinTextBlocks(ordered) || this.legacyText;
+    const artifacts = [...made.values(), ...extractInlineArtifacts(text).filter((a) => !made.has(a.id))];
     wiggleFiles.push(...claudeOutputPaths(text));
 
     return {

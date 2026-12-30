@@ -23,14 +23,14 @@ You should get a reply within a week. Fixes are released as soon as possible and
 In scope: the code in this repository, for example
 
 - exposure of the local CDP port, the OpenAI-compatible proxy or the helper daemon beyond `127.0.0.1`;
-- leaks of the saved Qwen session (`~/.chatrig/session.json`), the Chrome profile or prompts;
+- leaks of the saved Qwen session (`~/.chatrig/session.json`), the Chrome profiles that hold the sign-ins (under `~/.chatrig`) or prompts;
 - bypasses of permission modes, saved deny rules, the shell sandbox or approval prompts;
-- prompt injection paths that let content from files, web pages or Qwen replies run tools without the approval the current mode requires.
+- prompt injection paths that let content from files, web pages or model replies run tools without the approval the current mode requires.
 
-Out of scope: chat.qwen.ai and other Alibaba services themselves (report those to Alibaba), and risks that follow from settings you chose, such as `full-access` mode, project hooks you enabled or binding the proxy to a public address.
+Out of scope: chat.qwen.ai, gemini.google.com, chatgpt.com, claude.ai and the services behind them (report those to Alibaba, Google, OpenAI or Anthropic), and risks that follow from settings you chose, such as `full-access` mode, project hooks you enabled or binding the proxy to a public address.
 
 ## Security model in short
 
-- All local servers bind to `127.0.0.1`. The Chrome DevTools port has no authentication, so any local process running as your user can drive the harness Chrome profile.
-- `session.json` stores Qwen sign-in cookies in plain text with mode `0600` inside the `0700` harness directory.
+- All local servers bind to `127.0.0.1`. The Chrome DevTools port has no authentication, so any local process running as your user can drive chatrig's Chrome profiles.
+- `session.json` stores Qwen sign-in cookies in plain text with mode `0600` inside the `0700` data directory. The sign-ins to Gemini Web, ChatGPT and Claude stay in their Chrome profiles.
 - In the default `approval-required` mode, writes, shell commands, MCP calls and network tools ask for approval; deny rules apply in every mode.

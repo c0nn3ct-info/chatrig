@@ -40,10 +40,13 @@ function windowPool(code: string, raw: unknown, now: number): LimitPool | undefi
   const resetAt = num(w.reset_at) !== undefined
     ? num(w.reset_at)! * 1000
     : num(w.reset_after_seconds) !== undefined ? now + num(w.reset_after_seconds)! * 1000 : undefined;
+  // Named by its length when the response says it: the Free plan's one window is 30 days long, not 5 hours.
+  const length = num(w.limit_window_seconds);
+  const label = !length ? POOL_LABELS[code] ?? code
+    : length >= 28 * 86_400 ? "30-day usage" : length >= 6 * 86_400 ? "Weekly usage" : `${Math.round(length / 3_600)}-hour usage`;
   return {
     code,
-    // The Free plan's one window is 30 days long, not 5 hours.
-    label: (num(w.limit_window_seconds) ?? 0) >= 28 * 86_400 ? "30-day usage" : POOL_LABELS[code] ?? code,
+    label,
     balance: Math.max(0, Math.round(100 - Math.min(100, used))),
     total: 100,
     resetAt,
@@ -63,7 +66,9 @@ export function parseChatGptUsage(response: unknown, now = Date.now()): UsageLim
   // A window used up per the flags, whatever the share says.
   if (rate.limit_reached === true || rate.allowed === false) {
     const type = String(root.rate_limit_reached_type ?? "");
-    const target = /week|secondary/i.test(type) ? secondary : primary ?? secondary;
+    // Which window the flags mean is not always said: a window that already reads as used up is that one.
+    const named = /week|secondary/i.test(type) ? secondary : /primary|hour/i.test(type) ? primary : undefined;
+    const target = named ?? (pools.some((p) => p.balance <= 0) ? undefined : primary ?? secondary);
     if (target) target.balance = 0;
   }
   const credits = obj(root.credits);

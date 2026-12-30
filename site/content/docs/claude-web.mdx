@@ -56,9 +56,9 @@ Claude's own tools are offered in every conversation once an account is signed i
 
 | Tool | What it does |
 | --- | --- |
-| `claude_web` | Runs a web app mode: `search` (web search with cited sources), `research` (in-depth research across many sources, with citations) or `artifacts` (interactive HTML, React, SVG and Mermaid artifacts, or documents, spreadsheets and PDFs made in Claude's sandbox). Artifacts and files are saved to `claude-files/` (or the directory in `path`) |
+| `claude_web` | Runs a web app mode: `search` (web search with cited sources), `research` (in-depth research across many sources, with citations) or `artifacts` (interactive HTML, React, SVG and Mermaid artifacts, or documents, spreadsheets and PDFs made in Claude's sandbox). The artifacts and files of the current turn are saved to `claude-files/` (or the directory in `path`) |
 | `ask_claude` | Asks another Claude instance in an incognito chat, kept out of the history; `prompts` takes up to 8 independent questions |
-| `claude_chats` | Lists (also archived chats), reads, renames, pins, unpins, archives, restores and deletes chats, moves a chat into a project or out of it, downloads the files and artifacts of a chat's recent replies, and creates or removes a public link |
+| `claude_chats` | Lists (also archived chats), reads, renames, pins, unpins, archives, restores and deletes chats, moves a chat into a project or out of it (with an empty `project_id`), downloads the files and artifacts of a chat's recent replies, and creates or removes a public link |
 | `claude_projects` | Lists, reads, creates, updates and deletes projects, and adds or removes their knowledge documents (local text files or text) |
 | `claude_account` | Reads the usage windows, the models, the memories, the preferences, the skills, the connectors and the styles of the account |
 

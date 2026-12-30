@@ -81,13 +81,16 @@ export interface ScheduleChange {
   days?: Array<(typeof SCHEDULE_DAYS)[number]>;
 }
 
-/** The hour and weekdays (1 = Monday) a schedule record runs at. */
-function scheduleTiming(record: unknown[]): { hour?: number; days?: number[] } {
+/**
+ * The time of day ([hour], with minutes when it has them) and weekdays (1 = Monday) a daily or weekly schedule
+ * record runs at. Other schedules have neither.
+ */
+function scheduleTiming(record: unknown[]): { time?: unknown[]; days?: number[] } {
   const daily = arr(arr(record[3])[0]);
-  if (typeof daily[0] === "number") return { hour: daily[0] };
+  if (typeof daily[0] === "number") return { time: daily };
   const weekly = arr(record[4]);
-  const hour = arr(weekly[1])[0];
-  return { hour: typeof hour === "number" ? hour : undefined, days: arr(weekly[0]).filter((d): d is number => typeof d === "number") };
+  const time = arr(weekly[1]);
+  return typeof time[0] === "number" ? { time, days: arr(weekly[0]).filter((d): d is number => typeof d === "number") } : {};
 }
 
 /** The `xrJXie` payload that renames a scheduled task or changes its plan or timing. */
@@ -98,13 +101,19 @@ export function scheduleUpdateRequest(schedule: GeminiSchedule, change: Schedule
   if (change.plan !== undefined) record[7] = change.plan;
   if (change.hour !== undefined || change.days !== undefined) {
     const current = scheduleTiming(schedule.raw);
-    const hour = change.hour ?? current.hour ?? 9;
+    if (!current.time && !change.days) {
+      throw new WebChatError(`The scheduled task "${schedule.name}" is neither daily nor weekly: give days too (an empty list makes it daily).`);
+    }
+    if (!current.time && change.hour === undefined) {
+      throw new WebChatError(`The scheduled task "${schedule.name}" is neither daily nor weekly: give the hour too.`);
+    }
+    const time = change.hour !== undefined ? [change.hour] : current.time!;
     const days = change.days ? change.days.map((d) => SCHEDULE_DAYS.indexOf(d) + 1) : current.days;
     if (days?.length) {
       record[3] = null;
-      record[4] = [[...new Set(days)].sort((a, b) => a - b), [hour]];
+      record[4] = [[...new Set(days)].sort((a, b) => a - b), time];
     } else {
-      record[3] = [[hour]];
+      record[3] = [time];
       record[4] = null;
     }
   }

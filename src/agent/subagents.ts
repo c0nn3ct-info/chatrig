@@ -38,6 +38,7 @@ const DEFAULT_RECENT_ENTRIES = 6;
 const FILE_CHARS = 60_000;
 const FILES_TOTAL_CHARS = 150_000;
 const CONVERSATION_CHARS = 120_000;
+const REPORTS_TOTAL_CHARS = 60_000;
 const ENTRY_CHARS = 6_000;
 
 const str = (value: unknown): string | undefined =>
@@ -143,6 +144,7 @@ export function formatContextFiles(cwd: string, files: SubagentFile[]): string {
     if (!isWorkspacePath(cwd, target)) throw new Error(`${file.path} is outside the workspace.`);
     let text: string;
     try {
+      if (!fs.statSync(target).isFile()) throw new Error("not a regular file");
       text = fs.readFileSync(target, "utf8");
     } catch (err) {
       throw new Error(`cannot read ${file.path}: ${(err as NodeJS.ErrnoException).code ?? (err as Error).message}`);
@@ -160,9 +162,31 @@ export function formatContextFiles(cwd: string, files: SubagentFile[]): string {
     const rel = path.relative(cwd, target) || file.path;
     const fence = body.includes("```") ? "````" : "```";
     blocks.push(`## ${rel}${range}\n${fence}\n${body}\n${fence}${cut ? "\n[truncated: read the rest with read_file]" : ""}`);
-    if (budget <= 0) break;
+    const left = files.slice(files.indexOf(file) + 1);
+    if (budget <= 0 && left.length) {
+      blocks.push(`[not included, read them with read_file: ${left.map((f) => f.path).join(", ")}]`);
+      break;
+    }
   }
   return blocks.join("\n\n");
+}
+
+/** The sub-agents' reports together. When they are too long, the long ones are cut, so that none is left out. */
+export function fitReports(reports: string[], budget = REPORTS_TOTAL_CHARS): string {
+  const fitted = [...reports];
+  let left = budget;
+  // Shortest first: what a short report does not use goes to the longer ones.
+  const order = reports.map((_, i) => i).sort((a, b) => reports[a].length - reports[b].length);
+  order.forEach((index, done) => {
+    const share = Math.floor(left / (order.length - done));
+    const report = reports[index];
+    if (report.length > share) {
+      const link = /\n\[chat: [^\]\n]*\]$/.exec(report)?.[0] ?? "";
+      fitted[index] = `${report.slice(0, share)}\n[report truncated]${link}`;
+    }
+    left -= Math.min(report.length, share);
+  });
+  return fitted.join("\n\n");
 }
 
 /** Transcript entries as plain text, newest kept when over budget. */
@@ -174,7 +198,10 @@ export function formatTranscript(entries: TranscriptEntry[], budget = CONVERSATI
     let text = entry.role === "user" && !isToolFollowUp(entry.content) ? visibleUserText(entry.content) : entry.content;
     if (text.length > ENTRY_CHARS) text = `${text.slice(0, ENTRY_CHARS)}\n... [truncated]`;
     const block = `[${entry.role.toUpperCase()}]\n${text}`;
-    if (used + block.length > budget && parts.length) break;
+    if (used + block.length > budget && parts.length) {
+      parts.push("[earlier messages omitted]");
+      break;
+    }
     parts.push(block);
     used += block.length;
   }

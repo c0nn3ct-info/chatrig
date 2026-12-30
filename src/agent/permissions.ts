@@ -47,7 +47,8 @@ export function permissionSubject(name: string, args: Record<string, unknown>, c
   if (name === "bash" && typeof args.command === "string") return args.command.trim();
   if (typeof args.url === "string") {
     try {
-      return new URL(args.url).hostname;
+      // "example.com." is the same host, and must not slip past a rule for it.
+      return new URL(args.url).hostname.replace(/\.$/, "");
     } catch {
       return args.url;
     }
@@ -139,15 +140,32 @@ export class PermissionRules {
     return allow ? { decision: "allow", rule: allow } : undefined;
   }
 
+  /** Whether a deny rule of one of these tools covers a path: for a search, which must not show what they deny. */
+  deniedPaths(tools: string[]): (file: string) => boolean {
+    const { deny } = this.rules();
+    return (file) => tools.some((tool) => {
+      const subject = permissionSubject(tool, { path: file }, this.cwd);
+      return deny.some((rule) => ruleMatches(rule, tool, subject, "deny"));
+    });
+  }
+
   /** Saves a rule to the project file; throws when that file cannot be read, rather than replace it. */
   remember(decision: "allow" | "deny", rule: string): void {
     const file = projectPermissionsFile(this.cwd);
     const current = this.read(file);
     if (current.error) throw new Error(`${file} could not be read: ${current.error}`);
-    const list = decision === "allow" ? current.allow : current.deny;
-    if (list.includes(rule)) return;
-    list.push(rule);
+    if (current[decision].includes(rule)) return;
+    // Added to the file as it is: other keys and entries in it are the user's.
+    let raw: Record<string, unknown> = {};
+    try {
+      raw = (JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")) ?? {}) as Record<string, unknown>;
+    } catch {
+      // missing or empty
+    }
+    raw.allow = Array.isArray(raw.allow) ? raw.allow : [];
+    raw.deny = Array.isArray(raw.deny) ? raw.deny : [];
+    (raw[decision] as unknown[]).push(rule);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify(current, null, 2)}\n`);
+    fs.writeFileSync(file, `${JSON.stringify(raw, null, 2)}\n`);
   }
 }

@@ -12,7 +12,8 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 describe.runIf(process.platform === "darwin")("sandbox (macOS Seatbelt)", () => {
   it("allows writes in the workspace and blocks them elsewhere", async () => {
     const cwd = tmp("qwen-sbx-");
-    const outside = path.join(os.homedir(), `.qwen-sbx-probe-${process.pid}`);
+    // The real home: the one tests run with is under the temporary folder, which the sandbox lets commands write.
+    const outside = path.join(os.userInfo().homedir, `.qwen-sbx-probe-${process.pid}`);
     const res = await executeBuiltinTool("bash", { command: `touch inside.txt && touch ${outside}` }, cwd, undefined, { sandbox: "workspace" });
     expect(fs.existsSync(path.join(cwd, "inside.txt"))).toBe(true);
     expect(fs.existsSync(outside)).toBe(false);

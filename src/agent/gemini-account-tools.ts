@@ -121,8 +121,12 @@ function chatIdArg(args: Record<string, unknown>, context?: ToolExecutionContext
   const raw = typeof args.chat_id === "string" ? args.chat_id.trim() : "";
   // Replies and tool results name chats by link, so a link stands for its id.
   const given = raw.match(/^(?:https?:\/\/)?gemini\.google\.com\/(?:u\/\d+\/)?app\/([A-Za-z0-9_]+)/)?.[1] ?? raw;
-  const id = given === "current" || !given ? context?.chatId ?? "" : given;
+  const current = given === "current" || !given;
+  const id = current ? context?.chatId ?? "" : given;
   if (!id) throw new Error("chat_id is required.");
+  // Anything else (a chat not started yet or of another service, a title, a public link) would pass for some other id.
+  if (current && !/^c_[A-Za-z0-9_]+$/.test(id)) throw new Error("This conversation has no Gemini chat (yet): give chat_id (see action list).");
+  if (!/^[A-Za-z0-9_]+$/.test(id)) throw new Error(`"${id}" is not a Gemini chat id: give an id from action list, or the chat's gemini.google.com/app link.`);
   return id.startsWith("c_") ? id : `c_${id}`;
 }
 
@@ -163,11 +167,14 @@ export async function executeGeminiAccountTool(
         const models = await backend.listModels();
         return { ok: true, output: models.map((m) => `${m.id}: ${m.name}${m.description ? ` (${m.description})` : ""}`).join("\n") };
       }
+      if (args.action && args.action !== "limits") {
+        return { ok: false, output: "action must be limits, models, personal_intelligence, scheduled, connectors or daily_brief." };
+      }
       return { ok: true, output: formatLimits(await backend.getUsageLimits(signal)) };
     }
     const action = String(args.action ?? "");
     if (action === "list") {
-      const page = typeof args.page === "number" ? args.page : 1;
+      const page = Math.max(1, Math.floor(Number(args.page) || 1));
       const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
       const chats = (await backend.listChats({ page, signal })).filter((c) => !query || c.title.toLowerCase().includes(query));
       if (chats.length === 0) return { ok: true, output: query ? `No chats on page ${page} match "${query}".` : `No chats on page ${page}.` };
@@ -178,7 +185,7 @@ export async function executeGeminiAccountTool(
     }
     const chatId = chatIdArg(args, context);
     if (action === "read") {
-      const limit = typeof args.limit === "number" ? args.limit : 10;
+      const limit = Math.floor(Number(args.limit) || 10);
       const history = await backend.getChatHistory(chatId, { turns: limit });
       const body = history.messages.map((m) => `## ${m.role === "user" ? "User" : `Gemini${m.model ? ` (${m.model})` : ""}`}\n${m.content}`).join("\n\n");
       return { ok: true, output: `${history.title || chatId} (${backend.chatUrl(chatId)})\n\n${body}` };
@@ -198,21 +205,26 @@ export async function executeGeminiAccountTool(
       if (media.length === 0 && previews.length === 0) return { ok: true, output: `No media in the latest replies yet.${reply ? `\nReply: ${reply.slice(0, 300)}` : ""}` };
       const dir = path.join(cwd, "gemini-media");
       const saved: string[] = [];
+      let failed = 0;
       // Originals first (video, music); images are only in the preview links.
       for (const list of [media, previews]) {
-        for (const [i, url] of list.entries()) {
-          const buf = await backend.downloadImage(url).catch(() => undefined);
+        for (const url of list) {
+          const buf = await backend.downloadImage(url, signal).catch(() => undefined);
+          signal?.throwIfAborted();
+          if (!buf) failed++;
           const ext = buf && mediaType(buf);
           if (!buf || !ext) continue;
           fs.mkdirSync(dir, { recursive: true });
-          const file = path.join(dir, `${chatId}-${saved.length + 1}${ext}`);
+          // An earlier download of this chat (the video made before a new one) is kept.
+          let file = "";
+          for (let n = 1; !file || (fs.existsSync(file) && !fs.readFileSync(file).equals(buf)); n++) file = path.join(dir, `${chatId}-${n}${ext}`);
           fs.writeFileSync(file, buf);
-          saved.push(file);
-          void i;
+          if (!saved.includes(file)) saved.push(file);
         }
         if (saved.length) break;
       }
-      return { ok: true, output: saved.length ? `Saved:\n${saved.join("\n")}` : "The media could not be downloaded." };
+      const missed = failed ? `\n${failed} ${failed === 1 ? "file" : "files"} could not be downloaded.` : "";
+      return { ok: true, output: saved.length ? `Saved:\n${saved.join("\n")}${missed}` : "The media could not be downloaded." };
     }
     if (action === "share") {
       return { ok: true, output: `Public link (anyone with it can read the chat): ${await backend.shareChat(chatId, signal)}` };
@@ -262,15 +274,33 @@ async function notebooksTool(
   if (action === "sources") return { ok: true, output: sourceLines(await backend.notebookSources(id(), signal)) };
   if (action === "add_source") {
     const target = id();
-    const urls = Array.isArray(args.urls) ? args.urls.filter((u): u is string => typeof u === "string" && /^https?:\/\//.test(u.trim())).map((u) => u.trim()) : [];
-    const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => path.resolve(cwd, p.trim())) : [];
+    // A single one given as text is a list of one.
+    const list = (v: unknown) => (Array.isArray(v) ? v : [v]).map(text).filter(Boolean);
+    const urls = list(args.urls);
+    const wrong = urls.filter((u) => !/^https?:\/\//i.test(u));
+    if (wrong.length) return { ok: false, output: `Not web addresses (they start with http:// or https://): ${wrong.join(", ")}` };
+    const paths = list(args.paths).map((p) => path.resolve(cwd, p));
     const pasted = text(args.text);
     if (!urls.length && !paths.length && !pasted) return { ok: false, output: "add_source needs urls, paths or text." };
     const missing = paths.filter((p) => !fs.existsSync(p) || !fs.statSync(p).isFile());
     if (missing.length) return { ok: false, output: `Not files: ${missing.join(", ")}` };
-    if (urls.length) await backend.addNotebookWebSources(target, urls, signal);
-    if (paths.length) await backend.addNotebookFileSources(target, paths, signal);
-    if (pasted) await backend.addNotebookTextSource(target, text(args.title) || "Text", pasted, signal);
+    const added: string[] = [];
+    try {
+      // Files first: the upload tells its new sources by what was listed before it.
+      if (paths.length) {
+        const uploaded = await backend.addNotebookFileSources(target, paths, signal);
+        added.push(...uploaded.map((s) => s.title));
+        if (uploaded.length < paths.length) throw new Error(`Gemini added ${uploaded.length} of ${paths.length} files (it may not take their type or size).`);
+      }
+      for (const url of urls) {
+        await backend.addNotebookWebSources(target, [url], signal);
+        added.push(url);
+      }
+      if (pasted) await backend.addNotebookTextSource(target, text(args.title) || "Text", pasted, signal);
+    } catch (err) {
+      // What went in stays in: adding it all again would double it.
+      throw new Error(`${(err as Error).message}${added.length ? ` Already added: ${added.join(", ")}.` : ""}`);
+    }
     return { ok: true, output: `Sources of the notebook now:\n${sourceLines(await backend.notebookSources(target, signal))}` };
   }
   if (action === "remove_source") {
@@ -292,6 +322,7 @@ async function notebooksTool(
     return { ok: true, output: `Created notebook ${text(args.name)} [${created}]: https://gemini.google.com/notebook/${created}` };
   }
   if (action === "update") {
+    if (!text(args.name) && typeof args.instructions !== "string") return { ok: false, output: "update needs name or instructions." };
     await api.updateProject(backend, id(), {
       ...(text(args.name) ? { name: text(args.name) } : {}),
       ...(typeof args.instructions === "string" ? { instruction: args.instructions } : {}),
@@ -313,6 +344,7 @@ function mediaType(buf: Buffer): string | undefined {
   if (head[0] === 0x89 && head.toString("latin1", 1, 4) === "PNG") return ".png";
   if (head[0] === 0xff && head[1] === 0xd8) return ".jpg";
   if (head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WEBP") return ".webp";
+  if (head.toString("latin1", 0, 4) === "RIFF" && head.toString("latin1", 8, 12) === "WAVE") return ".wav";
   if (head.toString("latin1", 4, 8) === "ftyp") return ".mp4";
   if (head.toString("latin1", 0, 3) === "ID3" || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) return ".mp3";
   return undefined;
@@ -324,7 +356,10 @@ async function skillsTool(args: Record<string, unknown>, backend: GeminiBackend,
     const key = typeof args.skill === "string" ? args.skill.trim() : "";
     if (!key) throw new Error("skill (id or name) is required.");
     const skills = await backend.listSkills(signal);
-    const found = skills.find((s) => s.id === key || s.name === key);
+    const byId = skills.find((s) => s.id === key);
+    const named = skills.filter((s) => s.name === key);
+    if (!byId && named.length > 1) throw new Error(`${named.length} skills are named "${key}"; name one by id: ${named.map((s) => s.id).join(", ")}.`);
+    const found = byId ?? named[0];
     if (!found) throw new Error(`No skill "${key}". Skills: ${skills.map((s) => s.name).join(", ") || "none"}.`);
     return found;
   };
@@ -348,7 +383,7 @@ async function skillsTool(args: Record<string, unknown>, backend: GeminiBackend,
     return { ok: true, output: `${action === "enable" ? "Turned on" : "Turned off"} the skill ${skill.name}.` };
   }
   if (action === "add") {
-    const key = typeof args.skill === "string" ? args.skill.trim() : typeof args.name === "string" ? args.name.trim() : "";
+    const key = [args.skill, args.name].map((v) => (typeof v === "string" ? v.trim() : "")).find(Boolean);
     if (!key) return { ok: false, output: "add needs skill: the name of one of Google's skills." };
     const skill = await backend.addSkill(key, signal);
     return skill ? { ok: true, output: `Added the skill ${skill.name} [${skill.id}].` } : { ok: false, output: `Gemini did not add a skill named "${key}".` };
@@ -396,10 +431,12 @@ async function skillsTool(args: Record<string, unknown>, backend: GeminiBackend,
 
 function formatSchedules(schedules: Awaited<ReturnType<GeminiBackend["listSchedules"]>>): string {
   if (!schedules.length) return "No scheduled tasks on this Gemini account.";
+  // A plan cut short says so: writing it back as shown would lose its end.
+  const shown = (plan: string) => (plan.length > 2_000 ? `${plan.slice(0, 2_000)}... (cut; ${plan.length} characters in all)` : plan);
   return schedules.map((s) => [
     `${s.name}  [${s.id}]  ${s.active ? "active" : "paused"}, ${s.when}${s.timeZone ? ` (${s.timeZone})` : ""}`,
     ...(s.chatId ? [`  chat: https://gemini.google.com/app/${s.chatId.replace(/^c_/, "")}`] : []),
-    `  plan: ${s.plan.replace(/\s+/g, " ").slice(0, 300)}`,
+    `  plan: ${shown(s.plan.replace(/\s+/g, " "))}`,
   ].join("\n")).join("\n");
 }
 
@@ -418,6 +455,7 @@ async function scheduledTool(args: Record<string, unknown>, backend: GeminiBacke
   }
   if (action === "update") {
     // A value left out quietly would change the schedule in another way: no valid day means "daily".
+    if (args.days != null && !Array.isArray(args.days)) return { ok: false, output: `days must be a list, such as ["mon"].` };
     const unknown = Array.isArray(args.days) ? args.days.filter((d) => !(SCHEDULE_DAYS as readonly unknown[]).includes(d)) : [];
     if (unknown.length) return { ok: false, output: `days must be from ${SCHEDULE_DAYS.join(", ")}; not ${unknown.join(", ")}.` };
     if (args.hour != null && !(typeof args.hour === "number" && args.hour >= 0 && args.hour <= 23)) {

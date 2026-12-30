@@ -66,6 +66,19 @@ function endOfFunction(text: string, from: number): number | "pending" | undefin
   }
 }
 
+/** The index past the XML function calls that follow one another from `from` on: a block may hold several. */
+function endOfFunctions(text: string, from: number): number | "pending" | undefined {
+  let end = endOfFunction(text, from);
+  while (typeof end === "number") {
+    const next = end + /^\s*/.exec(text.slice(end))![0].length;
+    // What is not a further call is left for the caller to look at.
+    const after = endOfFunction(text, next);
+    if (after === undefined) break;
+    end = after;
+  }
+  return end;
+}
+
 /**
  * Where the call whose body starts `text` ends by its own structure: a JSON object or an XML function may quote a
  * closing tag, so the body is read through first. "pending" while more text could still complete it; undefined when
@@ -76,13 +89,38 @@ function structuredEnd(text: string): CallEnd | "pending" | undefined {
   const head = text.slice(from, from + "<function=".length).toLowerCase();
   let body: number | "pending" | undefined;
   if (head.startsWith("{")) body = endOfObject(text, from) ?? "pending";
-  else if (head === "<function=") body = endOfFunction(text, from);
+  else if (head === "<function=") body = endOfFunctions(text, from);
   else return "<function=".startsWith(head) || /^`{1,3}[\w-]*[ \t\r]*$/.test(text.slice(from)) ? "pending" : undefined;
   if (typeof body !== "number") return body;
   const rest = text.slice(body);
   const close = /^\s*(?:```)?\s*(<\/(?:local_)?tool_call>)/i.exec(rest);
   if (close) return { start: body + close[0].length - close[1].length, end: body + close[0].length };
+  // A whole call with the next one after it only lacks its closing tag.
+  const fenced = opensFence(text);
+  const next = (fenced ? /^\s*(?:```)?\s*(?=<(?:local_)?tool_call>)/i : /^\s*(?=<(?:local_)?tool_call>)/i).exec(rest);
+  if (next) return { start: body + (fenced ? next[0].length : 0), end: body + next[0].length };
   return /^\s*`{0,3}\s*(?:<[^>]*)?$/.test(rest) ? "pending" : undefined;
+}
+
+const OPENING = /<(?:local_)?tool_call>/i;
+
+/** Whether a code fence opens between the tag and the call: only then may one close after it. */
+const opensFence = (body: string): boolean => /^\s*```/.test(body);
+
+/** Whether a block starts the way a call does; if not, the opening tag was only mentioned in the text. */
+function looksLikeCall(body: string): boolean {
+  return /^\s*(?:```[\w-]*\s*)?(?:\{|<function=)/i.test(body);
+}
+
+/** What follows an opening tag that no closing tag ever matches. */
+function unclosed(body: string): "call" | "cut off" | "text" {
+  if (!looksLikeCall(body)) return "text";
+  const from = /^\s*(?:```[\w-]*[ \t]*\r?\n\s*)?/.exec(body)![0].length;
+  const end = body[from] === "{" ? endOfObject(body, from) : endOfFunctions(body, from);
+  if (typeof end !== "number") return "cut off";
+  // A whole call with nothing after it only lacks its closing tag. Backticks that close a fence opened before the tag
+  // make it an example in a code block.
+  return (opensFence(body) ? /^\s*`{0,3}\s*$/ : /^\s*$/).test(body.slice(end)) ? "call" : "text";
 }
 
 function firstClose(text: string, tag: RegExp): CallEnd | undefined {
@@ -160,6 +198,17 @@ export class ToolStreamFilter {
       } else {
         // The buffer holds the whole block so far; only a ">" can complete it.
         if (!chunk.includes(">")) break;
+        // Another opening tag before any closing one: the first was part of the text.
+        if (!looksLikeCall(this.buffer)) {
+          const next = OPENING.exec(this.buffer);
+          const end = firstClose(this.buffer, new RegExp(this.activeCloseTag, "i"));
+          if (next && (!end || next.index < end.start)) {
+            output += this.activeCloseTag.replace("/", "") + this.buffer.slice(0, next.index);
+            this.buffer = this.buffer.slice(next.index);
+            this.activeCloseTag = null;
+            continue;
+          }
+        }
         const structured = structuredEnd(this.buffer);
         if (structured === "pending") break;
         const close = structured ?? firstClose(this.buffer, new RegExp(this.activeCloseTag, "i"));
@@ -175,9 +224,17 @@ export class ToolStreamFilter {
   flush(): string {
     if (this.activeCloseTag) {
       // The call never completed by its structure, so its first closing tag ends it after all.
-      const close = firstClose(this.buffer, new RegExp(this.activeCloseTag, "i"));
-      const after = close ? this.buffer.slice(close.end) : "";
+      // A whole call with nothing after it may quote the closing tag it lacks.
+      const state = unclosed(this.buffer);
+      const close = state === "call" ? undefined : firstClose(this.buffer, new RegExp(this.activeCloseTag, "i"));
+      // Never closed: a call, cut off or not, stays hidden; a tag that was only mentioned is shown with its text.
+      const after = close ? this.buffer.slice(close.end)
+        : state === "text" ? this.activeCloseTag.replace("/", "") + this.buffer : "";
       this.buffer = "";
+      if (!close) {
+        this.activeCloseTag = null;
+        return after;
+      }
       this.activeCloseTag = null;
       return after ? this.push(after) + this.flush() : "";
     }
@@ -196,33 +253,58 @@ function stripCodeFences(raw: string): string {
   return trimmed;
 }
 
-function parseXmlFunctionCall(body: string): { name: string; arguments: Record<string, unknown> } | null {
-  const fnMatch = /<function=([^>\s]+)>([\s\S]*?)<\/function>/i.exec(body);
-  if (!fnMatch) return null;
-  const name = fnMatch[1].trim();
-  const inner = fnMatch[2];
-  const args: Record<string, unknown> = {};
-  const paramRegex = /<parameter=([^>\s]+)>([\s\S]*?)<\/parameter>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = paramRegex.exec(inner)) !== null) {
-    const key = m[1].trim();
-    let valText = m[2];
-    if (valText.startsWith("\n")) valText = valText.slice(1);
-    if (valText.endsWith("\n")) valText = valText.slice(0, -1);
-    if (valText === "true") {
-      args[key] = true;
-    } else if (valText === "false") {
-      args[key] = false;
-    } else if (/^-?\d+(\.\d+)?$/.test(valText.trim())) {
-      args[key] = Number(valText.trim());
-    } else {
-      args[key] = valText;
+/** The parameters of a tool, as its JSON schema describes them. */
+export type ToolSchema = Record<string, unknown> | undefined;
+
+/** An XML parameter is text; the tool's schema says what it stands for, else it is guessed. */
+function xmlValue(valText: string, schema: { type?: unknown; enum?: unknown } | undefined): unknown {
+  if (schema?.type === "string" || (schema && schema.type === undefined && schema.enum)) return valText;
+  const trimmed = valText.trim();
+  if (schema?.type === "array" || schema?.type === "object") {
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      return valText;
     }
   }
-  return { name, arguments: args };
+  if (trimmed === "true" || trimmed === "false") return trimmed === "true";
+  return /^-?\d+(\.\d+)?$/.test(trimmed) ? Number(trimmed) : valText;
 }
 
-export function extractToolCalls(fullText: string, idPrefix = "tc"): ExtractedToolCall[] {
+/** The XML function calls a body starts with, read parameter by parameter so that values may hold "</function>". */
+function parseXmlFunctionCalls(body: string, parametersOf?: (name: string) => ToolSchema): Array<{ name: string; arguments: Record<string, unknown> }> {
+  const calls: Array<{ name: string; arguments: Record<string, unknown> }> = [];
+  let rest = body;
+  for (;;) {
+    const open = /^\s*<function=([^>\s]+)>/i.exec(rest);
+    if (!open) return calls;
+    const name = open[1].trim();
+    const properties = parametersOf?.(name)?.properties as Record<string, { type?: unknown; enum?: unknown }> | undefined;
+    const args: Record<string, unknown> = {};
+    rest = rest.slice(open[0].length);
+    for (;;) {
+      const parameter = /^\s*<parameter=([^>\s]+)>([\s\S]*?)<\/parameter>/i.exec(rest);
+      if (parameter) {
+        const key = parameter[1].trim();
+        args[key] = xmlValue(parameter[2].replace(/^\n|\n$/g, ""), properties?.[key]);
+        rest = rest.slice(parameter[0].length);
+        continue;
+      }
+      // Anything else between the parameters is ignored, up to the end of the function.
+      const next = /<parameter=[^>\s]+>|<\/function>/i.exec(rest);
+      if (!next) return calls;
+      if (next[0].toLowerCase() === "</function>") {
+        rest = rest.slice(next.index + next[0].length);
+        break;
+      }
+      if (next.index === 0) return calls;
+      rest = rest.slice(next.index);
+    }
+    calls.push({ name, arguments: args });
+  }
+}
+
+export function extractToolCalls(fullText: string, idPrefix = "tc", parametersOf?: (name: string) => ToolSchema): ExtractedToolCall[] {
   const results: ExtractedToolCall[] = [];
   const opening = /<(?:local_)?tool_call>/gi;
   let match: RegExpExecArray | null;
@@ -231,8 +313,24 @@ export function extractToolCalls(fullText: string, idPrefix = "tc"): ExtractedTo
   while ((match = opening.exec(fullText)) !== null) {
     const rest = fullText.slice(opening.lastIndex);
     const structured = structuredEnd(rest);
-    const close = typeof structured === "object" ? structured : firstClose(rest, /<\/(?:local_)?tool_call>/i);
-    if (!close) break;
+    let close = typeof structured === "object" ? structured
+      // As in flush(): no closing tag inside a whole call ends it.
+      : structured === "pending" && unclosed(rest) === "call" ? { start: rest.length, end: rest.length }
+      : firstClose(rest, /<\/(?:local_)?tool_call>/i);
+    if (!looksLikeCall(rest)) {
+      const next = OPENING.exec(rest);
+      if (next && (!close || next.index < close.start)) continue;
+    }
+    if (!close) {
+      const state = unclosed(rest);
+      if (state === "text") continue;
+      if (state === "cut off") {
+        index += 1;
+        results.push({ ok: false, id: `${idPrefix}_${index}`, raw: rest.trim(), error: "The tool call was cut off before its end. Send it again, complete and closed." });
+        break;
+      }
+      close = { start: rest.length, end: rest.length };
+    }
     opening.lastIndex += close.end;
     index += 1;
     const id = `${idPrefix}_${index}`;
@@ -241,15 +339,9 @@ export function extractToolCalls(fullText: string, idPrefix = "tc"): ExtractedTo
 
     // Only a body that is an XML call: JSON may quote one in a string.
     if (/^<function=/i.test(cleaned)) {
-      const xmlParsed = parseXmlFunctionCall(cleaned);
-      if (xmlParsed) {
-        results.push({
-          ok: true,
-          id,
-          name: xmlParsed.name,
-          arguments: xmlParsed.arguments,
-          raw,
-        });
+      const calls = parseXmlFunctionCalls(cleaned, parametersOf);
+      if (calls.length) {
+        calls.forEach((call, i) => results.push({ ok: true, id: i ? `${id}_${i + 1}` : id, ...call, raw }));
         continue;
       }
     }

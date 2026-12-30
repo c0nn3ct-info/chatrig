@@ -33,12 +33,22 @@ function extensionDirs(cwd: string, kind: "commands" | "skills"): string[] {
 }
 
 export function parseFrontmatter(text: string): { meta: Record<string, string>; body: string } {
+  text = text.replace(/^\uFEFF/, "");
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
   if (!m) return { meta: {}, body: text };
   const meta: Record<string, string> = {};
-  for (const line of m[1].split(/\r?\n/)) {
-    const kv = /^([\w-]+)\s*:\s*(.*)$/.exec(line);
-    if (kv) meta[kv[1].toLowerCase()] = kv[2].trim().replace(/^["']|["']$/g, "");
+  const lines = m[1].split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const kv = /^([\w-]+)\s*:\s*(.*)$/.exec(lines[i]);
+    if (!kv) continue;
+    let value = kv[2].trim();
+    // A value may go on over indented lines, after "|" or ">" or as it is.
+    const block = /^[|>][+-]?$/.test(value);
+    const more: string[] = [];
+    while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || (block && !lines[i + 1].trim()))) more.push(lines[++i].trim());
+    if (block) value = more.join(" ").trim();
+    else if (more.length && !/^-\s|^[\w-]+\s*:/.test(more[0])) value = [value, ...more].join(" ").trim();
+    meta[kv[1].toLowerCase()] = value.replace(/^(["'])([\s\S]*)\1$/, "$2");
   }
   return { meta, body: text.slice(m[0].length) };
 }
@@ -79,8 +89,10 @@ export function loadCustomCommands(cwd: string): CustomCommand[] {
 /** Fills $ARGUMENTS (everything after the command) and $1..$9 (single arguments). */
 export function expandCustomCommand(command: CustomCommand, args: string): string {
   const parts = args.trim() ? args.trim().split(/\s+/) : [];
-  let text = command.body.replace(/\$ARGUMENTS/g, args.trim()).replace(/\$([1-9])/g, (_m, n: string) => parts[Number(n) - 1] ?? "");
-  if (args.trim() && !/\$ARGUMENTS|\$[1-9]/.test(command.body)) text = `${text.trimEnd()}\n\n${args.trim()}`;
+  // In one pass: what the user typed is inserted as it is, "$5" and "$$" included.
+  const placeholder = /\$ARGUMENTS|\$([1-9])(?!\d)/g;
+  let text = command.body.replace(placeholder, (_m, n?: string) => (n === undefined ? args.trim() : parts[Number(n) - 1] ?? ""));
+  if (args.trim() && command.body.search(placeholder) < 0) text = `${text.trimEnd()}\n\n${args.trim()}`;
   return text.trim();
 }
 
@@ -142,7 +154,7 @@ export function readSkill(cwd: string, name: string): { ok: boolean; output: str
   const body = fs.readFileSync(skill.path, "utf8");
   return {
     ok: true,
-    output: `# Skill: ${skill.name}\nDirectory: ${dir}\n\n${body.slice(0, 40_000)}${files.length ? `\n\nSupporting files (read with read_file when needed):\n${files.map((f) => `- ${f}`).join("\n")}` : ""}`,
+    output: `# Skill: ${skill.name}\nDirectory: ${dir}\n\n${body.slice(0, 40_000)}${body.length > 40_000 ? `\n... [truncated: read the rest of ${skill.path} with read_file]` : ""}${files.length ? `\n\nSupporting files (read with read_file when needed):\n${files.map((f) => `- ${f}`).join("\n")}` : ""}`,
   };
 }
 
@@ -150,17 +162,27 @@ const MAX_REVIEW_DIFF = 80_000;
 
 /** Prompt for /review: the changes to review plus review instructions. */
 export function buildReviewPrompt(cwd: string, target: string): string {
-  const git = (args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  // Paths as they are, not escaped, so that non-English file names can be opened.
+  const git = (args: string[]) => execFileSync("git", ["-c", "core.quotepath=false", ...args], { cwd, encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  const diffArgs = ["diff", "--no-ext-diff", "--no-color"];
   let diff: string;
   let scope: string;
   try {
     if (target) {
-      if (!/^[\w./@~^-]+$/.test(target)) throw new Error("Pass a branch, tag or commit to compare with.");
-      diff = git(["diff", `${target}...HEAD`]);
+      if (!/^[\w./@~^-]+$/.test(target) || target.startsWith("-")) throw new Error("Pass a branch, tag or commit to compare with.");
+      diff = git([...diffArgs, `${target}...HEAD`]);
       scope = `changes on this branch compared with ${target}`;
     } else {
-      diff = git(["diff", "HEAD"]);
-      const untracked = git(["ls-files", "--others", "--exclude-standard"]).trim();
+      let base = "HEAD";
+      try {
+        git(["rev-parse", "--verify", "--quiet", "HEAD"]);
+      } catch {
+        // Before the first commit, everything is compared with an empty tree.
+        base = git(["hash-object", "-t", "tree", "/dev/null"]).trim();
+      }
+      diff = git([...diffArgs, base]);
+      // The whole repository, as the diff is, also from a folder inside it.
+      const untracked = git(["ls-files", "--others", "--exclude-standard", "--", ":/"]).trim();
       scope = "uncommitted changes";
       if (untracked) diff += `\n# Untracked files (read them with read_file):\n${untracked}\n`;
     }

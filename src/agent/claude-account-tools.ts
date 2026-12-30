@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { claudeChatId, claudeProjectId } from "../claude/api.js";
+import { CLAUDE_NEW_CHAT_PREFIX, CLAUDE_UUID, claudeChatId, claudeProjectId, claudeUuid } from "../claude/api.js";
 import { ClaudeBackend, claudeChatUrl } from "../claude/backend.js";
 import type { ClaudeArtifact } from "../claude/stream.js";
 import { formatLimits } from "../qwen/limits.js";
@@ -133,7 +133,8 @@ export function artifactFileName(artifact: ClaudeArtifact, index: number): strin
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 60) || `artifact-${index + 1}`;
-  return path.extname(base) ? base : `${base}${ext}`;
+  // Only an ending that names a kind of file is one: "plan-v2.0" still needs its own.
+  return /\.(?:tsx?|[mc]?jsx?|py|html?|css|json|md|svg|mmd|sql|rs|go|sh|txt|csv|xml|ya?ml|toml|java|c|h|cpp|rb|php|swift|kt)$/.test(base) ? base : `${base}${ext}`;
 }
 
 export async function saveClaudeChatFiles(
@@ -143,7 +144,7 @@ export async function saveClaudeChatFiles(
   outputs?: { wiggleFiles: string[]; artifacts: ClaudeArtifact[] },
   signal?: AbortSignal,
 ): Promise<{ saved: string[]; failed: string[] }> {
-  const found = outputs ?? (await backend.chatOutputs(chatId, signal));
+  const found = outputs ?? (await backend.chatOutputs(chatId, signal, { recent: true }));
   const saved: string[] = [];
   const failed: string[] = [];
   const writeOutput = (rawName: string, data: Buffer | string) => {
@@ -288,6 +289,10 @@ async function chatsTool(
   }
 
   const chatId = chatIdArg(args, context);
+  // Neither call fails for an id that names no chat: each would report a change that did not happen.
+  if ((action === "delete" || action === "unshare") && !chatId.startsWith(CLAUDE_NEW_CHAT_PREFIX) && !CLAUDE_UUID.test(claudeUuid(chatId))) {
+    return { ok: false, output: `Not a Claude chat id: ${chatId}.` };
+  }
   switch (action) {
     case "read": {
       const limit = typeof args.limit === "number" ? args.limit : 10;
@@ -298,7 +303,7 @@ async function chatsTool(
       return { ok: true, output: `${history.title || chatId} (${claudeChatUrl(chatId)})\n\n${body}` };
     }
     case "files": {
-      const outputs = await backend.chatOutputs(chatId, signal);
+      const outputs = await backend.chatOutputs(chatId, signal, { recent: true });
       if (!outputs.wiggleFiles.length && !outputs.artifacts.length) {
         return {
           ok: true,
@@ -331,6 +336,8 @@ async function chatsTool(
       await backend.updateChat(chatId, { archived: action === "archive" }, signal);
       return { ok: true, output: `${action === "archive" ? "Archived" : "Restored"} ${chatId}.` };
     case "move_project": {
+      // Leaving a project is asked for by "", never by leaving the field out.
+      if (typeof args.project_id !== "string") return { ok: false, output: "project_id is required: a project, or \"\" to take the chat out of its project." };
       const rawProj = typeof args.project_id === "string" ? args.project_id.trim() : "";
       const targetProj = rawProj === "current" ? context?.projectId ?? "" : rawProj;
       if (rawProj === "current" && !targetProj) return { ok: false, output: "This session is not bound to a project." };
@@ -354,6 +361,16 @@ async function chatsTool(
 }
 
 const MAX_DOC_BYTES = 2 * 1024 * 1024;
+
+/** A file's text, or undefined when its bytes are not UTF-8 text (a PDF, an image, an archive). */
+function textOf(data: Buffer): string | undefined {
+  if (data.includes(0)) return undefined;
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+  } catch {
+    return undefined;
+  }
+}
 
 async function projectsTool(
   args: Record<string, unknown>,
@@ -391,11 +408,11 @@ async function projectsTool(
       const [p, chats, docs] = await Promise.all([
         api.getProject(backend, pid, signal),
         api.listProjectChats(backend, pid, 1, signal),
-        backend.listProjectDocs(pid, signal).catch(() => []),
+        backend.listProjectDocs(pid, signal).catch((err: Error) => err),
       ]);
       return {
         ok: true,
-        output: `${p.name} [${p.id}]\nInstructions: ${p.instruction || "(none)"}\nOpen: ${link(p.id)}\n\nKnowledge documents:\n${docLines(docs)}\n\nChats:\n${chatLines(chats)}`,
+        output: `${p.name} [${p.id}]\nInstructions: ${p.instruction || "(none)"}\nOpen: ${link(p.id)}\n\nKnowledge documents:\n${docs instanceof Error ? `Could not be read: ${docs.message}` : docLines(docs)}\n\nChats:\n${chatLines(chats)}`,
       };
     }
     case "list_chats": {
@@ -409,6 +426,8 @@ async function projectsTool(
       const pid = id();
       const added: string[] = [];
       const paths = Array.isArray(args.paths) ? args.paths.filter((p): p is string => typeof p === "string" && Boolean(p.trim())) : [];
+      // Every file is read and checked before the first is added, so a mistake in the list adds none of it.
+      const files: Array<{ name: string; content: string }> = [];
       for (const rel of paths) {
         const resolved = path.resolve(cwd, rel.trim());
         const stat = fs.statSync(resolved, { throwIfNoEntry: false });
@@ -416,8 +435,12 @@ async function projectsTool(
         if (stat.size === 0 || stat.size > MAX_DOC_BYTES) {
           return { ok: false, output: `File ${path.basename(resolved)} must be between 1 byte and 2 MiB.` };
         }
-        const content = fs.readFileSync(resolved, "utf8");
-        const doc = await backend.addProjectDoc(pid, path.basename(resolved), content, signal);
+        const content = textOf(fs.readFileSync(resolved));
+        if (content === undefined) return { ok: false, output: `File ${path.basename(resolved)} is not a text file (UTF-8).` };
+        files.push({ name: path.basename(resolved), content });
+      }
+      for (const file of files) {
+        const doc = await backend.addProjectDoc(pid, file.name, file.content, signal);
         added.push(`${doc.id}  ${doc.fileName}`);
       }
       if (typeof args.text === "string" && args.text.trim()) {
@@ -433,7 +456,14 @@ async function projectsTool(
       const target = text(args.doc);
       if (!target) return { ok: false, output: "doc (id or file name) is required for remove_doc." };
       const docs = await backend.listProjectDocs(pid, signal);
-      const match = docs.find((d) => d.id === target || d.fileName === target || d.fileName.toLowerCase() === target.toLowerCase());
+      // By id, then the exact name, then in any case; a name two documents share does not pick one.
+      const byId = docs.filter((d) => d.id === target);
+      const exact = docs.filter((d) => d.fileName === target);
+      const named = byId.length ? byId : exact.length ? exact : docs.filter((d) => d.fileName.toLowerCase() === target.toLowerCase());
+      if (named.length > 1) {
+        return { ok: false, output: `${named.length} documents are called "${target}"; name one by id:\n${named.map((d) => `${d.id}  ${d.fileName}`).join("\n")}` };
+      }
+      const match = named[0];
       if (!match) return { ok: false, output: `Document "${target}" was not found in project ${pid}.` };
       await backend.removeProjectDoc(pid, match.id, signal);
       return { ok: true, output: `Removed ${match.fileName} [${match.id}] from project ${pid}.` };

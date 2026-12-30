@@ -1,11 +1,11 @@
 # Contributing to chatrig
 
-Thanks for helping. Bug reports, fixes, documentation and support for more Qwen Web features are all welcome.
+Thanks for helping. Bug reports, fixes, documentation and support for more features of the web chats are all welcome.
 
 ## Before you start
 
 - For anything larger than a small fix, open an issue first so we can agree on the approach.
-- Qwen Web is a moving target. When you change how the harness talks to chat.qwen.ai, describe what you observed on the site (endpoint, request, response shape) in the pull request.
+- The web chats are moving targets. When you change how chatrig talks to one of them, describe what you observed on the site (endpoint, request, response shape) in the pull request.
 - Never commit cookies, tokens, `session.json`, chat content or screenshots with personal data.
 
 ## Development setup
@@ -29,12 +29,12 @@ npm link               # optional: puts your build on PATH as `chatrig`
 
 ## Tests
 
-- Tests must not need a network, Chrome or a Qwen account. Use `MockQwenBackend` (`src/qwen/protocol.ts`) or the fake browser environment in `tests/browser-backend.test.ts`.
+- Tests must not need a network, Chrome or a web chat account. Use `MockQwenBackend` (`src/qwen/protocol.ts`) or the fake browser environment in `tests/browser-backend.test.ts`.
 - Tests must not touch the real `~/.chatrig`. Point `CHATRIG_HOME` at a temporary directory (`vi.stubEnv`).
 - Add a test for every bug fix and new behavior.
 - Some tests run the built CLI, so run `npm run build` before `npm test`.
 
-Live checks against chat.qwen.ai are welcome but stay manual; mention them in the pull request.
+Live checks against the real web chats are welcome but stay manual; mention them in the pull request.
 
 ## Code style
 

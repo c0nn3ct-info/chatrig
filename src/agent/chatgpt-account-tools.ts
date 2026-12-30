@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { chatgptChatId, chatgptProjectId } from "../chatgpt/api.js";
-import { ChatGptBackend, chatgptChatUrl } from "../chatgpt/backend.js";
+import { CHATGPT_NEW_CHAT_PREFIX, ChatGptBackend, chatgptChatUrl, isChatGptChat } from "../chatgpt/backend.js";
 import { formatLimits } from "../qwen/limits.js";
 import * as api from "../qwen/workspace-api.js";
 import { readLocalFile } from "./qwen-account-tools.js";
@@ -310,6 +310,10 @@ async function chatsTool(
     };
   }
   const chatId = chatIdArg(args, context);
+  // Neither call fails for an id that names no chat: each would report a change that did not happen.
+  if ((action === "delete" || action === "unshare") && !chatId.startsWith(CHATGPT_NEW_CHAT_PREFIX) && !isChatGptChat(chatId)) {
+    return { ok: false, output: `Not a ChatGPT chat id: ${chatId}.` };
+  }
   switch (action) {
     case "read": {
       const limit = typeof args.limit === "number" ? args.limit : 10;
@@ -337,16 +341,32 @@ async function chatsTool(
       if (!images.length) return { ok: true, output: `No images in the chat's recent replies.${text ? `\nReply: ${text.slice(0, 300)}` : ""}` };
       const dir = path.join(cwd, "chatgpt-images");
       const saved: string[] = [];
+      let failed = 0;
+      let number = 0;
       for (const url of images) {
-        const buf = await backend.downloadImage(url).catch(() => undefined);
+        const buf = await backend.downloadImage(url, signal).catch(() => undefined);
+        signal?.throwIfAborted();
         const ext = buf && imageType(buf);
-        if (!buf || !ext) continue;
+        if (!buf || !ext) {
+          failed++;
+          continue;
+        }
         fs.mkdirSync(dir, { recursive: true });
-        const file = path.join(dir, `${chatId.slice(0, 8)}-${saved.length + 1}${ext}`);
-        fs.writeFileSync(file, buf);
-        saved.push(file);
+        // A file saved for an earlier reply stays; the same picture is not saved twice.
+        for (;;) {
+          const file = path.join(dir, `${chatId.slice(0, 8)}-${++number}${ext}`);
+          try {
+            fs.writeFileSync(file, buf, { flag: "wx" });
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+            if (!fs.readFileSync(file).equals(buf)) continue;
+          }
+          saved.push(file);
+          break;
+        }
       }
-      return { ok: true, output: saved.length ? `Saved:\n${saved.join("\n")}` : "The images could not be downloaded." };
+      const missed = failed ? `\n${failed} image${failed === 1 ? "" : "s"} could not be downloaded.` : "";
+      return { ok: true, output: saved.length ? `Saved:\n${saved.join("\n")}${missed}` : "The images could not be downloaded." };
     }
     case "share":
       return { ok: true, output: `Public link (anyone with it can read the chat): ${await backend.shareChat(chatId, signal)}` };
@@ -409,7 +429,11 @@ async function projectsTool(
       const target = raw === "" ? "" : id();
       const chatIds = Array.isArray(args.chat_ids) ? args.chat_ids.filter((c): c is string => typeof c === "string" && c.trim() !== "") : [];
       if (!chatIds.length) return { ok: false, output: "Pass chat ids in chat_ids." };
-      for (const chat of chatIds) await backend.moveChat(chat === "current" ? context?.chatId ?? "" : chatgptChatId(chat), target, signal);
+      const chats = chatIds.map((chat) => (chat === "current" ? context?.chatId ?? "" : chatgptChatId(chat)));
+      // Checked before the first move, so a mistake in the list does not leave half of it moved.
+      const unknown = chatIds.filter((_, i) => !isChatGptChat(chats[i]));
+      if (unknown.length) return { ok: false, output: `Not ChatGPT chat ids: ${unknown.join(", ")}. Nothing was moved.` };
+      for (const chat of chats) await backend.moveChat(chat, target, signal);
       return { ok: true, output: target ? `Moved ${chatIds.length} chat(s) into project ${target}.` : `Moved ${chatIds.length} chat(s) out of projects.` };
     }
     case "list_chats": {

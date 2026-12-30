@@ -43,7 +43,7 @@ The model lists (`chatrig models`, the Model option in T3 Code) show what the ac
 
 ## Tools
 
-Gemini's own tools are offered in every conversation once a Google account is signed in, whichever web chat the conversation runs on; from a Qwen Web conversation each runs in a Gemini chat of its own:
+Gemini's own tools are offered in every conversation once a Google account is signed in, whichever web chat the conversation runs on; from a conversation on another service each runs in a Gemini chat of its own:
 
 | Tool | What it does |
 | --- | --- |
@@ -71,7 +71,7 @@ A task runs in a chat of its own and keeps working after its first reply; chatri
 
 ## Limits
 
-Gemini Apps limits are compute based: a 5-hour window and a weekly cap (`/usage` in the web app), both set by the account's plan. `gemini-web limits`, `/limits` and `gemini_account` show them; T3 Code shows them as usage bars from `http://127.0.0.1:8789/t3/quota` (see [T3 Code](./t3-code.md)). When a window is used up, a session continues on the next signed-in Gemini account, as with Qwen Web accounts.
+Gemini Apps limits are compute based: a 5-hour window and a weekly cap (`/usage` in the web app), both set by the account's plan. `chatrig limits gemini`, `/limits` and `gemini_account` show them; T3 Code shows them as usage bars from `http://127.0.0.1:8789/t3/quota` (see [T3 Code](./t3-code.md)). When a window is used up, a session continues on the next signed-in Gemini account, as with Qwen Web accounts.
 
 ## How it works
 

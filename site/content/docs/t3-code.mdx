@@ -31,7 +31,7 @@ The same provider can also be added by editing `~/.t3/userdata/settings.json`:
 
 ## Sessions
 
-- **Settings → Providers → chatrig → List sessions** lists your Qwen Web chats page by page (`session/list`). Importing one loads its last 10 messages, including image links.
+- **Settings → Providers → chatrig → List sessions** lists your local sessions and, page by page, the chats of the web chat new sessions start on (`session/list`). Importing one loads its last 10 messages, including image links.
 - The **Chat** option and `/resume` load another web chat into the current thread; T3 then shows its last 10 messages as one message.
 - T3 restarts the ACP process before turns and reconnects with `session/load`; chatrig restores the saved branch, so the conversation continues in the same web chat.
 - Deleting a thread deletes its web chats. T3 closes the ACP session the same way as on every restart, so chatrig reads the thread's `deleted_at` from T3's state database (`~/.t3/userdata/statev2.sqlite`, read-only; `CHATRIG_T3_STATE_DB` to override). It then deletes the chats the thread created, including subagent chats; an existing chat that the thread only attached to is kept. The helper daemon checks once a minute for deletions it missed. This needs Node.js 22.13 or newer for `node:sqlite`.
@@ -74,12 +74,12 @@ T3 Code polls "HTTP quota sources" and draws their limits as usage bars next to 
 }
 ```
 
-`instance` must match the key of the provider in `providerInstances`. For another Qwen account, add `account=<name>` to the URL and one source per account ([Several accounts](/docs/accounts#t3-code)). The list shows, in this order: model requests from the shared pool, the daily limit of each model used today, daily credits, images, Agent & Deep Research and video credits, each with what is left and when it resets. Models not used today are left out. The daemon never starts Chrome: it reads limits with the saved session and otherwise serves the last cached reading. `CHATRIG_QUOTA_PORT` moves the first of the four ports (`0` disables the daemons).
+`instance` must match the key of the provider in `providerInstances`. For another Qwen account, add `account=<name>` to the URL and one source per account ([Several accounts](/docs/accounts#t3-code)). The list shows, in this order: model requests from the shared pool, the daily limit of each model used today, daily credits, images, Agent & Deep Research and video credits, each with what is left and when it resets. Models not used today are left out. The daemons never start Chrome: the Qwen Web one reads limits with the saved session, the others through a Chrome that is already running, and otherwise each serves the last cached reading. `CHATRIG_QUOTA_PORT` moves the first of the four ports (`0` disables the daemons).
 
 Check it with:
 
 ```bash
-curl http://127.0.0.1:8788/t3/quota?instance=chatrig
+curl "http://127.0.0.1:8788/t3/quota?instance=chatrig"
 ```
 
 ## Other web chats
@@ -100,10 +100,10 @@ Claude models are in the same Model list once you have signed in with `chatrig l
 
 MCP servers that T3 passes to the session are connected when it is created. The agent can use the tools T3 gives the thread, for example `mcp__t3-code__orchestrator_capabilities` to see available agents and `mcp__t3-code__delegate_task` to delegate a task; T3 checks permissions on every call.
 
-ACP attachments (images, audio, binary resources) are uploaded to Qwen. In an image chat, an attached image switches to editing at the original size.
+ACP attachments (images, audio, binary resources) are uploaded to the web chat the thread is on. In a Qwen Web image chat, an attached image switches to editing at the original size.
 
 ## Diagnostics
 
 Incoming ACP requests (method, option and value) are recorded in `~/.chatrig/logs/acp-trace.ndjson`. Prompt text is included only with `CHATRIG_TRACE_PROMPTS=1`.
 
-Context usage shown by T3 comes from Qwen's token counts.
+Context usage shown by T3 comes from the token counts of the thread's web chat. Qwen Web reports them; for Gemini Web, ChatGPT and Claude chatrig estimates them from the text.

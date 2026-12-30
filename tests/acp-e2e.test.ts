@@ -32,6 +32,8 @@ describe("chatrig acp end-to-end", () => {
         HOME: os.homedir(),
         PATH: "/usr/bin:/bin",
         CHATRIG_MOCK_BACKEND: "1",
+        CHATRIG_HOME: process.env.CHATRIG_HOME,
+        CHATRIG_CHROME_PATH: process.env.CHATRIG_CHROME_PATH,
       },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -177,6 +179,8 @@ describe("chatrig acp end-to-end", () => {
         HOME: os.homedir(),
         PATH: "/usr/bin:/bin",
         CHATRIG_MOCK_BACKEND: "1",
+        CHATRIG_HOME: process.env.CHATRIG_HOME,
+        CHATRIG_CHROME_PATH: process.env.CHATRIG_CHROME_PATH,
       },
       stdio: ["pipe", "pipe", "pipe"],
     });

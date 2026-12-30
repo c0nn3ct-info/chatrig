@@ -47,9 +47,11 @@ export function parseGeminiUsage(response: unknown): UsageLimits {
     const code = (GEMINI_POOL_CODES as Record<string, string>)[type] ?? type.toLowerCase();
     if (!code) continue;
     const used = Math.min(1, Math.max(0, Number(p.percentageUsed ?? 0)));
-    const remaining = Math.max(0, Number(p.remainingCredits ?? 0));
+    // A pool without a credit count is measured in percent: no count is not "none left".
+    const counted = p.remainingCredits !== undefined && p.remainingCredits !== null;
+    const remaining = counted ? Math.max(0, Number(p.remainingCredits)) : Math.round((1 - used) * 100);
     // Only the credits left and the share used are reported: derive the size.
-    const total = used < 1 ? Math.round(remaining / (1 - used)) : Math.max(1, remaining);
+    const total = !counted ? 100 : used < 1 ? Math.round(remaining / (1 - used)) : Math.max(1, remaining);
     const refresh = Date.parse(String(obj(p.gxu).windowRefreshesAt ?? ""));
     pools.push({
       code,

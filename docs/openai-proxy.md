@@ -25,11 +25,13 @@ The proxy has no API key, so it turns away web pages. A request whose `Origin` i
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /v1/models` (`/models`) | The models of every signed-in provider |
+| `GET /v1/models` (`/models`) | The models of all four providers, including ones you have not signed in to |
 | `POST /v1/chat/completions` (`/chat/completions`) | Chat completions, streaming (`"stream": true`) or not |
 | `GET /health` | Liveness check |
 
-Supported request fields: `model`, `messages`, `stream`, `tools`, and `reasoning_effort` or `thinking` (`auto` lets the model decide). Other fields are ignored.
+Supported request fields: `model`, `messages`, `stream`, `tools`, `tool_choice: "none"`, `parallel_tool_calls: false`, and `reasoning_effort` or `thinking` (`auto` lets the model decide). Other fields are ignored.
+
+The proxy answers 400 for `n` above 1, for file, audio or video parts, for a conversation with no text and for `tools` that is not a list. A used-up limit comes back as 429, an overloaded service as 429 or 503, a missing sign-in as 401 and a pending verification as 403. Images and media the model generates are linked in the reply.
 
 Tool calling works both ways: `tools` are described to the model, and its calls come back as standard `tool_calls` with `finish_reason: "tool_calls"`. Send results back as `role: "tool"` messages. The model is told to prefer the client's functions to its own web search and widgets; on ChatGPT, an answer that starts with its own search anyway is stopped and asked again.
 
@@ -42,6 +44,7 @@ Limits worth knowing:
 - The client runs its own tools; the proxy has no agent loop, permissions or MCP of its own.
 - Token `usage` comes back on non-streaming responses when the web chat reports it.
 - `reasoning_effort` or `thinking` set to `none`, `off`, `disabled` or `false` turns thinking off.
+- On Gemini Web, ChatGPT and Claude, an unset, `minimal`, `low` or `medium` effort leaves thinking automatic. Ask for `high` to get the highest level.
 
 ## Client setup
 

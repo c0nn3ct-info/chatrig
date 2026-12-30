@@ -127,6 +127,8 @@ export function parseClaudeUsage(
   if (pools.length === 0 && opts?.cached?.pools.length) {
     for (const prev of opts.cached.pools) {
       if (!prev.code.startsWith("claude_")) continue;
+      // Credits the response reports itself are read below.
+      if (prev.code === CLAUDE_POOL_CODES.credits && root.extra_usage) continue;
       if (prev.resetAt && prev.resetAt <= now) continue;
       pools.push({ ...prev });
     }

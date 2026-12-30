@@ -36,6 +36,10 @@ export const conversationState = position.extend({
   /** Recovery already found the reply empty once and asked the user to wait. */
   pendingWaited: z.boolean().optional(),
   contextSummary: z.string().optional(),
+  /** Tool results the model has not seen: the turn stopped before they were sent. */
+  unsentResults: z.string().optional(),
+  /** Where /older goes on from, in the chat it was read from. */
+  olderHistory: z.object({ chatId: z.string(), cursor: z.string() }).optional(),
   plan: z.array(z.object({ content: z.string(), status: z.enum(["pending", "in_progress", "completed"]) })).optional(),
   turnCounter: z.number().int().nonnegative(),
   /** Web chats this session created (its own, sub-agents', ask_qwen, images); deleted with the session. */
@@ -53,6 +57,9 @@ export type ConversationState = z.infer<typeof conversationState>;
 export type TranscriptEntry = z.infer<typeof transcriptEntry>;
 export type ConversationCheckpoint = ConversationState["checkpoints"][number];
 
+/** Heads the results of an interrupted turn when they go out with the next message. */
+export const UNSENT_RESULTS_HEADING = "# Results of your last tool calls, which did not reach you before the turn stopped";
+
 export function isToolFollowUp(content: string): boolean {
   return content.trimStart().startsWith("<local_tool_response>");
 }
@@ -62,6 +69,8 @@ export function isToolFollowUp(content: string): boolean {
  * as T3 wrap around prompts (`<t3_code_instructions>`, `<runtime_info>`, …).
  */
 export function stripClientContext(content: string): string {
+  const results = content.indexOf(`\n\n${UNSENT_RESULTS_HEADING}\n`);
+  if (results >= 0) content = content.slice(0, results);
   const request = /<user_request>\s*([\s\S]*?)\s*<\/user_request>/.exec(content);
   if (request) {
     return request[1].replace(/^\[T3 Code: [^\]\n]*\]\s*/, "").trim();

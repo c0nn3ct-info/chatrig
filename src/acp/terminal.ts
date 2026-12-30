@@ -21,17 +21,28 @@ export async function executeClientTerminal(
   const requestOptions = { cancellationSignal, stopWaitingOnCancel: true };
   let terminalId: string | undefined;
   let exited = false;
+  const cleanup = () => ({ cancellationSignal: AbortSignal.timeout(3_000), stopWaitingOnCancel: true });
+  const end = async (id: string) => {
+    const handle = { sessionId, terminalId: id };
+    if (!exited) await client.request(acp.methods.client.terminal.kill, handle, cleanup()).catch(() => {});
+    await client.request(acp.methods.client.terminal.release, handle, cleanup()).catch(() => {});
+  };
   try {
     cancellationSignal.throwIfAborted();
     // `location` is where the command starts; the sandbox lets it write the session's directory only.
     const invocation = shellInvocation(command, cwd, sandbox);
-    const terminal = await client.request(acp.methods.client.terminal.create, {
+    const creating = client.request<acp.CreateTerminalResponse, acp.CreateTerminalRequest>(acp.methods.client.terminal.create, {
       sessionId,
       command: invocation.command,
       args: invocation.args,
       cwd: location,
       outputByteLimit: 40_000,
-    }, requestOptions);
+    });
+    // A client may still start the command after we stop waiting for it: end that terminal when it reports it.
+    const terminal = await unlessAborted(creating, cancellationSignal).catch((err) => {
+      void creating.then((late) => end(late.terminalId), () => {});
+      throw err;
+    });
     terminalId = terminal.terminalId;
     const handle = { sessionId, terminalId };
     const { exitCode, signal: exitSignal } = await client.request<acp.WaitForTerminalExitResponse, acp.WaitForTerminalExitRequest>(
@@ -51,18 +62,30 @@ export async function executeClientTerminal(
       ].filter(Boolean).join("\n\n"),
     };
   } catch (err) {
-    return {
-      ok: false,
-      output: signal?.aborted ? "Command cancelled."
-        : deadline.aborted ? `Command timed out after ${timeoutMs}ms.`
-        : `Client terminal failed: ${(err as Error).message}`,
-    };
-  } finally {
-    if (terminalId) {
+    const reason = signal?.aborted ? "Command cancelled."
+      : deadline.aborted ? `Command timed out after ${timeoutMs}ms.`
+      : `Client terminal failed: ${(err as Error).message}`;
+    let partial = "";
+    if (terminalId && !exited) {
+      // What the command printed before it was stopped says why it was still running.
       const handle = { sessionId, terminalId };
-      const cleanup = () => ({ cancellationSignal: AbortSignal.timeout(3_000), stopWaitingOnCancel: true });
-      if (!exited) await client.request(acp.methods.client.terminal.kill, handle, cleanup()).catch(() => {});
-      await client.request(acp.methods.client.terminal.release, handle, cleanup()).catch(() => {});
+      await client.request(acp.methods.client.terminal.kill, handle, cleanup()).catch(() => {});
+      exited = true;
+      partial = await client.request<acp.TerminalOutputResponse, acp.TerminalOutputRequest>(acp.methods.client.terminal.output, handle, cleanup())
+        .then((result) => result.output, () => "");
     }
+    return { ok: false, output: [reason, partial].filter(Boolean).join("\n\n") };
+  } finally {
+    if (terminalId) await end(terminalId);
   }
+}
+
+/** The promise, or a rejection as soon as the signal aborts; the promise itself is left to settle. */
+function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
 }

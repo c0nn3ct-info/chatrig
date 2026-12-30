@@ -2,14 +2,15 @@
 import { startQuotaServer } from "./qwen/quota-server.js";
 import { quotaPort } from "./browser/daemon.js";
 import { login, type LoginOptions } from "./cli/login.js";
+import fs from "node:fs";
 import path from "node:path";
 import { chat, compare, comparisonModels, promptPermission, readPrompt } from "./cli/terminal.js";
 import { status } from "./cli/status.js";
 import { Command } from "commander";
 import pc from "picocolors";
-import { runAcpServer } from "./acp/server.js";
+import { resumeChat, runAcpServer } from "./acp/server.js";
 import { McpTools, readMcpConfig } from "./acp/mcp.js";
-import { AgentSession } from "./agent/session.js";
+import { AgentSession, type AgentTurnResult } from "./agent/session.js";
 import {
   currentAccount,
   currentProvider,
@@ -38,7 +39,7 @@ import { readCachedModelsSync } from "./qwen/browser-backend.js";
 import { cliCommand, cliName, createBrowserBackend, serviceName } from "./backends.js";
 import { IMAGE_MODELS, MockQwenBackend, type QwenBackend, type QwenChatSummary } from "./qwen/protocol.js";
 import { VIDEO_MODELS, WEB_MODES, parseVideoModel, parseWebMode, type WebMode } from "./qwen/web-modes.js";
-import { listProjects } from "./qwen/workspace-api.js";
+import { listProjectChats, listProjects } from "./qwen/workspace-api.js";
 import { formatLimits, readLimitsCache } from "./qwen/limits.js";
 import { AccountPool, accountFailoverEnabled, signedInAccounts, signedInAccountsOf, startingModel } from "./qwen/accounts.js";
 import { probeCdpEndpoint, readSavedBrowserState } from "./browser/broker.js";
@@ -59,10 +60,40 @@ function createBackend(opts?: { service?: HarnessProvider; cdp?: string; headles
 }
 
 /** The other accounts and another service a session may continue on, or call tools and sub-agents on. */
-function createAccountPool(backend: QwenBackend, headless?: boolean): AccountPool {
+function createAccountPool(backend: QwenBackend, headless?: boolean, cdp?: string): AccountPool {
   return new AccountPool(backend, backend.kind === "browser"
-    ? { create: (account, service) => createBrowserBackend({ service, account, headless }) }
+    ? {
+        // --cdp names the Chrome of the account in use; another account has its own.
+        create: (account, service) => createBrowserBackend({ service, account, headless, cdpUrl: account === currentAccount() ? cdp : undefined }),
+      }
     : {});
+}
+
+/** A flag that counts something: a value that does not is refused, not quietly replaced. */
+function parseCount(flag: string, raw: string | undefined, fallback: number, min = 1, max = Number.MAX_SAFE_INTEGER): number {
+  if (raw === undefined) return fallback;
+  const value = /^\d+$/.test(raw.trim()) ? Number(raw) : Number.NaN;
+  if (value >= min && value <= max) return value;
+  const range = max < Number.MAX_SAFE_INTEGER ? `from ${min} to ${max}` : `of ${min} or more`;
+  throw new Error(`Invalid ${flag} '${raw}': use a whole number ${range}.`);
+}
+
+function workspaceDir(raw: string): string {
+  const dir = path.resolve(raw);
+  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`--cwd ${dir} is not a directory.`);
+  return dir;
+}
+
+function checkResume(opts: { resume?: string; continue?: boolean }): void {
+  if (opts.resume !== undefined && !opts.resume.trim()) throw new Error("--resume needs a chat ID (see chatrig chats).");
+  if (opts.resume && opts.continue) throw new Error("Choose --resume or --continue.");
+}
+
+function checkWebMode(webMode: string | undefined, model: string): void {
+  const service = serviceOfModel(model);
+  if (webMode && parseWebMode(webMode) !== "chat" && service !== "qwen") {
+    throw new Error(`--web-mode works on Qwen Web only, and ${model} is a ${serviceName(service)} model.`);
+  }
 }
 
 /** A web chat named on the command line: qwen, gemini, chatgpt or claude ("Qwen Web", "gemini-web", "openai" and "anthropic" work too). */
@@ -87,6 +118,7 @@ function servicesFor(raw?: string): HarnessProvider[] {
  */
 async function eachService<T>(services: HarnessProvider[], json: boolean, run: (service: HarnessProvider) => Promise<T>, print: (value: T, service: HarnessProvider) => void): Promise<void> {
   const values: Partial<Record<HarnessProvider, T>> = {};
+  let failed = 0;
   for (const [i, service] of services.entries()) {
     try {
       const value = await inService(service, () => run(service));
@@ -97,8 +129,11 @@ async function eachService<T>(services: HarnessProvider[], json: boolean, run: (
     } catch (err) {
       if (services.length === 1) throw err;
       console.error(pc.yellow(`${serviceName(service)}: ${(err as Error).message}`));
+      failed += 1;
     }
   }
+  // One service's failure leaves a listing of the others; with none there is nothing to show.
+  if (failed === services.length) process.exitCode = 1;
   if (json) console.log(JSON.stringify(services.length === 1 ? values[services[0]] : values, null, 2));
 }
 
@@ -183,18 +218,19 @@ function formatChatsTable(chats: QwenChatSummary[]): string {
 
 async function resolveResumeTarget(
   backend: QwenBackend,
-  opts: { resume?: string; continueLatest?: boolean },
+  opts: { resume?: string; continueLatest?: boolean; projectId?: string },
 ): Promise<string | undefined> {
   if (opts.resume && opts.resume.trim()) {
     return opts.resume.trim();
   }
   if (opts.continueLatest) {
-    if (!backend.listChats) {
+    if (!opts.projectId && !backend.listChats) {
       throw new Error("This backend does not support listing chats.");
     }
-    const chats = await backend.listChats();
+    // With --project, the latest chat of that project.
+    const chats = opts.projectId ? await listProjectChats(backend, opts.projectId) : await backend.listChats!();
     if (chats.length === 0) {
-      throw new Error(`No existing chats found on ${serviceName(backend.provider ?? "qwen")}.`);
+      throw new Error(`No existing chats found on ${serviceName(backend.provider ?? "qwen")}${opts.projectId ? ` in project ${opts.projectId}` : ""}.`);
     }
     return chats[0].id;
   }
@@ -202,9 +238,7 @@ async function resolveResumeTarget(
 }
 
 async function attachAndReport(session: AgentSession, chatId: string, webMode?: WebMode, model?: string): Promise<void> {
-  const history = await session.attachChat(chatId, webMode);
-  // Attaching takes the chat's model.
-  if (model) session.setModel(model);
+  const history = await resumeChat(session, chatId, webMode, model);
   process.stderr.write(
     pc.cyan(
       `Resumed chat ${history.chatId} ("${history.title}", type=${history.chatType}, model=${session.model}, ${history.hasMoreOlder ? "latest " : ""}${history.messages.length} messages)\n`,
@@ -241,7 +275,7 @@ async function runSingleTurnCli(
   session: AgentSession,
   rawPrompt: string,
   format: OutputFormat = "text",
-): Promise<void> {
+): Promise<AgentTurnResult["stopReason"] | undefined> {
   // /review and custom commands from .chatrig/commands or .agents/commands.
   const expanded = expandUserCommand(session.cwd, rawPrompt);
   if (expanded?.kind === "error") throw new Error(expanded.message);
@@ -257,7 +291,12 @@ async function runSingleTurnCli(
   process.on("SIGINT", onSigInt);
 
   let wroteThoughtHeader = false;
-  let wroteAnswerHeader = false;
+  /** Whether standard output stands in the middle of a line. */
+  let midLine = false;
+  const endLine = () => {
+    if (midLine) process.stdout.write("\n");
+    midLine = false;
+  };
 
   try {
     const result = await session.runTurn(
@@ -276,6 +315,8 @@ async function runSingleTurnCli(
             process.stderr.write("\n");
             wroteThoughtHeader = false;
           }
+          // The next step's text does not run on from this one's.
+          endLine();
           process.stderr.write(pc.cyan(`\n[tool:${ev.kind}] ${ev.title}\n`));
         },
         onToolUpdate: (ev) => {
@@ -286,23 +327,19 @@ async function runSingleTurnCli(
           }
         },
         onTextDelta: (delta) => {
-          if (wroteThoughtHeader && !wroteAnswerHeader) {
+          if (wroteThoughtHeader) {
             process.stderr.write("\n");
             wroteThoughtHeader = false;
           }
-          if (!wroteAnswerHeader) {
-            wroteAnswerHeader = true;
-          }
           process.stdout.write(delta);
+          if (delta) midLine = !delta.endsWith("\n");
         },
-        requestPermission: (ev) => promptPermission(ac, ev.title, ev.kind, ev.rawInput, session.cwd),
+        requestPermission: (ev) => promptPermission(ac, ev.title, ev.kind, ev.rawInput, session.cwd, ev.protected),
       },
       ac.signal,
     );
 
-    if (wroteAnswerHeader && !result.text.endsWith("\n")) {
-      process.stdout.write("\n");
-    }
+    endLine();
     if (result.images && result.images.length > 0) {
       for (const url of result.images) {
         process.stdout.write(`[image] ${url}\n`);
@@ -317,13 +354,20 @@ async function runSingleTurnCli(
     if (session.backend.kind === "browser" && !inService(session.service, () => readCachedModelsSync(session.account)).fresh) {
       await session.backend.listModels(false).catch(() => {});
     }
+    return result.stopReason;
+  } catch (err) {
+    // Ctrl+C can surface as an error from the step it interrupted.
+    if (!ac.signal.aborted) throw err;
+    endLine();
+    process.stderr.write(pc.yellow("[turn cancelled]\n"));
+    return "cancelled";
   } finally {
     process.off("SIGINT", onSigInt);
   }
 }
 
 /** Machine-readable one-shot run: a single JSON result, or NDJSON events ending with the result. */
-async function runSingleTurnJson(session: AgentSession, prompt: string, format: "json" | "stream-json"): Promise<void> {
+async function runSingleTurnJson(session: AgentSession, prompt: string, format: "json" | "stream-json"): Promise<AgentTurnResult["stopReason"] | undefined> {
   const ac = new AbortController();
   const onSigInt = () => ac.abort();
   process.on("SIGINT", onSigInt);
@@ -345,7 +389,7 @@ async function runSingleTurnJson(session: AgentSession, prompt: string, format: 
         usage = u;
         emit({ type: "usage", usage: u });
       },
-      requestPermission: (ev) => promptPermission(ac, ev.title, ev.kind, ev.rawInput, session.cwd),
+      requestPermission: (ev) => promptPermission(ac, ev.title, ev.kind, ev.rawInput, session.cwd, ev.protected),
     }, ac.signal);
     const final = {
       type: "result",
@@ -359,7 +403,13 @@ async function runSingleTurnJson(session: AgentSession, prompt: string, format: 
       usage,
     };
     process.stdout.write(`${JSON.stringify(final, null, format === "json" ? 2 : undefined)}\n`);
+    return result.stopReason;
   } catch (err) {
+    if (ac.signal.aborted) {
+      const final = { type: "result", stop_reason: "cancelled", text: "", images: [], chat_id: session.chatId, usage };
+      process.stdout.write(`${JSON.stringify(final, null, format === "json" ? 2 : undefined)}\n`);
+      return "cancelled";
+    }
     process.stdout.write(`${JSON.stringify({ type: "error", message: (err as Error).message })}\n`);
     process.exitCode = 1;
   } finally {
@@ -410,30 +460,33 @@ interface TaskOptions {
 async function runTask(opts: TaskOptions, prompt?: string): Promise<void> {
   const format = parseOutputFormat(opts.outputFormat);
   if (prompt === undefined && format !== "text") throw new Error("Use chatrig run for JSON output.");
-  if (opts.resume && opts.continue) throw new Error("Choose --resume or --continue.");
+  checkResume(opts);
   const model = runModel(opts.model, opts.resume);
+  checkWebMode(opts.webMode, model);
+  const maxSteps = parseCount("--max-steps", opts.maxSteps, 40);
+  const cwd = workspaceDir(opts.cwd);
   const backend = createBackend({ service: serviceOfModel(model), cdp: opts.cdp, headless: opts.headless });
-  const pool = createAccountPool(backend, opts.headless);
+  const pool = createAccountPool(backend, opts.headless, opts.cdp);
   const mcp = new McpTools();
   try {
     const session = new AgentSession({
-      cwd: opts.cwd, backend, model, accounts: pool,
+      cwd, backend, model, accounts: pool,
       thinking: parseThinking(opts.thinking),
       autoSearch: Boolean(opts.search),
       mode: parseMode(opts.mode),
-      maxSteps: Number(opts.maxSteps) || 40,
+      maxSteps,
       webMode: opts.webMode ? parseWebMode(opts.webMode) : undefined,
       videoModel: opts.videoModel ? parseVideoModel(opts.videoModel) : undefined,
       imageModel: opts.imageModel,
       projectId: opts.project,
       sandbox: opts.sandbox ? parseSandboxMode(opts.sandbox) : undefined,
       jobsDir: path.join(getHarnessPaths().home, "jobs"),
-      tools: await mcp.discover(readMcpConfig(opts.mcpConfig), opts.cwd),
+      tools: await mcp.discover(readMcpConfig(opts.mcpConfig), cwd),
     });
-    const target = await resolveResumeTarget(backend, { resume: opts.resume, continueLatest: opts.continue });
+    const target = await resolveResumeTarget(backend, { resume: opts.resume, continueLatest: opts.continue, projectId: opts.project });
     if (target) await attachAndReport(session, target, opts.webMode ? session.webMode : undefined, opts.model);
     if (prompt === undefined) await chat(session, (text) => runSingleTurnCli(session, text));
-    else await runSingleTurnCli(session, prompt, format);
+    else if (await runSingleTurnCli(session, prompt, format) === "cancelled") process.exitCode = 130;
   } finally {
     await mcp.close();
     await pool.close();
@@ -487,6 +540,15 @@ async function main(): Promise<void> {
     headless: Boolean(own.headless || program.opts().headless),
   });
 
+  // A reader that closes early, as in `chatrig -p … | head -1`, ends the run quietly. ACP's client is its own matter.
+  program.hook("preAction", (_program, command) => {
+    if (command.name() === "acp") return;
+    process.stdout.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code !== "EPIPE") throw err;
+      process.exit();
+    });
+  });
+
   program
     .command("login [service]")
     .description("Sign in to qwen, gemini, chatgpt or claude. Omit the name to choose")
@@ -515,7 +577,7 @@ async function main(): Promise<void> {
     .option("--check", "Start Chrome if needed and exit 1 unless signed in")
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (service, opts) => status(service ? parseService(service) : undefined, {
-      ...opts, cdp: opts.cdp ?? program.opts().cdp ?? getCdpUrlOverride(),
+      ...opts, cdp: opts.cdp ?? program.opts().cdp ?? getCdpUrlOverride(), headless: program.opts().headless,
     }));
 
   program
@@ -526,9 +588,10 @@ async function main(): Promise<void> {
     .option("--json", "Output JSON", false)
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (name: string | undefined, cmdOpts: { refresh: boolean; offline: boolean; json: boolean; cdp?: string }) => {
+      if (cmdOpts.refresh && cmdOpts.offline) throw new Error("Choose --refresh or --offline, not both.");
       // Without --refresh the lists come from the caches, so no Chrome starts.
       const list = async (service: HarnessProvider): Promise<QwenModelInfo[]> => {
-        if (cmdOpts.refresh && !cmdOpts.offline) {
+        if (cmdOpts.refresh) {
           const backend = createBackend({ service, ...browserOptions(cmdOpts) });
           try {
             return await backend.listModels(cmdOpts.refresh);
@@ -549,12 +612,14 @@ async function main(): Promise<void> {
     .option("--json", "Output JSON", false)
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (service: string | undefined, cmdOpts: { page: string; limit: string; json: boolean; cdp?: string }) => {
+      const page = parseCount("--page", cmdOpts.page, 1);
+      const limit = parseCount("--limit", cmdOpts.limit, 20);
       await eachService(servicesFor(service), cmdOpts.json, async (one) => {
         const backend = createBackend({ service: one, ...browserOptions(cmdOpts) });
         try {
           if (!backend.listChats) throw new Error("This backend does not support listing chats.");
-          const chats = await backend.listChats({ page: Number(cmdOpts.page) || 1 });
-          return chats.slice(0, Math.max(1, Number(cmdOpts.limit) || 20));
+          const chats = await backend.listChats({ page });
+          return chats.slice(0, limit);
         } finally {
           await backend.close?.();
         }
@@ -578,7 +643,8 @@ async function main(): Promise<void> {
             signedIn: signedIn.has(account),
             chrome,
             plan: cache?.limits.plan?.name,
-            sharedPoolLeft: shared ? Math.round((shared.balance / shared.total) * 100) : undefined,
+            // What was left when the account was last signed in says nothing about one that has signed out.
+            sharedPoolLeft: shared && (signedIn.has(account) || !cache?.signedOutAt) ? Math.round((shared.balance / shared.total) * 100) : undefined,
             limitsAt: cache?.fetchedAt ? new Date(cache.fetchedAt).toISOString() : undefined,
             signedOutAt: cache?.signedOutAt ? new Date(cache.signedOutAt).toISOString() : undefined,
           };
@@ -641,7 +707,7 @@ async function main(): Promise<void> {
     .option("--json", "Output JSON", false)
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (service: string | undefined, cmdOpts: { days: string; json: boolean; cdp?: string }) => {
-      const days = Math.min(365, Math.max(1, Number(cmdOpts.days) || 7));
+      const days = Math.min(365, parseCount("--days", cmdOpts.days, 7));
       await eachService(servicesFor(service), cmdOpts.json, async (one) => {
         const backend = createBackend({ service: one, ...browserOptions(cmdOpts) });
         try {
@@ -711,11 +777,17 @@ async function main(): Promise<void> {
       }
       const format = parseOutputFormat(root.outputFormat);
       if (format === "stream-json") throw new Error("compare supports text and JSON. Use --json for scripts.");
+      if (program.getOptionValueSource("mode") === "cli" && parseMode(root.mode) !== "plan") {
+        throw new Error("compare always runs in plan mode. Omit --mode.");
+      }
+      const maxSteps = parseCount("--max-steps", root.maxSteps, 40);
+      const thinking = parseThinking(root.thinking);
+      const cwd = workspaceDir(root.cwd);
       const raw = await readPrompt(parts);
-      const expanded = expandUserCommand(root.cwd, raw);
+      const expanded = expandUserCommand(cwd, raw);
       if (expanded?.kind === "error") throw new Error(expanded.message);
       await compare(models, expanded?.prompt ?? raw, opts.json || format === "json", (model) => new AgentSession({
-        model, cwd: root.cwd, mode: "plan", maxSteps: Number(root.maxSteps) || 40, thinking: parseThinking(root.thinking),
+        model, cwd, mode: "plan", maxSteps, thinking, autoSearch: Boolean(root.search),
         backend: createBackend({ service: serviceOfModel(model), cdp: root.cdp, headless: root.headless }),
       }));
     });
@@ -729,14 +801,17 @@ async function main(): Promise<void> {
     .option("-m, --model <model>", "Model new sessions start on, of either web chat")
     .action(async (cmdOpts: { cdp?: string; headless: boolean; model?: string }) => {
       const rootOpts = program.opts();
+      checkResume(rootOpts);
+      const model = cmdOpts.model ?? rootOpts.model;
+      if (model) checkWebMode(rootOpts.webMode, model);
       await runAcpServer({
         cdpUrl: cmdOpts.cdp ?? rootOpts.cdp,
         headless: cmdOpts.headless || Boolean(rootOpts.headless),
-        defaultModel: cmdOpts.model ?? rootOpts.model,
+        defaultModel: model,
         mode: parseMode(rootOpts.mode),
         thinking: parseThinking(rootOpts.thinking),
         autoSearch: Boolean(rootOpts.search),
-        maxSteps: Number(rootOpts.maxSteps) || 40,
+        maxSteps: parseCount("--max-steps", rootOpts.maxSteps, 40),
         resume: rootOpts.resume,
         continueLatest: Boolean(rootOpts.continue),
         mcpServers: readMcpConfig(rootOpts.mcpConfig),
@@ -753,8 +828,8 @@ async function main(): Promise<void> {
     .description("Serve local limits and close idle Chrome (automatic)")
     .option("--port <port>", "TCP port", String(quotaPort()))
     .action(async (cmdOpts: { port: string }) => {
-      const port = Number(cmdOpts.port);
-      const { url } = await startQuotaServer({ port: Number.isInteger(port) ? port : quotaPort(), reapIdleBrowser: true });
+      const port = parseCount("--port", cmdOpts.port, quotaPort(), 0, 65535);
+      const { url } = await startQuotaServer({ port, reapIdleBrowser: true });
       console.log(`${serviceName()} quota source for T3 Code: ${url}?instance=chatrig`);
     });
 
@@ -779,14 +854,15 @@ async function main(): Promise<void> {
         // `-m` before or after `serve` (the root command has an option of the same name).
         const model = runModel(cmdOpts.model ?? program.opts().model);
         const browser = browserOptions(cmdOpts);
+        const port = parseCount("--port", cmdOpts.port, 8787, 0, 65535);
         const backend = createBackend({ service: serviceOfModel(model), ...browser });
         // A request's model picks the web chat; the other one's backend starts on first use.
-        const pool = createAccountPool(backend, browser.headless);
+        const pool = createAccountPool(backend, browser.headless, browser.cdp);
         const server = new OpenAiProxyServer({
           backend,
           backendFor: (service) => (pool.canCreate ? pool.get(currentAccount(), service) : undefined),
           host: cmdOpts.host,
-          port: Number(cmdOpts.port) || 8787,
+          port,
           defaultModel: model,
           keepChats: cmdOpts.keepChats,
         });

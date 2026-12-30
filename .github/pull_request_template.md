@@ -4,7 +4,7 @@
 
 ## How it was tested
 
-<!-- `npm run typecheck`, `npm test`, and any live check against chat.qwen.ai (which client, which model). -->
+<!-- `npm run typecheck`, `npm test`, and any live check against a web chat (which client, which model). -->
 
 ## Checklist
 

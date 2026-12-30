@@ -154,7 +154,8 @@ export class AccountPool {
     if (same) return { service: current.service, account: same };
     for (const service of SERVICES) {
       if (service === current.service) continue;
-      const other = this.accountsOf(service).find((a) => !tried.has(seatKey(service, a)));
+      const other = this.accountsOf(service).find((a) =>
+        !tried.has(seatKey(service, a)) && !inService(service, () => knownExhausted(a, defaultModelFor(service, a))));
       if (other) return { service, account: other };
     }
     return undefined;

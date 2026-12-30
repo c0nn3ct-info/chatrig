@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for the report. Please do not paste cookies, tokens, `session.json` or private chat content.
-        Qwen Web changes without notice: if requests suddenly fail for everyone, include the exact error message.
+        The web chats change without notice: if requests suddenly fail for everyone, include the exact error message.
   - type: textarea
     id: what-happened
     attributes:
@@ -39,7 +39,7 @@ body:
     id: logs
     attributes:
       label: Error output and logs
-      description: Error text, and relevant lines from `~/.chatrig/logs/` with personal data removed.
+      description: Error text, and relevant lines from `~/.chatrig/logs/` (Chrome logs for Gemini, ChatGPT and Claude are in `~/.chatrig/providers/<name>/logs/`) with personal data removed.
       render: text
   - type: input
     id: version

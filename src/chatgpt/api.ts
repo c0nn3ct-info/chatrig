@@ -138,7 +138,8 @@ export function turnReply(replies: ChatGptMessage[]): { text: string; images: st
   for (const m of replies) {
     const slug = m.metadata?.model_slug ?? m.metadata?.resolved_model_slug;
     if (typeof slug === "string") model = slug;
-    for (const p of contentImages(m.content)) if (!images.includes(p)) images.push(p);
+    // A user message among them (a hidden one) carries the user's own pictures.
+    if (m.author?.role !== "user") for (const p of contentImages(m.content)) if (!images.includes(p)) images.push(p);
     if (m.author?.role !== "assistant" || isHidden(m)) continue;
     if (m.recipient && m.recipient !== "all") continue;
     if (m.channel && m.channel !== "final") continue;
@@ -210,11 +211,21 @@ export function parseChatGptHistory(
   };
 }
 
-/** Which turn of a conversation a message belongs to, counted from the newest (0) back, and how many turns it has. */
+/**
+ * Which reply of a conversation a message leads to, counted from the newest (0) back, and how many replies it has:
+ * the page puts an action row under a reply only. A turn without one stands for the reply before it.
+ */
 export function turnFromEnd(response: unknown, messageId: string): { fromEnd: number; total: number } | undefined {
   const turns = turnsOf(conversationPath(response));
-  const index = turns.findIndex((t) => t.user.id === messageId || t.replies.some((m) => m.id === messageId));
-  return index < 0 ? undefined : { fromEnd: turns.length - 1 - index, total: turns.length };
+  const at = turns.findIndex((t) => t.user.id === messageId || t.replies.some((m) => m.id === messageId));
+  if (at < 0) return undefined;
+  const replied = turns.map((t) => {
+    const reply = turnReply(t.replies);
+    return Boolean(reply.text || reply.images.length);
+  });
+  const total = replied.filter(Boolean).length;
+  const index = replied.slice(0, at + 1).filter(Boolean).length - 1;
+  return index < 0 ? undefined : { fromEnd: total - 1 - index, total };
 }
 
 /** The newest of the last `turns` turns whose reply has images: its text and images. */
@@ -525,8 +536,25 @@ const addDay = (date: string) => {
   return d.toISOString().slice(0, 10);
 };
 
+/**
+ * Whether writing a schedule back from what scheduleOf reads of it would drop part of it that `given` does not
+ * replace: more than one time or day of the month, an end, a filter by month or place in it, more than one rule.
+ */
+export function scheduleLoses(ics: string, given: Partial<TaskSchedule>): boolean {
+  if ((ics.match(/BEGIN:VEVENT/g)?.length ?? 0) > 1 || (ics.match(/^RRULE:/gm)?.length ?? 0) > 1 || /^(RDATE|EXDATE)\b/m.test(ics)) return true;
+  const rule = /RRULE:([^\n]+)/.exec(ics)?.[1];
+  if (!rule) return false;
+  const parts: Record<string, string | undefined> = Object.fromEntries(rule.split(";").map((p) => p.split("=") as [string, string]));
+  if (["COUNT", "UNTIL", "BYSETPOS", "BYMONTH", "BYYEARDAY", "BYWEEKNO"].some((key) => parts[key] !== undefined)) return true;
+  const many = (key: string) => Boolean(parts[key]?.includes(","));
+  if ((many("BYHOUR") || many("BYMINUTE")) && !given.time) return true;
+  // An hourly task held to some hours of the day.
+  if (parts.FREQ === "HOURLY" && parts.BYHOUR !== undefined) return true;
+  return (many("BYMONTHDAY") || Boolean(parts.BYMONTHDAY?.startsWith("-"))) && !given.day;
+}
+
 /** Checks a schedule and gives the reason it cannot be used, if any. */
-export function scheduleProblem(schedule: TaskSchedule, timeZone: string): string | undefined {
+export function scheduleProblem(schedule: TaskSchedule, timeZone: string, now = new Date()): string | undefined {
   if (!["once", "hourly", "daily", "weekly", "monthly"].includes(schedule.repeat)) return `repeat must be once, hourly, daily, weekly or monthly.`;
   if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(schedule.time)) return `time must be HH:MM (24-hour), not "${schedule.time}".`;
   if (schedule.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(schedule.date)) return `date must be YYYY-MM-DD, not "${schedule.date}".`;
@@ -537,6 +565,14 @@ export function scheduleProblem(schedule: TaskSchedule, timeZone: string): strin
     new Intl.DateTimeFormat("en-US", { timeZone });
   } catch {
     return `Unknown time zone "${timeZone}".`;
+  }
+  if (schedule.date !== undefined) {
+    const day = new Date(`${schedule.date}T00:00:00Z`);
+    if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== schedule.date) return `There is no date ${schedule.date}.`;
+    const today = zonedNow(timeZone, now);
+    if (schedule.repeat === "once" && `${schedule.date} ${schedule.time.padStart(5, "0")}` <= `${today.date} ${today.time}`) {
+      return `${schedule.date} ${schedule.time} (${timeZone}) has already passed, so a one-off task would never run.`;
+    }
   }
   return undefined;
 }

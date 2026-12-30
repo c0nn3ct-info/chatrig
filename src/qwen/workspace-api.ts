@@ -69,7 +69,8 @@ function call(
 
 function requireId(value: string, label: string): string {
   const id = value.trim();
-  if (!id || /[/?#\s]/.test(id)) throw new QwenApiError(`A valid ${label} is required.`);
+  // "." and ".." leave the address of the whole collection: DELETE /chats/. would delete every chat.
+  if (!id || id === "." || id === ".." || /[/?#\s]/.test(id)) throw new QwenApiError(`A valid ${label} is required.`);
   return id;
 }
 
@@ -265,7 +266,8 @@ async function setChatFlag(
 ): Promise<boolean> {
   const id = requireId(chatId, "chat_id");
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const state = obj(await call(backend, "POST", `/chats/${enc(id)}/${action}`, undefined, signal))[field];
+    // The second toggle undoes a wrong first one, so a cancel between them does not stop it.
+    const state = obj(await call(backend, "POST", `/chats/${enc(id)}/${action}`, undefined, attempt === 0 ? signal : undefined))[field];
     if (typeof state !== "boolean") return desired;
     if (state === desired) return state;
   }

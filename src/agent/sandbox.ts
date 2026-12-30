@@ -76,17 +76,72 @@ export function isProtectedPath(cwd: string, target: string): boolean {
   if (named) return true;
   // A protected entry that is itself a link, and the user's own config folder.
   return [...PROTECTED_FROM_EDITS.map((entry) => path.join(cwd, entry)), userConfigDir()]
-    .some((guarded) => within(resolveLinks(guarded), followed) !== undefined);
+    .some((guarded) => within(resolveLinks(guarded).toLowerCase(), followed.toLowerCase()) !== undefined);
+}
+
+/**
+ * The git folders of a repository's submodules (nested ones too), and every folder from the repository down to them:
+ * git runs the hooks and config found there as it does the repository's own.
+ */
+function submodules(gitDir: string): { repositories: string[]; folders: string[] } {
+  const repositories: string[] = [];
+  const folders: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    let entries: fs.Dirent[];
+    try {
+      // A command can make `modules` a link to anywhere: what it names is neither walked nor bound.
+      if (!fs.lstatSync(dir).isDirectory()) return;
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    folders.push(dir);
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const child = path.join(dir, entry.name);
+      if (fs.existsSync(path.join(child, "HEAD"))) {
+        repositories.push(child);
+        folders.push(child);
+        walk(path.join(child, "modules"), 0);
+      } else if (depth < 8) {
+        // A submodule's name may hold slashes.
+        walk(child, depth + 1);
+      }
+    }
+  };
+  walk(path.join(gitDir, "modules"), 0);
+  return { repositories, folders };
 }
 
 /** What a sandboxed command must not write, by name and as it is on disk. */
 function readOnlyPaths(cwd: string): string[] {
   const root = real(cwd);
   // `git init` has to write hooks and config, so they are locked only in a repository that exists already.
-  const repository = fs.existsSync(path.join(root, ".git"));
-  const entries = PROTECTED_FROM_COMMANDS.filter((entry) => repository || !entry.startsWith(".git/"));
-  const paths = [...entries.map((entry) => path.join(root, entry)), userConfigDir()];
+  const git = fs.statSync(path.join(root, ".git"), { throwIfNoEntry: false });
+  const entries = PROTECTED_FROM_COMMANDS.filter((entry) => git || !entry.startsWith(".git/"));
+  // In a worktree or submodule .git is a file naming the repository: rewriting it would bring hooks of its own.
+  if (git?.isFile()) entries.push(".git");
+  const nested = submodules(path.join(root, ".git")).repositories
+    .flatMap((repository) => [path.join(repository, "hooks"), path.join(repository, "config")]);
+  const paths = [...entries.map((entry) => path.join(root, entry)), ...nested, userConfigDir()];
   return [...new Set(paths.flatMap((p) => [p, real(p)]))];
+}
+
+/**
+ * Whether the way to `target` leads through a link inside one of the `areas` commands may write. A command can have
+ * made it, and binding or allowing the path would open whatever the link points at.
+ */
+function linkedFromWritable(target: string, areas: string[]): boolean {
+  for (let at = path.resolve(target); path.dirname(at) !== at; at = path.dirname(at)) {
+    try {
+      if (!fs.lstatSync(at).isSymbolicLink()) continue;
+    } catch {
+      continue;
+    }
+    const folder = real(path.dirname(at));
+    if (areas.some((area) => within(area, folder) !== undefined)) return true;
+  }
+  return false;
 }
 
 function writableRoots(cwd: string): string[] {
@@ -105,7 +160,13 @@ function writableRoots(cwd: string): string[] {
     path.join(home, ".cargo", "registry"),
     path.join(home, "go", "pkg", "mod"),
   ];
-  return [...new Set(roots.map(real))];
+  // Links the user keeps elsewhere (~/.cache on another disk, /tmp on macOS) are followed.
+  const plain = roots.filter((root) => real(root) === path.resolve(root));
+  if (linkedFromWritable(cwd, plain)) {
+    throw new Error(`The sandbox cannot use ${cwd}: it is reached through a symbolic link in a folder sandboxed commands may write. If you made the link, start the session at the folder's real path.`);
+  }
+  const areas = [...plain, real(cwd)];
+  return [...new Set(roots.filter((root) => !linkedFromWritable(root, areas)).map(real))];
 }
 
 const seatbeltString = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"`;
@@ -123,6 +184,8 @@ export function seatbeltProfile(cwd: string, mode: Exclude<SandboxMode, "off">):
     "(deny file-write*",
     ...readOnlyPaths(cwd).map((p) => `  (subpath ${seatbeltString(p)})`),
     ")",
+    // Moving .git aside and making a new one would get around the hooks and config above.
+    ...(fs.existsSync(path.join(cwd, ".git")) ? [`(deny file-write-unlink (literal ${seatbeltString(path.join(real(cwd), ".git"))}))`] : []),
     ...(mode === "workspace-offline"
       ? ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*"))', '(allow network-outbound (remote unix-socket))']
       : []),
@@ -138,17 +201,35 @@ function findBwrap(): string | null {
 
 /** bubblewrap's arguments: everything read-only but the writable roots, and the protected files in them. */
 export function bubblewrapArgs(cwd: string, mode: Exclude<SandboxMode, "off">, shell: string, command: string): string[] {
+  const roots = writableRoots(cwd);
+  const writable = (target: string) => roots.some((root) => within(root, target) !== undefined);
+  const git = path.join(real(cwd), ".git");
+  // A .git that is a link gets no bind and nothing is made in it: both would follow it, out of the workspace.
+  const repository = fs.lstatSync(git, { throwIfNoEntry: false })?.isDirectory();
   // A folder that is not there cannot be mounted read-only, and a command could create it with hooks of its own.
-  try {
-    fs.mkdirSync(path.join(cwd, ".chatrig"));
-  } catch {
-    // it exists, or the workspace is not writable anyway
+  const config = resolveLinks(userConfigDir());
+  const nested = repository ? submodules(git) : { repositories: [], folders: [] };
+  const needed = [path.join(cwd, ".chatrig"), ...(repository ? [path.join(git, "hooks")] : []), ...nested.repositories.map((dir) => path.join(dir, "hooks")),
+    ...(writable(config) ? [config] : [])];
+  for (const folder of needed) {
+    try {
+      fs.mkdirSync(folder, { recursive: folder === config });
+    } catch {
+      // it exists, or the workspace is not writable anyway
+    }
   }
-  const binds = writableRoots(cwd).filter((root) => fs.existsSync(root)).flatMap((root) => ["--bind", root, root]);
+  // A mount point cannot be renamed, so .git cannot be swapped for a copy with other hooks. Outer folders come
+  // first: a later bind of a parent would hide the mounts inside it.
+  const mounted = [...[...roots].sort((a, b) => a.length - b.length), ...(repository ? [git, ...nested.folders] : [])];
+  const binds = mounted.filter((root) => fs.existsSync(root)).flatMap((root) => ["--bind", root, root]);
+  // Only in the writable folders: the rest is read-only already, and a link could name /proc or /dev, where a bind
+  // would bring back what is outside the sandbox.
   const protectedBinds = [...new Set(readOnlyPaths(cwd).filter((p) => fs.existsSync(p)).map(real))]
+    .filter(writable)
     .flatMap((p) => ["--ro-bind", p, p]);
   return [
-    "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", ...binds, ...protectedBinds,
+    // Its own process list: the command can neither see nor signal the processes outside.
+    "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", ...binds, ...protectedBinds,
     ...(mode === "workspace-offline" ? ["--unshare-net"] : []),
     "--die-with-parent", shell, "-lc", command,
   ];

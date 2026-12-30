@@ -222,6 +222,8 @@ export interface QwenStreamCallbacks {
 export interface QwenAuthStatus {
   authenticated: boolean;
   reason?: string;
+  /** The service itself showed there is no sign-in; absent when the check could not tell. */
+  signedOut?: boolean;
   userId?: string;
   chatCount?: number;
 }
@@ -337,7 +339,7 @@ export interface QwenBackend {
   readonly projectsApi?: BackendProjects;
   checkAuthStatus(opts?: { createTabIfMissing?: boolean }): Promise<QwenAuthStatus>;
   listModels(forceRefresh?: boolean): Promise<QwenModelInfo[]>;
-  createChat(modelId: string, chatType?: QwenChatType, projectId?: string): Promise<string>;
+  createChat(modelId: string, chatType?: QwenChatType, projectId?: string, signal?: AbortSignal): Promise<string>;
   /** Runs an action in the session's test browser tab (open, snapshot, click, type, screenshot, ...). */
   browserAction?(key: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ url: string; title: string; text: string; screenshot?: Buffer }>;
   /** Plan price, credit balance and credit history of the Qwen Web account. */
@@ -347,12 +349,12 @@ export interface QwenBackend {
   /** Plan, credit pools, per-model daily caps and agent credits of the Qwen Web account. */
   getUsageLimits?(signal?: AbortSignal): Promise<QwenUsageLimits>;
   /** Renders a page in a separate browser tab and returns its visible text. */
-  renderPage?(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number }>;
+  renderPage?(url: string, signal?: AbortSignal): Promise<{ title: string; text: string; status?: number; urls?: string[] }>;
   /** Calls a chat.qwen.ai `/api/v2` endpoint and returns its `data` payload. */
   apiRequest?(method: QwenApiMethod, apiPath: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
   listChats?(opts?: { page?: number; signal?: AbortSignal }): Promise<QwenChatSummary[]>;
   getChatHistory?(chatId: string, opts?: QwenChatHistoryOptions): Promise<QwenChatHistory>;
-  downloadImage?(url: string): Promise<Buffer>;
+  downloadImage?(url: string, signal?: AbortSignal): Promise<Buffer>;
   uploadFile?(file: { name: string; mime: string; data: Buffer; signal?: AbortSignal }): Promise<QwenUploadedFile>;
   listMediaJobs?(): Promise<QwenMediaJob[]>;
   refreshMediaJob?(taskId: string, signal?: AbortSignal): Promise<QwenMediaJob | undefined>;

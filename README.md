@@ -43,7 +43,7 @@ Start a [terminal chat](./docs/terminal.md), compare several models on the same 
 - A new web chat plugs in through one interface, with generation still on its own page. Providers today are Qwen Web, Gemini Web (experimental), ChatGPT (experimental) and Claude (experimental).
 - `/clear`, deleting a session and deleting a thread in T3 Code all delete the web chats that session created. Chats you only attached stay where they are.
 - `chatrig limits` shows your plan, the shared usage pool, per-model daily limits and credits, and T3 Code draws them as usage bars. Token and cost statistics stay on your machine.
-- Overloaded requests are retried, and errors never end a session. Limits and chat lists are read without the browser, and Chrome closes when it sits idle.
+- Overloaded requests are retried, and errors never end a session. Qwen Web limits and chat lists are read without the browser when possible, and Chrome closes when it sits idle.
 
 ## How it works
 
@@ -177,7 +177,7 @@ See [Configuration](./docs/configuration.md) for the full list of environment va
 | `CHATRIG_QUOTA_PORT` | `8788` for Qwen, `8789` for Gemini, `8790` for ChatGPT, `8791` for Claude | First helper daemon port: Qwen takes it, Gemini, ChatGPT and Claude the next three. Set to `0` to disable the daemons. |
 | `CHATRIG_HOME` | `~/.chatrig` | Data directory for profiles, sessions and logs. Gemini, ChatGPT and Claude store their profiles under `providers/`. |
 
-Project instructions come from `AGENTS.md` (and `QWEN.md`). Custom commands and skills are looked up in `.chatrig/` or `.agents/` in the project and in `~/.config/chatrig/` or `~/.agents/`. See [Tools and permissions](./docs/tools-and-permissions.md).
+Project instructions come from `AGENTS.md`, plus `QWEN.md`, `GEMINI.md` or `CLAUDE.md` when the conversation runs on that web chat. Custom commands and skills are looked up in `.chatrig/` or `.agents/` in the project and in `~/.config/chatrig/` or `~/.agents/`. See [Tools and permissions](./docs/tools-and-permissions.md).
 
 ## Documentation
 
@@ -211,7 +211,7 @@ No. It is an independent project that automates the chat.qwen.ai, gemini.google.
 You don't need an API key. Requests run on whatever plan your account has, and `chatrig limits` shows what is left.
 
 **What happens when the service asks for a captcha?**
-Run `chatrig login` for the affected service on the machine that runs the agent, then complete the check in Chrome. For a server, see [Sign in over SSH](./docs/browser.md#sign-in-over-ssh). chatrig never solves or bypasses captchas.
+On Qwen Web with the Chrome window on screen, the running task waits while you complete the check there. Otherwise, run `chatrig login` for the affected service on the machine that runs the agent and complete the check in Chrome. For a server, see [Sign in over SSH](./docs/browser.md#sign-in-over-ssh). chatrig never solves or bypasses captchas.
 
 **What does the chat service see, and does anything else leave my machine?**
 The service sees what a chat would: your prompts, project instructions and the output of the agent's tools, including the files it reads. No analytics or telemetry is added, and usage statistics stay in `~/.chatrig/`. Other traffic goes only where your own tools send it (`web_fetch`, MCP servers, shell commands).

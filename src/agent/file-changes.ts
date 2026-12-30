@@ -21,6 +21,12 @@ export type EditOutcome =
   | { ok: false; error: "not_found" | "ambiguous"; count: number };
 
 export function computeEdit(content: string, oldString: string, newString: string, replaceAll: boolean): EditOutcome {
+  // read_file shows lines without their CR, so the model writes plain line breaks for a CRLF file too.
+  const crlf = (text: string) => text.replace(/\r?\n/g, "\r\n");
+  if (content.includes("\r\n") && (!/(^|[^\r])\n/.test(content) || (!content.includes(oldString) && content.includes(crlf(oldString))))) {
+    oldString = crlf(oldString);
+    newString = crlf(newString);
+  }
   let count = 0;
   let idx = content.indexOf(oldString);
   const firstIndex = idx;
@@ -87,7 +93,12 @@ export class FileCheckpointStore {
   capture(turn: number, absPath: string): void {
     const record = this.load(turn) ?? { turn, files: {}, untracked: [] };
     if (absPath in record.files || record.untracked.includes(absPath)) return;
-    const current = readTracked(absPath);
+    let current: string | null | undefined;
+    try {
+      current = readTracked(absPath);
+    } catch {
+      // A path that cannot be read; the tool itself reports what is wrong with it.
+    }
     if (current === undefined) record.untracked.push(absPath);
     else record.files[absPath] = current;
     this.store(record);

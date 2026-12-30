@@ -16,29 +16,29 @@ description: "Local tools, the shell sandbox, background jobs, subagents, permis
 | `agent` | Run subtasks in separate web chats |
 | `skill` | Load a skill on demand |
 
-Each web chat's own tools are described on its page: [Qwen Web](/docs/qwen), [Gemini Web](/docs/gemini), [ChatGPT](/docs/chatgpt) and [Claude](/docs/claude-web). MCP tools from T3 Code or `--mcp-config` are available too ([Configuration](/docs/configuration#mcp-servers)).
+Each web chat's own tools are described on its page: [Qwen Web](/docs/qwen), [Gemini Web](/docs/gemini), [ChatGPT](/docs/chatgpt) and [Claude](/docs/claude-web). MCP tools from T3 Code or `--mcp-config` are available too ([Configuration](/docs/configuration#mcp-servers)). `grep` searches hidden files, but skips `node_modules`, secret files such as `.env` and private keys, and paths that rules deny to `read_file`.
 
 When the ACP client provides a terminal, foreground shell commands run in it; background jobs always run inside chatrig.
 
 ### Images and documents
 
-`read_file` also opens images (png, jpg, webp, gif, bmp) and documents (pdf, docx, xlsx, pptx). The file is uploaded to Qwen Web and attached to the next model message, so the model sees it directly. Uploading asks for approval ("Upload … to Qwen Web") and is refused in `plan` mode. Other binary files are not read.
+`read_file` also opens images (png, jpg, webp, gif, bmp) and documents (pdf, docx, xlsx, pptx). The file is uploaded to the web chat the conversation runs on and attached to the next model message, so the model sees it directly. Uploading asks for approval ("Upload … to Qwen Web", with the name of that web chat) and is refused in `plan` mode. Other binary files are not read.
 
 ### Project instructions
 
-Instructions come from `AGENTS.md` and `QWEN.md` in every directory from the repository root down to the working directory, plus the shared `~/.config/chatrig/AGENTS.md`. Deeper files come later and take precedence.
+Instructions come from `AGENTS.md` and the web chat's own file (`QWEN.md` on Qwen Web, `GEMINI.md` on Gemini Web, `CLAUDE.md` on Claude; ChatGPT has none) in every directory from the repository root down to the working directory, plus the shared `~/.config/chatrig/AGENTS.md`. Deeper files come later and take precedence.
 
 ### Background jobs
 
-`bash` with `background: true` starts a server, watcher or long build and returns an id right away. `bash_output` returns new output and the status; `bash_kill` stops the job. Jobs survive restarts of chatrig.
+`bash` with `background: true` starts a server, watcher or long build and returns an id right away. A foreground command that leaves a program running returns as soon as the shell exits. `bash_output` returns new output and the status; `bash_kill` stops the job. Jobs survive restarts of chatrig.
 
 ### Shell sandbox
 
-`--sandbox workspace`, the **Sandbox** option or `/sandbox workspace` let shell commands write only to the project, temporary directories and tool caches. `workspace-offline` also cuts shell commands off the network: on macOS (Seatbelt, `sandbox-exec`) loopback stays reachable, on Linux (bubblewrap, `bwrap`) the command gets a network namespace of its own. The sandbox covers the `bash` tool only, not hooks, MCP servers or the agent's other tools. The writable project is the one the session works in, wherever a command starts. Inside it, sandboxed commands cannot change `.chatrig/`, or the hooks and config of a repository that already exists, so `git remote add` or `git push -u` need the sandbox off.
+`--sandbox workspace`, the **Sandbox** option or `/sandbox workspace` let shell commands write only to the project, temporary directories and tool caches. `workspace-offline` also cuts shell commands off the network: on macOS (Seatbelt, `sandbox-exec`) loopback stays reachable, on Linux (bubblewrap, `bwrap`) the command gets a network namespace of its own. The sandbox covers the `bash` tool only, not hooks, MCP servers or the agent's other tools. The writable project is the one the session works in, wherever a command starts. Inside it, sandboxed commands cannot change `.chatrig/`, or the hooks and config of a repository that already exists, so `git remote add` or `git push -u` need the sandbox off. The same holds for the hooks and config of submodules. On Linux, programs a command leaves running are stopped when it returns, so start a server as a background job. The sandbox does not follow a symbolic link that a command could have made: a project reached through a link in a writable folder, such as a temporary one, is refused, so start the session at its real path. On Linux, if `.git`, `.chatrig`, `.git/hooks` or `.git/config` is itself a link inside the project, a command can still replace the link.
 
 ### `web_fetch`
 
-Reads a URL as text or JSON. Pages built with JavaScript are rendered in a separate Chrome tab. Each fetch asks for approval unless a saved rule allows it; choosing **Always allow** saves a rule for that hostname.
+Reads a URL as text or JSON. Pages built with JavaScript are rendered in a separate Chrome tab. Each fetch asks for approval unless a saved rule allows it; choosing **Always allow** saves a rule for that hostname. Deny rules also apply to every address a redirect leads to. Binary files are refused, and a download stops at 5 MB.
 
 ### `browser`
 
@@ -87,7 +87,7 @@ Set the initial mode with `--mode`, for example `chatrig chat --mode plan`. Duri
 
 A rule is a tool name, optionally with a pattern: the command for `bash`, the path for file tools, the domain for `web_fetch`. Deny rules apply in every mode, including `full-access`, and win over allow rules. An allow rule with `*` does not cover a command that chains, redirects or substitutes (`;`, `&&`, `|`, `>`, `$(...)`); `2>&1` and `>/dev/null` are fine. **Always allow** saves exactly the command you approved. If a permissions file cannot be read, chatrig says so, applies none of its rules and leaves it unchanged.
 
-Files that grant permissions or run commands are asked about before every write by the file tools, whatever the mode and the saved rules say: `.chatrig/`, `.claude/`, `.git/`, `.husky/`, `.vscode/tasks.json`, `.envrc`, `.mcp.json` and `~/.config/chatrig/`. The one exception is `full-access` with the sandbox off, where commands are unrestricted anyway.
+Files that grant permissions or run commands are asked about before every write by the file tools, whatever the mode and the saved rules say: `.chatrig/`, `.claude/`, `.git/`, `.husky/`, `.vscode/tasks.json`, `.envrc`, `.mcp.json` and `~/.config/chatrig/`. The one exception is `full-access` with the sandbox off, where commands are unrestricted anyway. Such a prompt offers no **Always allow**.
 
 ## How a tool call is decided
 
@@ -119,7 +119,7 @@ Hooks use the common matcher-based agent format and are read from `~/.config/cha
 ```
 
 - Events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`.
-- The hook receives the event as JSON on stdin. Exit code 2 blocks the action and its stderr is passed to the agent. JSON on stdout can carry a decision: `{"decision": "block", "reason": "..."}` blocks it, `{"decision": "approve"}` lets it run without asking (see [How a tool call is decided](#how-a-tool-call-is-decided)).
+- The hook receives the event as JSON on stdin. Exit code 2 blocks the action and its stderr is passed to the agent. JSON on stdout can carry a decision: `{"decision": "block", "reason": "..."}` blocks it, `{"decision": "approve"}` lets it run without asking (see [How a tool call is decided](#how-a-tool-call-is-decided)), and `{"decision": "ask"}` makes chatrig ask you, in every mode.
 - Matchers accept chatrig's tool names and the common aliases used by other agents (`Bash`, `Edit`, `Write`, `Read`, …).
 
 Project hooks run commands from the repository, in every permission mode and outside the shell sandbox. Enable them only in projects you trust.

@@ -106,15 +106,18 @@ export async function withRemoteDisplay(
     // no clipboard or file transfer. macOS Screen Sharing asks for the password on one
     // connection and signs in on another, so every connection gets its own x11vnc.
     const serve = async (address: string, access: string[]) => {
+      // Counted per socket, so that open viewers never leave the keyboard without a connection.
+      let open = 0;
       const listener = net.createServer({ pauseOnConnect: true }, (client) => {
-        if (viewers.size < MAX_VIEWERS && !controller.signal.aborted) {
+        if (open < MAX_VIEWERS && !controller.signal.aborted) {
           const child = spawn("x11vnc", [
             "-norc", "-inetd", "-q", "-display", DISPLAY, ...access,
             "-nosel", "-noremote", "-nolookup", "-noipv6", "-desktop", "chatrig login",
           ], { env, stdio: [client, client, "ignore"] });
           viewers.add(child);
+          open += 1;
           child.once("error", () => controller.abort(new Error("Could not start x11vnc.")));
-          child.once("close", () => { viewers.delete(child); });
+          child.once("close", () => { open -= 1; viewers.delete(child); });
         }
         client.destroy();
       });

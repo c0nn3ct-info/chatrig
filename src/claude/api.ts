@@ -6,7 +6,7 @@
 import type { ChatHistory, ChatMessage, ChatSummary } from "../backend/types.js";
 import type { QwenProject } from "../qwen/workspace-api.js";
 import { claudeModelId } from "./models.js";
-import { appendCitationSources, claudeOutputPaths, extractInlineArtifacts, wholePaths, type ClaudeArtifact, type ClaudeCitation } from "./stream.js";
+import { appendCitationSources, applyArtifactCall, claudeOutputPaths, extractInlineArtifacts, joinTextBlocks, wholePaths, type ClaudeArtifact, type ClaudeCitation } from "./stream.js";
 
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -150,25 +150,26 @@ export function conversationPath(response: unknown): ClaudeRawMessage[] {
   return [...list].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
 }
 
-/** Extracts visible text, citations, artifacts and wiggle sandbox file paths from a message. */
-export function extractMessageParts(msg: ClaudeRawMessage): {
+/**
+ * Extracts visible text, citations, artifacts and wiggle sandbox file paths from a message. `made` holds the
+ * artifacts of the messages before it, which its updates change.
+ */
+export function extractMessageParts(msg: ClaudeRawMessage, made = new Map<string, ClaudeArtifact>()): {
   text: string;
   citations: ClaudeCitation[];
   artifacts: ClaudeArtifact[];
   wiggleFiles: string[];
 } {
-  const textParts: string[] = [];
+  const blocks: Array<{ type: string; text?: string }> = [];
   const citations: ClaudeCitation[] = [];
   const seenUrls = new Set<string>();
-  const artifacts: ClaudeArtifact[] = [];
+  const touched = new Set<string>();
   const wiggleFiles: string[] = [];
   if (Array.isArray(msg.content) && msg.content.length > 0) {
     for (const rawBlock of msg.content) {
       const b = obj(rawBlock);
       const bType = str(b.type);
-      if (bType === "text" && typeof b.text === "string" && b.text) {
-        textParts.push(b.text);
-      }
+      blocks.push({ type: bType, text: typeof b.text === "string" ? b.text : "" });
       for (const c of Array.isArray(b.citations) ? b.citations : []) {
         const co = obj(c);
         const url = str(co.url).trim();
@@ -177,14 +178,9 @@ export function extractMessageParts(msg: ClaudeRawMessage): {
           citations.push({ url, title: str(co.title) || undefined });
         }
       }
-      if (bType === "tool_use" && b.name === "artifacts" && isObjPlain(b.input) && typeof b.input.content === "string") {
-        artifacts.push({
-          id: str(b.input.id) || str(b.id) || `artifact-${artifacts.length + 1}`,
-          title: str(b.input.title) || undefined,
-          type: str(b.input.type) || undefined,
-          language: str(b.input.language) || undefined,
-          content: b.input.content,
-        });
+      if (bType === "tool_use" && b.name === "artifacts" && isObjPlain(b.input)) {
+        const artifact = applyArtifactCall(made, b.input, str(b.id) || undefined);
+        if (artifact) touched.add(artifact.id);
       }
       if (bType === "tool_use" || bType === "tool_result") {
         wiggleFiles.push(...claudeOutputPaths(b.input ?? b.content ?? b.display_content));
@@ -192,9 +188,12 @@ export function extractMessageParts(msg: ClaudeRawMessage): {
     }
   }
 
-  let text = textParts.length > 0 ? textParts.join("") : str(msg.text);
+  let text = joinTextBlocks(blocks) || str(msg.text);
+  const artifacts = [...touched].map((id) => made.get(id)!);
   for (const a of extractInlineArtifacts(text)) {
-    if (!artifacts.some((x) => x.id === a.id)) artifacts.push(a);
+    if (touched.has(a.id)) continue;
+    made.set(a.id, a);
+    artifacts.push(a);
   }
   wiggleFiles.push(...claudeOutputPaths(text));
   if (citations.length > 0 && msg.sender === "assistant") {
@@ -255,7 +254,7 @@ export function parseClaudeHistory(
   for (const turn of slice) {
     const userId = turn.user.uuid || `u_${turn.lastId}`;
     const userText = extractMessageParts(turn.user).text;
-    const replyParts = turn.replies.map(extractMessageParts);
+    const replyParts = turn.replies.map((r) => extractMessageParts(r));
     const replyText = replyParts.map((p) => p.text).filter(Boolean).join("\n\n");
     const replyModelRaw = turn.replies.map((r) => r.model).find((m): m is string => typeof m === "string" && Boolean(m));
     const replyModel = replyModelRaw ? claudeModelId(replyModelRaw) : convModel;
@@ -299,29 +298,27 @@ export function parseClaudeHistory(
   };
 }
 
-/** Latest reply's text, wiggle files and artifacts in a conversation. */
+/**
+ * Text, wiggle files and artifacts of the newest of the last `turns` turns that made any (else of the last turn). An
+ * artifact is read as it stands after every call on it, the earlier turns' included.
+ */
 export function latestClaudeOutputs(
   response: unknown,
   turns = 6,
 ): { text: string; wiggleFiles: string[]; artifacts: ClaudeArtifact[]; lastId?: string } {
-  for (const turn of turnsOf(conversationPath(response)).slice(-turns).reverse()) {
-    const parts = turn.replies.map(extractMessageParts);
-    const wiggleFiles = wholePaths(parts.flatMap((p) => p.wiggleFiles));
-    const artifacts = parts.flatMap((p) => p.artifacts);
-    const text = parts.map((p) => p.text).filter(Boolean).join("\n\n");
-    if (wiggleFiles.length || artifacts.length) {
-      return { text, wiggleFiles, artifacts, lastId: turn.lastId };
-    }
-  }
-  const last = turnsOf(conversationPath(response)).at(-1);
-  if (!last) return { text: "", wiggleFiles: [], artifacts: [] };
-  const parts = last.replies.map(extractMessageParts);
-  return {
-    text: parts.map((p) => p.text).filter(Boolean).join("\n\n"),
-    wiggleFiles: wholePaths(parts.flatMap((p) => p.wiggleFiles)),
-    artifacts: parts.flatMap((p) => p.artifacts),
-    lastId: last.lastId,
-  };
+  const made = new Map<string, ClaudeArtifact>();
+  const all = turnsOf(conversationPath(response)).map((turn) => {
+    const parts = turn.replies.map((r) => extractMessageParts(r, made));
+    return {
+      text: parts.map((p) => p.text).filter(Boolean).join("\n\n"),
+      wiggleFiles: wholePaths(parts.flatMap((p) => p.wiggleFiles)),
+      // Of an artifact changed by several messages of the turn, the last.
+      artifacts: [...new Map(parts.flatMap((p) => p.artifacts).map((a) => [a.id, a])).values()],
+      lastId: turn.lastId,
+    };
+  });
+  const found = all.slice(-turns).reverse().find((t) => t.wiggleFiles.length || t.artifacts.length);
+  return found ?? all.at(-1) ?? { text: "", wiggleFiles: [], artifacts: [] };
 }
 
 /** Parses one project from `/projects_v2` or `/projects/<id>`. */

@@ -173,6 +173,8 @@ export async function login(service: HarnessProvider | undefined, opts: LoginOpt
   const services = !opts.all && !service && !files && process.stdin.isTTY && process.stderr.isTTY
     ? await chooseServices() : defaults;
   const run = async (display?: RemoteDisplay) => {
+    /** Services whose sign-in ran out of time; the rest still get their turn. */
+    const late: HarnessProvider[] = [];
     for (const [i, one] of services.entries()) {
       const name = serviceName(one);
       const account = currentAccount();
@@ -188,8 +190,9 @@ export async function login(service: HarnessProvider | undefined, opts: LoginOpt
         ok = false;
       }
       if (!ok) {
-        const retry = `chatrig login ${one} --account ${account} --timeout ${Math.min(86400, seconds * 2)}`;
-        throw new Error(`Timed out waiting for ${name}. Retry on this machine with ${retry}.`);
+        late.push(one);
+        if (i < services.length - 1) console.error(pc.yellow(`Timed out waiting for ${name}; going on with the next.`));
+        continue;
       }
       await inService(one, async () => {
         if (!display && !files && !opts.cdp && !showsWindow() && isHeadlessMode()) await stopWindowedBrowser();
@@ -197,6 +200,11 @@ export async function login(service: HarnessProvider | undefined, opts: LoginOpt
         console.log(pc.green(`Signed in to ${name}${plan ? ` (${plan})` : ""}.`));
         console.error(`Try: chatrig --account ${account} -m ${defaultModelFor(one)} --mode plan -p "Explain this project"`);
       });
+    }
+    if (late.length) {
+      const account = currentAccount();
+      const retries = late.map((one) => `chatrig login ${one} --account ${account} --timeout ${Math.min(86400, seconds * 2)}`);
+      throw new Error(`Timed out waiting for ${late.map(serviceName).join(", ")}. Retry on this machine with ${retries.join(" and ")}.`);
     }
   };
   if (!remote) return run();
