@@ -32,12 +32,13 @@ export function defaultJobsDir(): string {
 export class JobStore {
   constructor(private readonly directory: string = defaultJobsDir()) {}
 
-  start(command: string, cwd: string, sandbox: SandboxMode = "off"): BackgroundJob {
+  /** Starts `command` in `cwd`; a sandbox lets it write `workspace`, which `cwd` does not widen. */
+  start(command: string, cwd: string, sandbox: SandboxMode = "off", workspace: string = cwd): BackgroundJob {
     fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     const id = `job_${randomUUID().slice(0, 8)}`;
     const logPath = path.join(this.directory, `${id}.log`);
     const exitPath = path.join(this.directory, `${id}.exit`);
-    const run = shellInvocation(command, cwd, sandbox);
+    const run = shellInvocation(command, workspace, sandbox);
     // A wrapper shell records the exit code after the command finishes.
     const script = `${quoteArgv([run.command, ...run.args])} >${quoteArgv([logPath])} 2>&1 </dev/null; echo $? >${quoteArgv([exitPath])}`;
     fs.writeFileSync(logPath, "", { mode: 0o600 });

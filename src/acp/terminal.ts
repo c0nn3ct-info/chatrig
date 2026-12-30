@@ -23,7 +23,8 @@ export async function executeClientTerminal(
   let exited = false;
   try {
     cancellationSignal.throwIfAborted();
-    const invocation = shellInvocation(command, location, sandbox);
+    // `location` is where the command starts; the sandbox lets it write the session's directory only.
+    const invocation = shellInvocation(command, cwd, sandbox);
     const terminal = await client.request(acp.methods.client.terminal.create, {
       sessionId,
       command: invocation.command,

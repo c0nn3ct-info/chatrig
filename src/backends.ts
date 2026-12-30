@@ -4,6 +4,8 @@ import { ClaudeBackend } from "./claude/backend.js";
 import { GeminiBackend } from "./gemini/backend.js";
 import { BrowserQwenBackend } from "./qwen/browser-backend.js";
 import type { ChatBackend } from "./backend/types.js";
+import { AuthRequiredError } from "./errors.js";
+import { markSignedOut } from "./qwen/limits.js";
 
 /**
  * Makes every method of a backend run as work of its service, so the paths, the Chrome, the limits and the helper
@@ -11,7 +13,7 @@ import type { ChatBackend } from "./backend/types.js";
  * backend itself as `this`. Plain objects of methods (`projectsApi`) are scoped the same way; other properties pass
  * through.
  */
-export function scopedBackend<T extends object>(service: HarnessProvider, backend: T): T {
+export function scopedBackend<T extends object>(service: HarnessProvider, backend: T, root: object = backend): T {
   const wrapped = new Map<PropertyKey, unknown>();
   return new Proxy(backend, {
     get(target, prop) {
@@ -21,8 +23,15 @@ export function scopedBackend<T extends object>(service: HarnessProvider, backen
       let out = wrapped.get(prop);
       if (!out) {
         out = typeof value === "function"
-          ? (...args: unknown[]) => inService(service, () => (value as (...a: unknown[]) => unknown).apply(target, args))
-          : scopedBackend(service, value as object);
+          ? (...args: unknown[]) => inService(service, () => {
+              const result = (value as (...a: unknown[]) => unknown).apply(target, args);
+              if (!(result instanceof Promise)) return result;
+              return result.catch((err: unknown) => {
+                if (err instanceof AuthRequiredError) markSignedOut((root as { account?: string }).account);
+                throw err;
+              });
+            })
+          : scopedBackend(service, value as object, root);
         wrapped.set(prop, out);
       }
       return out;

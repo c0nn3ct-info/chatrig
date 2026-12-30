@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import readline from "node:readline";
 import pc from "picocolors";
-import type { AgentSession } from "../agent/session.js";
+import type { AgentSession, PermissionDecision } from "../agent/session.js";
 import { defaultModelFor, inService, normalizePermissionMode, serviceName, serviceOfModel, SERVICES } from "../config.js";
 import { readCachedModelsSync } from "../qwen/browser-backend.js";
 
@@ -49,6 +49,45 @@ export function askTerminal(prompt: string, history: string[] = []): Promise<str
       rl.close();
     });
   });
+}
+
+// Parallel sub-agents ask at the same time; two readers on one stdin would both take the same answer.
+let asking: Promise<unknown> = Promise.resolve();
+
+/**
+ * Asks on the terminal whether a tool call may run, one question at a time. Without a terminal, or once the turn is
+ * cancelled, the answer is no.
+ */
+export function promptPermission(
+  controller: AbortController,
+  title: string,
+  kind: string,
+  args: Record<string, unknown>,
+  cwd: string,
+): Promise<PermissionDecision> {
+  const answer = asking.then(() => askPermission(controller, title, kind, args, cwd));
+  asking = answer.catch(() => {});
+  return answer;
+}
+
+async function askPermission(
+  controller: AbortController,
+  title: string,
+  kind: string,
+  args: Record<string, unknown>,
+  cwd: string,
+): Promise<PermissionDecision> {
+  if (!process.stdin.isTTY || controller.signal.aborted) {
+    return "reject_once";
+  }
+  process.stderr.write(pc.yellow(`\n[permission] ${kind}: ${title}\n`));
+  process.stderr.write(`${JSON.stringify({ cwd, arguments: args }, null, 2)}\n`);
+  const reply = await askTerminal(pc.yellow("Allow? [y]es / [a]lways / [n]o (default n): "));
+  if (reply === undefined) controller.abort();
+  const ans = reply?.trim().toLowerCase();
+  if (ans === "a" || ans === "always") return "allow_always";
+  if (ans === "y" || ans === "yes") return "allow_once";
+  return "reject_once";
 }
 
 async function* lines(session: AgentSession) {

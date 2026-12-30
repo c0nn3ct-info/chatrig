@@ -42,7 +42,8 @@ function windowPool(code: string, raw: unknown, now: number): LimitPool | undefi
     : num(w.reset_after_seconds) !== undefined ? now + num(w.reset_after_seconds)! * 1000 : undefined;
   return {
     code,
-    label: POOL_LABELS[code] ?? code,
+    // The Free plan's one window is 30 days long, not 5 hours.
+    label: (num(w.limit_window_seconds) ?? 0) >= 28 * 86_400 ? "30-day usage" : POOL_LABELS[code] ?? code,
     balance: Math.max(0, Math.round(100 - Math.min(100, used))),
     total: 100,
     resetAt,

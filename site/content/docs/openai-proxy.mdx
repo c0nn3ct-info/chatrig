@@ -20,6 +20,8 @@ chatrig serve --port 9000 -m qwen4-max
 | `--keep-chats` | off | Keep Qwen Web's chats of the requests instead of deleting them |
 | `--cdp`, `--headless` | | Same as the global browser options |
 
+The proxy has no API key, so it turns away web pages. A request whose `Origin` is a site on another host, or `null`, gets 403; API clients, desktop apps and browser extensions are served. While it listens on a loopback address, it also answers only to a loopback name, to `host.docker.internal` and to the names in `CHATRIG_PROXY_HOSTS`. Set that variable when a reverse proxy or a tunnel forwards its public name.
+
 ## Endpoints
 
 | Endpoint | Description |

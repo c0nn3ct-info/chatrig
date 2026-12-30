@@ -15,7 +15,7 @@ import {
   type BrowserActionResult,
 } from "../qwen/browser-tool.js";
 import { currentAccount, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, isHeadlessMode, showsWindow } from "../config.js";
-import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
+import { AuthRequiredError, replyFailed, VerificationRequiredError } from "../errors.js";
 import { LIMIT_REACHED_PREFIX, WebChatError } from "../backend/types.js";
 import type {
   AuthStatus,
@@ -33,7 +33,7 @@ import type {
   UploadedFile,
   UsageLimits,
 } from "../backend/types.js";
-import { readLimitsCache, saveLimitsCache } from "../qwen/limits.js";
+import { markSignedOut, readLimitsCache, saveLimitsCache } from "../qwen/limits.js";
 import { UsageLedger, type UsageRecord } from "../qwen/usage-ledger.js";
 import { readCachedModelsSync, writeCachedModelsSync } from "../qwen/browser-backend.js";
 import {
@@ -132,6 +132,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const STALL_MS = 120_000;
 const LONG_STALL_MS = 15 * 60_000;
 const NO_START_MS = 45_000;
+/** How long the page may take to send a message that has left the composer. */
+const SENDING_MS = 120_000;
 /** Claude turns single pastes of ~2,500+ characters into a `paste.txt` attachment; smaller chunks stay inline. */
 const PASTE_CHUNK = 1_800;
 const MAX_LANES = Math.max(1, Number(process.env.CLAUDE_MAX_TABS) || 3);
@@ -139,15 +141,12 @@ const LANE_NAME = /^claude-lane:(\d+):/;
 
 type ClaudeTurnParams = TurnParams & { nudged?: boolean };
 
+/** An error about usage or rate limits; "will exceed the length limit for this chat" is about the message, not the account. */
+const USAGE_LIMIT = /rate.?limit|usage.?(limit|cap)|\b(message|weekly|session|5.?hour|opus|sonnet|haiku|fable) limit|(reached|hit) your limit|out of (free )?messages|too many (requests|messages)|exceeded_limit/i;
+
 const NATIVE_TOOLS_NUDGE =
   "Your built-in web sandbox and artifact tools cannot reach the tools listed in <local_tools> or the user's local workspace. " +
   "Call those tools only by writing raw <local_tool_call> blocks in your reply, as the instructions above show, and stop to wait for <local_tool_response>.";
-
-class ClaudeStallError extends WebChatError {
-  constructor(message: string, readonly conversationUuid?: string) {
-    super(message);
-  }
-}
 
 function showWindow(): boolean {
   return showsWindow("claude");
@@ -238,7 +237,8 @@ export class ClaudeBackend implements ChatBackend {
   private connecting?: Promise<AcquiredBrowser>;
   private readonly lanes: Lane[] = [];
   private readonly laneByPage = new WeakMap<Page, Lane>();
-  private readonly laneWaiters: Array<(lane: Lane) => void> = [];
+  /** Turns waiting for a tab: given a released one, or nothing when there is room to open one. */
+  private readonly laneWaiters: Array<(lane?: Lane) => void> = [];
   private laneSeq = 0;
   private openingLanes = 0;
   private readonly sessionTabs = new Map<string, Page>();
@@ -364,12 +364,15 @@ export class ClaudeBackend implements ChatBackend {
 
   private async withClaimLock<T>(fn: () => Promise<T>): Promise<T> {
     const file = path.join(getHarnessPaths(this.account).accountHome, "claude-tabs.lock");
-    const deadline = Date.now() + 10_000;
+    // A holder opens and loads a tab (about a minute at worst) and keeps the lock fresh meanwhile: only a dead one's
+    // goes stale.
+    const deadline = Date.now() + 180_000;
     let fd: number | undefined;
     while (fd === undefined) {
       try {
         fd = fs.openSync(file, "wx", 0o600);
-      } catch {
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") break;
         try {
           if (Date.now() - fs.statSync(file).mtimeMs > 8_000) fs.rmSync(file, { force: true });
         } catch {
@@ -379,9 +382,18 @@ export class ClaudeBackend implements ChatBackend {
         await sleep(50 + Math.random() * 50);
       }
     }
+    const beat = fd === undefined ? undefined : setInterval(() => {
+      try {
+        const now = new Date();
+        fs.utimesSync(file, now, now);
+      } catch {
+        // the lock is best effort
+      }
+    }, 2_000);
     try {
       return await fn();
     } finally {
+      clearInterval(beat);
       if (fd !== undefined) {
         fs.closeSync(fd);
         fs.rmSync(file, { force: true });
@@ -430,31 +442,62 @@ export class ClaudeBackend implements ChatBackend {
     return lane;
   }
 
-  private async acquireLane(): Promise<Lane> {
+  private async acquireLane(signal?: AbortSignal): Promise<Lane> {
     touchBrowserActivity(Date.now(), this.account);
-    const free = this.lanes.find((l) => !l.busy && !l.page.isClosed());
-    if (free) {
-      free.busy = true;
-      return free;
-    }
-    const limit = this.cdpUrl ? 1 : MAX_LANES;
-    if (this.lanes.length + this.openingLanes < limit) {
-      this.openingLanes++;
-      try {
-        const lane = await this.openLane();
-        lane.busy = true;
-        return lane;
-      } finally {
-        this.openingLanes--;
+    for (;;) {
+      if (signal?.aborted) {
+        // Another waiter may take the place this one was woken for.
+        this.laneWaiters.shift()?.();
+        signal.throwIfAborted();
       }
+      const free = this.lanes.find((l) => !l.busy && !l.page.isClosed());
+      if (free) {
+        free.busy = true;
+        return free;
+      }
+      const limit = this.cdpUrl ? 1 : MAX_LANES;
+      if (this.lanes.length + this.openingLanes < limit) {
+        this.openingLanes++;
+        let opened = false;
+        try {
+          const lane = await this.openLane();
+          lane.busy = true;
+          opened = true;
+          return lane;
+        } finally {
+          this.openingLanes--;
+          if (!opened) this.laneWaiters.shift()?.();
+        }
+      }
+      const handed = await this.waitForLane(signal);
+      if (handed) return handed;
     }
-    return new Promise((resolve) => this.laneWaiters.push(resolve));
+  }
+
+  private waitForLane(signal?: AbortSignal): Promise<Lane | undefined> {
+    return new Promise((resolve, reject) => {
+      const wake = (lane?: Lane) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(lane);
+      };
+      const onAbort = () => {
+        this.laneWaiters.splice(this.laneWaiters.indexOf(wake), 1);
+        reject(signal!.reason);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.laneWaiters.push(wake);
+    });
   }
 
   private releaseLane(lane: Lane): void {
     lane.turn = undefined;
     const next = this.laneWaiters.shift();
-    if (next && !lane.page.isClosed()) next(lane);
+    if (lane.page.isClosed()) {
+      lane.busy = false;
+      const i = this.lanes.indexOf(lane);
+      if (i >= 0) this.lanes.splice(i, 1);
+      next?.();
+    } else if (next) next(lane);
     else lane.busy = false;
   }
 
@@ -586,13 +629,14 @@ export class ClaudeBackend implements ChatBackend {
 
   private async checkNotGated(page: Page): Promise<void> {
     if (CHALLENGE_PAGE.test(page.url())) throw new VerificationRequiredError(verificationMessage());
+    // A chat's title or text can say the same words: they count only without the composer and the signed-in marker.
     const gated = await page
-      .evaluate(() => {
-        const head = `${document.title}\n${(document.body?.innerText ?? "").slice(0, 500)}`;
-        return /just a moment|performing security verification|verify you are human/i.test(head);
-      })
+      .evaluate(`(() => /just a moment|performing security verification|verify you are human/i.test(document.title + " " + (document.body?.innerText ?? "").slice(0, 500)) && !(${FIND.composer}) && !(${FIND.signedIn}))()`)
       .catch(() => false);
-    if (gated) throw new VerificationRequiredError(verificationMessage());
+    if (!gated) return;
+    // A signed-out tab is sent to /login, where Cloudflare may check the browser first: the sign-in is what is missing.
+    if (/^\/(login|magic-link)\b/.test(new URL(page.url()).pathname)) throw new AuthRequiredError(signInMessage());
+    throw new VerificationRequiredError(verificationMessage());
   }
 
   /** Calls a claude.ai `/api/...` endpoint from the signed-in tab with web client headers. */
@@ -984,35 +1028,35 @@ export class ClaudeBackend implements ChatBackend {
     }
   }
 
-  private async send(lane: Lane, turn: TurnState): Promise<void> {
+  private async send(lane: Lane, turn: TurnState, signal?: AbortSignal): Promise<void> {
     const { page } = lane;
     if (!(await waitForFinder(page, FIND.send, 60_000, 250))) {
       throw new WebChatError("Claude: the send button did not become enabled.");
     }
     await sleep(200 + Math.random() * 250);
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (turn.requestId) return;
-      if (!(await waitForFinder(page, FIND.send, 400))) break;
+    const taken = async () => Boolean(turn.requestId) || Boolean(await page.evaluate(`(() => { const c = ${FIND.composer}; return !c || !(c.innerText || '').trim() || !!(${FIND.stop}); })()`).catch(() => false));
+    let left = false;
+    for (let attempt = 0; attempt < 3 && !left; attempt++) {
       if (attempt < 2) await lane.pointer.click(FIND.send, "the send button");
       else {
         await lane.pointer.click(FIND.composer, "the prompt box");
         await page.keyboard.press("Enter");
       }
       const deadline = Date.now() + 8_000;
-      while (Date.now() < deadline) {
-        if (turn.requestId) return;
-        const left = await page
-          .evaluate(`(() => { const c = ${FIND.composer}; return !c || !(c.innerText || '').trim() || !!(${FIND.stop}); })()`)
-          .catch(() => false);
-        if (left) {
-          await sleep(1_500);
-          if (turn.requestId) return;
-        }
-        await sleep(200);
+      while (!(left = await taken()) && Date.now() < deadline) await sleep(200);
+      if (!left) {
+        await this.dismissDialogs(lane);
+        left = await taken();
       }
-      await this.dismissDialogs(lane);
     }
-    if (!turn.requestId) throw new WebChatError("Claude did not send the message (it remained in the prompt box).");
+    if (!left) throw new WebChatError("Claude did not send the message (it remained in the prompt box).");
+    // The composer has emptied, so the page is sending it: another click would find no button. A cancel is left to
+    // the reply's reader, which presses stop.
+    const deadline = Date.now() + SENDING_MS;
+    while (!turn.requestId && !signal?.aborted) {
+      if (Date.now() >= deadline) throw new WebChatError("Claude took the message but had not sent it after two minutes. Look in the chat before sending it again.");
+      await sleep(200);
+    }
   }
 
   // ---------- ChatBackend ----------
@@ -1029,6 +1073,7 @@ export class ClaudeBackend implements ChatBackend {
       if (!readLimitsCache(this.account)) await this.getUsageLimits().catch(() => {});
       return { authenticated: true };
     } catch (err) {
+      if (err instanceof AuthRequiredError) markSignedOut(this.account);
       return { authenticated: false, reason: err instanceof Error ? err.message : signInMessage() };
     }
   }
@@ -1100,20 +1145,9 @@ export class ClaudeBackend implements ChatBackend {
 
   async streamTurn(params: TurnParams, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
     const attachments = this.takeFiles(params);
-    const lane = await this.acquireLane();
+    const lane = await this.acquireLane(signal);
     try {
-      let result: TurnResult | undefined;
-      for (let attempt = 1; ; attempt++) {
-        try {
-          result = await this.sendAndCollect(lane, params, callbacks, signal, attachments);
-          break;
-        } catch (err) {
-          if (!(err instanceof ClaudeStallError) || attempt >= 2 || signal?.aborted || err.conversationUuid) throw err;
-          await lane.page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
-          callbacks.onNotice?.("Claude did not start the reply; sending the message again.");
-          await sleep(1_500);
-        }
-      }
+      const result = await this.sendAndCollect(lane, params, callbacks, signal, attachments);
       if (!result.aborted && result.chatId) {
         try {
           result.usage = this.estimateUsage(
@@ -1190,7 +1224,7 @@ export class ClaudeBackend implements ChatBackend {
 
     lane.turn = turn;
     try {
-      await this.send(lane, turn);
+      await this.send(lane, turn, signal);
       const longTurn = webTool === "research" || webTool === "artifacts";
       const result = await this.collectReply(
         lane,
@@ -1320,22 +1354,22 @@ export class ClaudeBackend implements ChatBackend {
         // Cloudflare can replace the chat page with its check mid-reply; the stream then goes quiet.
         if (CHALLENGE_PAGE.test(page.url())) throw new VerificationRequiredError(verificationMessage());
         if (turn.failure) throw await this.failure(turn.failure, turn.status, params.model, turn.conversationUuid, reply.errorType);
-        if (reply.error && !reply.text) throw await this.failure(reply.error, turn.status, params.model, turn.conversationUuid, reply.errorType);
+        // Part of a reply before an error event is not an answer; what streamed stays on screen.
+        if (reply.error && (!reply.text || reply.failed)) throw replyFailed(await this.failure(reply.error, turn.status, params.model, turn.conversationUuid, reply.errorType));
         if (reply.done || turn.finished) break;
 
         const quiet = Date.now() - turn.lastDataAt;
         if (quiet > Math.min(NO_START_MS, stallMs)) await this.checkNotGated(page);
-        if (!turn.requestId && quiet > NO_START_MS) {
-          throw new ClaudeStallError(`Claude did not send the request within ${NO_START_MS / 1000}s.`);
-        }
-        if (turn.requestId && turn.status === undefined && quiet > NO_START_MS) {
+        // send() saw the request leave, so the message is never sent again: it would be in the chat twice.
+        if (turn.status === undefined && quiet > NO_START_MS) {
           const limit = await this.limitError(params.model);
           if (limit) throw limit;
-          throw new ClaudeStallError(`Claude did not start a reply within ${NO_START_MS / 1000}s.`);
+          await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
+          throw new WebChatError(`Claude took the message but did not start a reply within ${NO_START_MS / 1000}s. Look in the chat before sending it again.`);
         }
         if (quiet > stallMs) {
           await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
-          throw new ClaudeStallError(`Claude stopped sending the reply (no data for ${stallMs / 1000}s).`, turn.conversationUuid);
+          throw new WebChatError(`Claude stopped sending the reply (no data for ${stallMs / 1000}s).`);
         }
         if (Date.now() > hardDeadline) throw new WebChatError("Claude's reply took longer than 30 minutes.");
       }
@@ -1379,11 +1413,7 @@ export class ClaudeBackend implements ChatBackend {
     if (status === 529 || errorType === "overloaded_error" || /overloaded|temporarily unavailable/i.test(message)) {
       return new WebChatError(`Claude is temporarily overloaded: ${message}`, { status: status ?? 529 });
     }
-    if (
-      status === 429 ||
-      errorType === "rate_limit_error" ||
-      /limit|too many|exceeded|usage cap|rate_limit/i.test(message)
-    ) {
+    if (status === 429 || errorType === "rate_limit_error" || USAGE_LIMIT.test(message)) {
       const limit = await this.limitError(model);
       if (limit) return limit;
       return new WebChatError(`${LIMIT_REACHED_PREFIX} Claude: ${message}`, { status: status ?? 429 });

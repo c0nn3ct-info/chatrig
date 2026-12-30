@@ -20,6 +20,76 @@ const TAG_PAIRS = [
   { open: "<tool_call>", close: "</tool_call>" },
 ] as const;
 
+/** The closing tag of a tool call: where it starts and where it ends. */
+interface CallEnd {
+  start: number;
+  end: number;
+}
+
+/** The index past the JSON object that opens at `from`, or undefined while it is not closed. */
+function endOfObject(text: string, from: number): number | undefined {
+  let depth = 0;
+  let inString = false;
+  for (let i = from; i < text.length; i += 1) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") i += 1;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "{") depth += 1;
+    else if (c === "}" && --depth === 0) return i + 1;
+  }
+  return undefined;
+}
+
+/** The index past the XML function call that opens at `from`, whatever its parameter values hold. */
+function endOfFunction(text: string, from: number): number | "pending" | undefined {
+  // Matched without lower-casing the text, which would shift the offsets for some characters.
+  const open = /^<function=[^>\s]+>/i.exec(text.slice(from));
+  if (!open) return /^<function=[^>\s]*$/i.test(text.slice(from)) ? "pending" : undefined;
+  let at = from + open[0].length;
+  for (;;) {
+    at += /^\s*/.exec(text.slice(at))![0].length;
+    const rest = text.slice(at);
+    const last = /^<\/function>/i.exec(rest);
+    if (last) return at + last[0].length;
+    const parameter = /^<parameter=[^>\s]+>/i.exec(rest);
+    if (!parameter) {
+      const tail = rest.toLowerCase();
+      return "</function>".startsWith(tail) || "<parameter=".startsWith(tail) || /^<parameter=[^>\s]*$/.test(tail)
+        ? "pending" : undefined;
+    }
+    const close = /<\/parameter>/gi;
+    close.lastIndex = at + parameter[0].length;
+    if (!close.exec(text)) return "pending";
+    at = close.lastIndex;
+  }
+}
+
+/**
+ * Where the call whose body starts `text` ends by its own structure: a JSON object or an XML function may quote a
+ * closing tag, so the body is read through first. "pending" while more text could still complete it; undefined when
+ * the body is not a well-formed call, and then the first closing tag ends it.
+ */
+function structuredEnd(text: string): CallEnd | "pending" | undefined {
+  const from = /^\s*(?:```[\w-]*[ \t]*\r?\n\s*)?/.exec(text)![0].length;
+  const head = text.slice(from, from + "<function=".length).toLowerCase();
+  let body: number | "pending" | undefined;
+  if (head.startsWith("{")) body = endOfObject(text, from) ?? "pending";
+  else if (head === "<function=") body = endOfFunction(text, from);
+  else return "<function=".startsWith(head) || /^`{1,3}[\w-]*[ \t\r]*$/.test(text.slice(from)) ? "pending" : undefined;
+  if (typeof body !== "number") return body;
+  const rest = text.slice(body);
+  const close = /^\s*(?:```)?\s*(<\/(?:local_)?tool_call>)/i.exec(rest);
+  if (close) return { start: body + close[0].length - close[1].length, end: body + close[0].length };
+  return /^\s*`{0,3}\s*(?:<[^>]*)?$/.test(rest) ? "pending" : undefined;
+}
+
+function firstClose(text: string, tag: RegExp): CallEnd | undefined {
+  const match = tag.exec(text);
+  return match ? { start: match.index, end: match.index + match[0].length } : undefined;
+}
+
 function longestSuffixPrefixMatch(text: string, prefixTarget: string): number {
   const maxLen = Math.min(text.length, prefixTarget.length - 1);
   for (let len = maxLen; len > 0; len -= 1) {
@@ -88,17 +158,14 @@ export class ToolStreamFilter {
         this.buffer = this.buffer.slice(this.buffer.length - holdLen);
         break;
       } else {
-        const closeIdx = lower.indexOf(this.activeCloseTag);
-        if (closeIdx !== -1) {
-          this.buffer = this.buffer.slice(closeIdx + this.activeCloseTag.length);
-          this.activeCloseTag = null;
-          continue;
-        }
-        const keep = Math.max(0, this.activeCloseTag.length - 1);
-        if (this.buffer.length > keep) {
-          this.buffer = this.buffer.slice(this.buffer.length - keep);
-        }
-        break;
+        // The buffer holds the whole block so far; only a ">" can complete it.
+        if (!chunk.includes(">")) break;
+        const structured = structuredEnd(this.buffer);
+        if (structured === "pending") break;
+        const close = structured ?? firstClose(this.buffer, new RegExp(this.activeCloseTag, "i"));
+        if (!close) break;
+        this.buffer = this.buffer.slice(close.end);
+        this.activeCloseTag = null;
       }
     }
 
@@ -107,9 +174,12 @@ export class ToolStreamFilter {
 
   flush(): string {
     if (this.activeCloseTag) {
+      // The call never completed by its structure, so its first closing tag ends it after all.
+      const close = firstClose(this.buffer, new RegExp(this.activeCloseTag, "i"));
+      const after = close ? this.buffer.slice(close.end) : "";
       this.buffer = "";
       this.activeCloseTag = null;
-      return "";
+      return after ? this.push(after) + this.flush() : "";
     }
     const rest = this.buffer;
     this.buffer = "";
@@ -154,17 +224,23 @@ function parseXmlFunctionCall(body: string): { name: string; arguments: Record<s
 
 export function extractToolCalls(fullText: string, idPrefix = "tc"): ExtractedToolCall[] {
   const results: ExtractedToolCall[] = [];
-  const regex = /<(?:local_)?tool_call>\s*([\s\S]*?)\s*<\/(?:local_)?tool_call>/gi;
+  const opening = /<(?:local_)?tool_call>/gi;
   let match: RegExpExecArray | null;
   let index = 0;
 
-  while ((match = regex.exec(fullText)) !== null) {
+  while ((match = opening.exec(fullText)) !== null) {
+    const rest = fullText.slice(opening.lastIndex);
+    const structured = structuredEnd(rest);
+    const close = typeof structured === "object" ? structured : firstClose(rest, /<\/(?:local_)?tool_call>/i);
+    if (!close) break;
+    opening.lastIndex += close.end;
     index += 1;
     const id = `${idPrefix}_${index}`;
-    const raw = match[1].trim();
+    const raw = rest.slice(0, close.start).trim();
     const cleaned = stripCodeFences(raw);
 
-    if (cleaned.includes("<function=")) {
+    // Only a body that is an XML call: JSON may quote one in a string.
+    if (/^<function=/i.test(cleaned)) {
       const xmlParsed = parseXmlFunctionCall(cleaned);
       if (xmlParsed) {
         results.push({

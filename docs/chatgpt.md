@@ -39,6 +39,8 @@ If a turn stops for sign-in or the “Just a moment” screen persists, repeat l
 | `auto` (the ChatGPT default) | Medium | Thinking with standard effort |
 | `enabled` | High | Thinking with extended effort; uses the limits faster |
 
+A Free account may have no model picker, only a **Think** button. Its turns run on ChatGPT's automatic model, `--thinking enabled` presses Think, and the agent says so in a notice. Its limit is a single 30-day window.
+
 Before each turn, chatrig sets the picker when it shows something else, and checks the request the page sent: when the model or effort differ from the ones asked for (the account's plan lacks them, or the picker changed), the turn reports it as a notice.
 
 ## Instructions and projects
@@ -108,7 +110,7 @@ ChatGPT's limits are a 5-hour window and a weekly window (the Usage panel in the
 
 **A notice says ChatGPT sent the turn with another model.** The account's plan does not offer the version or power asked for, or the picker changed while the turn was typed. The turn still ran; pick another model or `--thinking` level.
 
-**The reply stalls.** chatrig stops it after two minutes without data (fifteen for deep research and images). A reply that never starts is sent once more.
+**The reply stalls.** chatrig stops it after two minutes without data (fifteen for deep research and images). A message is never sent a second time: if no reply starts, the turn fails and you decide whether to send it again.
 
 **You need to see the page.** `CHATGPT_SHOW_WINDOW=1` runs Chrome with a window and keeps it on screen. `chatrig login chatgpt` opens one too.
 

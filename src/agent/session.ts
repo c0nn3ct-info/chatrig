@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { DEFAULT_ACCOUNT, DEFAULT_PERMISSION_MODE, defaultModelFor, inService, isProvisionalChatId, serviceName, serviceOfModel, SERVICES, type AgentPermissionMode, type HarnessProvider, type ThinkingSetting } from "../config.js";
-import { isQwenLimitReached, isQwenOverloaded, QwenApiError } from "../errors.js";
+import { isQwenLimitReached, isQwenOverloaded, isReplyFailed, QwenApiError } from "../errors.js";
 import {
   DEFAULT_IMAGE_MODEL,
   DEFAULT_IMAGE_SIZE,
@@ -29,7 +29,7 @@ import {
 import { isToolFollowUp, visibleUserText, type ConversationCheckpoint, type ConversationState, type TranscriptEntry } from "./history.js";
 import { FileCheckpointStore, previewFileChange, type FileChange } from "./file-changes.js";
 import { PermissionRules, ruleForCall } from "./permissions.js";
-import type { SandboxMode } from "./sandbox.js";
+import { isProtectedPath, type SandboxMode } from "./sandbox.js";
 import { HookRunner } from "./hooks.js";
 import { addUsage, emptyTotals, type UsageTotals } from "../qwen/usage-ledger.js";
 import { extractToolCalls, ToolStreamFilter } from "./tool-parser.js";
@@ -112,6 +112,8 @@ export interface AgentSessionOptions {
   projectId?: string;
   /** Directory for per-turn file originals; in memory when omitted. */
   checkpointDir?: string;
+  /** A sub-agent records its edits in its parent's file checkpoints, under the parent's turn. */
+  parentCheckpoints?: { store: FileCheckpointStore; turn: number };
   /** OS sandbox for shell commands (default off). */
   sandbox?: SandboxMode;
   /** Directory for background job state. */
@@ -173,6 +175,8 @@ export class AgentSession {
   videoModel: VideoModel;
   /** chat.qwen.ai project that new web chats are created in. */
   projectId?: string;
+  /** The projects of services the conversation has moved away from. */
+  private parkedProjects: Partial<Record<HarnessProvider, { account: string; id: string }>> = {};
   /** OS sandbox applied to shell commands. */
   sandbox: SandboxMode;
   private readonly jobsDir?: string;
@@ -197,12 +201,16 @@ export class AgentSession {
   private preambleMode?: AgentPermissionMode;
   private turnCounter = 0;
   private pendingPrompt?: string;
+  private pendingParentId?: string | null;
+  private pendingWaited?: boolean;
   /** Pagination cursor for messages older than the loaded window of a resumed chat. */
   private olderHistoryCursor?: string;
   private contextSummary?: string;
   private plan: PlanEntry[] = [];
   private readonly fileCheckpoints: FileCheckpointStore;
+  private readonly checkpointTurn?: number;
   private readonly permissionRules: PermissionRules;
+  private readonly reportedProblems = new Set<string>();
 
   constructor(opts: AgentSessionOptions) {
     this.id = opts.id ?? `sess_${crypto.randomUUID().slice(0, 12)}`;
@@ -214,11 +222,13 @@ export class AgentSession {
     this.autoSearch = opts.autoSearch ?? false;
     this.mode = opts.mode ?? DEFAULT_PERMISSION_MODE;
     this.maxSteps = opts.maxSteps ?? 40;
-    this.webMode = opts.webMode ?? "chat";
+    // Web modes are Qwen Web's: another service has no chats of those types.
+    this.webMode = backendService(opts.backend) === "qwen" ? opts.webMode ?? "chat" : "chat";
     this.videoModel = opts.videoModel ?? DEFAULT_VIDEO_MODEL;
     this.imageModel = opts.imageModel ?? DEFAULT_IMAGE_MODEL;
     this.projectId = opts.projectId || undefined;
-    this.fileCheckpoints = new FileCheckpointStore(opts.checkpointDir);
+    this.fileCheckpoints = opts.parentCheckpoints?.store ?? new FileCheckpointStore(opts.checkpointDir);
+    this.checkpointTurn = opts.parentCheckpoints?.turn;
     this.sandbox = opts.sandbox ?? "off";
     this.jobsDir = opts.jobsDir;
     this.isSubagent = opts.subagent === true;
@@ -243,6 +253,8 @@ export class AgentSession {
     this.contextSummary = undefined;
     this.plan = [];
     this.olderHistoryCursor = undefined;
+    // Turn numbers start over: the old originals would be restored over files of the new conversation.
+    this.fileCheckpoints.discard(0);
   }
 
   private position() {
@@ -255,10 +267,13 @@ export class AgentSession {
       model: this.model, thinking: this.thinking, autoSearch: this.autoSearch, mode: this.mode,
       webMode: this.webMode, videoModel: this.videoModel, imageModel: this.imageModel, imageSize: this.imageSize,
       projectId: this.projectId,
+      parkedProjects: Object.keys(this.parkedProjects).length ? { ...this.parkedProjects } : undefined,
       sandbox: this.sandbox === "off" ? undefined : this.sandbox,
       lastInputTokens: this.lastInputTokens || undefined,
       usageTotals: this.usageTotals.requests ? { ...this.usageTotals } : undefined,
       pendingPrompt: this.pendingPrompt, contextSummary: this.contextSummary,
+      pendingParentId: this.pendingPrompt === undefined ? undefined : this.pendingParentId,
+      pendingWaited: this.pendingPrompt === undefined ? undefined : this.pendingWaited,
       plan: this.plan.length ? [...this.plan] : undefined,
       transcript: [...this.transcript], checkpoints: [...this.checkpoints], turnCounter: this.turnCounter,
       ownedChatIds: this.ownedChatIds.length ? [...this.ownedChatIds] : undefined,
@@ -280,11 +295,14 @@ export class AgentSession {
     this.imageModel = state.imageModel;
     this.imageSize = state.imageSize;
     this.projectId = state.projectId;
+    this.parkedProjects = { ...state.parkedProjects };
     this.sandbox = state.sandbox ?? this.sandbox;
     this.lastInputTokens = state.lastInputTokens ?? 0;
     this.usageTotals = state.usageTotals ? { ...state.usageTotals } : emptyTotals();
     this.turnCounter = state.turnCounter;
     this.pendingPrompt = state.pendingPrompt;
+    this.pendingParentId = state.pendingParentId;
+    this.pendingWaited = state.pendingWaited;
     this.contextSummary = state.contextSummary;
     this.plan = [...(state.plan ?? [])];
     this.transcript = [...state.transcript];
@@ -334,6 +352,11 @@ export class AgentSession {
     }
     const files = this.fileCheckpoints.restore(turn);
     return { prompt: this.rewind(turn), ...files };
+  }
+
+  /** The turn that file edits are recorded under. */
+  private fileTurn(): number {
+    return this.checkpointTurn ?? Math.max(1, this.checkpoints.length);
   }
 
   /** Number of files changed per turn, for /history. */
@@ -422,6 +445,7 @@ export class AgentSession {
   }
 
   setWebMode(mode: WebMode): void {
+    if (this.service !== "qwen" && mode !== "chat") return;
     if (mode === "chat" && (this.webMode !== "chat" || this.chatType !== "t2t")) {
       this.initializedPreamble = false;
     }
@@ -434,6 +458,8 @@ export class AgentSession {
       throw new QwenApiError("This backend does not support loading existing chat history.");
     }
     const history = await this.backend.getChatHistory(chatId, { turns: RESUME_HISTORY_MESSAGES });
+    // The checkpoints below are numbered anew, so earlier file originals no longer belong to any of them.
+    this.fileCheckpoints.discard(0);
     this.olderHistoryCursor = history.olderCursor;
     this.pendingPrompt = undefined;
     this.contextSummary = undefined;
@@ -622,6 +648,7 @@ export class AgentSession {
       cwd: this.cwd, backend, model, thinking: task.thinking ?? (service === this.service ? this.thinking : defaultThinking(service)), mode,
       maxSteps: Math.min(this.maxSteps, 25), projectId: this.projectId, sandbox: this.sandbox,
       jobsDir: this.jobsDir, subagent: true, tools: [...this.externalTools.values()], accounts: this.accounts,
+      parentCheckpoints: { store: this.fileCheckpoints, turn: this.fileTurn() },
       subagentContext: { instructions: task.instructions, skills: task.skills, tools, system: task.system },
     });
     let conversation: string | undefined;
@@ -715,17 +742,47 @@ export class AgentSession {
     return { ok: okCount > 0, output: reports.join("\n\n").slice(0, 60_000) };
   }
 
-  /** Reconcile one accepted response after a stream disconnect without submitting a new turn. */
+  /**
+   * Reconciles one accepted response after a stream disconnect without submitting a new turn. "waiting": the reply
+   * is there but still empty. "lost": the history holds no reply, so the pending state is dropped and the
+   * conversation continues from the reply before.
+   */
   async recoverPending() {
-    if (this.pendingPrompt === undefined || !this.chatId || !this.lastResponseId || !this.backend.getChatHistory) return;
-    const history = await this.backend.getChatHistory(this.chatId, { turns: RESUME_HISTORY_MESSAGES });
-    const reply = history.messages.find(({ id, role }) => id === this.lastResponseId && role === "assistant");
-    if (!reply || (!reply.content && !reply.images?.length)) return;
     const prompt = this.pendingPrompt;
-    this.transcript.push({ role: "user", content: prompt });
-    this.transcript.push({ role: "assistant", content: reply.content, images: reply.images });
+    if (prompt === undefined) return;
+    const history = this.chatId && this.backend.getChatHistory
+      ? await this.backend.getChatHistory(this.chatId, { turns: RESUME_HISTORY_MESSAGES })
+      : undefined;
+    const messages = history?.messages ?? [];
+    const answered = (m: QwenChatMessage) => m.role === "assistant" && Boolean(m.content || m.images?.length);
+    const announced = messages.find(({ id, role }) => id === this.lastResponseId && role === "assistant");
+    let reply = announced && answered(announced) ? announced : undefined;
+    if (!reply) {
+      // The id a stream announced may not be the one in history (a thinking block's): take what follows the prompt.
+      const at = messages.map((m) => m.role).lastIndexOf("user");
+      const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+      if (at >= 0 && squash(messages[at].content).includes(squash(prompt))) {
+        // The reply before the pending prompt is not its answer, should the service not have saved the prompt.
+        reply = messages.slice(at + 1).filter((m) => answered(m) && m.id !== this.pendingParentId).at(-1);
+      }
+    }
+    if (reply) {
+      this.lastResponseId = reply.id;
+      this.transcript.push({ role: "user", content: prompt });
+      this.transcript.push({ role: "assistant", content: reply.content, images: reply.images });
+      this.pendingPrompt = undefined;
+      return { prompt, reply };
+    }
+    if (announced && !this.pendingWaited) {
+      this.pendingWaited = true;
+      return "waiting" as const;
+    }
     this.pendingPrompt = undefined;
-    return { prompt, reply };
+    this.lastResponseId = this.pendingParentId !== undefined
+      ? this.pendingParentId
+      : messages.filter(answered).at(-1)?.id ?? null;
+    if (this.lastResponseId === null) this.initializedPreamble = false;
+    return "lost" as const;
   }
 
   /** Text digest of the conversation: original request, recent instructions, replies and plan. */
@@ -851,7 +908,18 @@ export class AgentSession {
   /** Moves the conversation to another account's backend; the next request opens a new chat there. */
   continueOnAccount(backend: QwenBackend): void {
     this.compact();
+    const from = this.service;
+    const fromAccount = this.account;
     this.backend = backend;
+    // Web modes are Qwen Web's, and a project id means nothing to another service or account of one.
+    if (this.service !== "qwen") this.webMode = "chat";
+    if (this.service !== from) {
+      if (this.projectId) this.parkedProjects[from] = { account: fromAccount, id: this.projectId };
+      const parked = this.parkedProjects[this.service];
+      this.projectId = parked?.account === this.account ? parked.id : undefined;
+    } else if (this.service !== "qwen") {
+      this.projectId = undefined;
+    }
     this.pendingPrompt = undefined;
     this.chatId = undefined;
     this.chatModel = undefined;
@@ -921,6 +989,8 @@ export class AgentSession {
             this.chatModel = this.model;
             this.lastResponseId = info.responseId;
             this.pendingPrompt = messageText;
+            this.pendingParentId = parentId;
+            this.pendingWaited = undefined;
             callbacks.onCheckpoint?.();
           },
           onThoughtDelta: (delta) => callbacks.onThoughtDelta?.(delta),
@@ -962,8 +1032,15 @@ export class AgentSession {
     } catch (err) {
       // An overloaded model left only an empty, failed response: continue from the
       // previous reply so that simply sending the request again works.
-      if ((isQwenOverloaded(err) || isQwenLimitReached(err)) && this.pendingPrompt !== undefined) {
+      // The same holds when the service reports that a reply it had started failed: its partial text is not the answer.
+      if ((isQwenOverloaded(err) || isQwenLimitReached(err) || isReplyFailed(err)) && this.pendingPrompt !== undefined) {
         this.lastResponseId = parentBefore;
+        this.pendingPrompt = undefined;
+        callbacks.onCheckpoint?.();
+      }
+      // The user stopped the reply: there is nothing to wait for.
+      if (signal?.aborted && this.pendingPrompt !== undefined) {
+        this.transcript.push({ role: "user", content: this.pendingPrompt });
         this.pendingPrompt = undefined;
         callbacks.onCheckpoint?.();
       }
@@ -978,11 +1055,28 @@ export class AgentSession {
     }
   }
 
+  /** Whether a call writes a file that grants permissions or runs commands, which is always asked about. */
+  private writesProtectedFile(kind: ToolKind, args: Record<string, unknown>): boolean {
+    if (kind === "read" || kind === "search" || typeof args.path !== "string") return false;
+    // Full access without a sandbox already runs any command, so asking there would protect nothing.
+    if (this.mode === "full-access" && this.sandbox === "off") return false;
+    return isProtectedPath(this.cwd, resolvePathInCwd(this.cwd, args.path));
+  }
+
+  private reportPermissionProblems(callbacks: AgentTurnCallbacks): void {
+    for (const problem of this.permissionRules.problems()) {
+      if (this.reportedProblems.has(problem)) continue;
+      this.reportedProblems.add(problem);
+      callbacks.onNotice?.(problem);
+    }
+  }
+
   private async checkToolPermission(
     event: TurnToolStartEvent,
     callbacks: AgentTurnCallbacks,
   ): Promise<{ allowed: boolean; reason?: string }> {
     if (event.kind === "think") return { allowed: true };
+    this.reportPermissionProblems(callbacks);
     const saved = this.permissionRules.decide(event.name, event.rawInput);
     if (saved?.decision === "deny") {
       return { allowed: false, reason: `Rejected by saved permission rule ${saved.rule}.` };
@@ -1003,26 +1097,26 @@ export class AgentSession {
       };
     }
 
-    if (this.mode === "full-access") {
-      return { allowed: true };
+    const guarded = this.writesProtectedFile(event.kind, event.rawInput);
+    if (!guarded) {
+      if (this.mode === "full-access") return { allowed: true };
+      if (withinWorkspace && (inspects || this.mode === "auto-accept-edits")) return { allowed: true };
+      if (saved?.decision === "allow") return { allowed: true };
     }
-
-    if (withinWorkspace && (inspects || this.mode === "auto-accept-edits")) {
-      return { allowed: true };
-    }
-    if (saved?.decision === "allow") return { allowed: true };
 
     const key = JSON.stringify([event.name, event.rawInput]);
     const remembered = this.permissionDecisions.get(key);
-    if (remembered !== undefined) return { allowed: remembered };
+    if (remembered !== undefined && !(guarded && remembered)) return { allowed: remembered };
     const decision = await callbacks.requestPermission?.(event);
-    if (decision === "allow_always" || decision === "reject_always") {
+    // No allow rule covers a protected file, so none is saved for one.
+    if (decision === "reject_always" || (decision === "allow_always" && !guarded)) {
       this.permissionDecisions.set(key, decision === "allow_always");
       try {
         // Saved to <project>/.chatrig/permissions.json so later sessions do not ask again.
-        this.permissionRules.remember(decision === "allow_always" ? "allow" : "deny", ruleForCall(event.name, event.rawInput, this.cwd));
+        const saving = decision === "allow_always" ? "allow" : "deny";
+        this.permissionRules.remember(saving, ruleForCall(event.name, event.rawInput, this.cwd, saving));
       } catch {
-        // An unwritable project keeps the in-session decision only.
+        // An unwritable project, or a file that cannot be read, keeps the in-session decision only.
       }
     }
     if (decision === "allow_once" || decision === "allow_always") {
@@ -1042,11 +1136,16 @@ export class AgentSession {
     signal?: AbortSignal,
     opts?: { files?: QwenCompletionFile[] },
   ): Promise<AgentTurnResult> {
+    this.reportPermissionProblems(callbacks);
     if (!signal?.aborted && this.pendingPrompt !== undefined) {
       const recovered = await this.recoverPending();
-      if (!recovered) throw new QwenApiError("Qwen has accepted the previous response. Wait for it to appear in chat history before continuing.");
       callbacks.onCheckpoint?.();
-      if (recovered.prompt === userPrompt) {
+      if (recovered === "waiting") {
+        throw new QwenApiError(`${serviceName(this.service)} has accepted the previous response, which is still empty in chat history. Wait for it to appear, or send your message again to go on without it.`);
+      }
+      if (recovered === "lost") {
+        callbacks.onNotice?.("The previous reply never appeared in chat history, so the conversation continues without it.");
+      } else if (recovered?.prompt === userPrompt) {
         callbacks.onTextDelta?.(recovered.reply.content);
         return {
           stopReason: "end_turn", text: recovered.reply.content, thought: "", steps: 0,
@@ -1112,6 +1211,12 @@ export class AgentSession {
       }
 
       if (res.aborted || signal?.aborted) {
+        // A reply the user cut off is not waited for; the conversation goes on from it.
+        if (this.pendingPrompt !== undefined || res.answer) {
+          this.transcript.push({ role: "user", content: nextMessage }, { role: "assistant", content: res.answer, images: res.images });
+        }
+        this.pendingPrompt = undefined;
+        callbacks.onCheckpoint?.();
         return {
           stopReason: "cancelled",
           text: aggregatedText,
@@ -1225,7 +1330,8 @@ export class AgentSession {
         const pre = await this.hooks.run("PreToolUse", { tool_name: call.name, tool_input: call.arguments }, call.name, signal);
         const perm = pre.block
           ? { allowed: false, reason: `Blocked by a PreToolUse hook: ${pre.reason}` }
-          : pre.allow && this.mode !== "plan" && this.permissionRules.decide(call.name, call.arguments)?.decision !== "deny"
+          : pre.allow && this.mode !== "plan" && this.permissionRules.decide(call.name, call.arguments)?.decision !== "deny" &&
+              !this.writesProtectedFile(meta.kind, call.arguments)
             ? { allowed: true }
             : await this.checkToolPermission(startEvent, callbacks);
         if (!perm.allowed) {
@@ -1267,7 +1373,7 @@ export class AgentSession {
           locations: meta.locations,
         });
 
-        if (targetPath) this.fileCheckpoints.capture(Math.max(1, this.checkpoints.length), targetPath);
+        if (targetPath) this.fileCheckpoints.capture(this.fileTurn(), targetPath);
         let execRes: ToolExecutionResult;
         if (externalTool) {
           execRes = await externalTool.execute(call.arguments, signal);

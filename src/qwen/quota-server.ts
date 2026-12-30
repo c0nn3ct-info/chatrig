@@ -6,7 +6,7 @@ import { checkpointDirName } from "../agent/file-changes.js";
 import { SessionStore } from "../acp/session-store.js";
 import http from "node:http";
 import net from "node:net";
-import { browserIdleMinutes, lastBrowserActivity } from "../browser/activity.js";
+import { browserIdleMinutes, lastBrowserActivity, withoutBrowserActivity } from "../browser/activity.js";
 import { isHarnessChrome, probeCdpEndpoint, readSavedBrowserState } from "../browser/broker.js";
 import { quotaPort } from "../browser/daemon.js";
 import { currentAccount, currentProvider, DEFAULT_ACCOUNT, getCdpUrlOverride, getHarnessPaths, listAccounts, validateAccountName } from "../config.js";
@@ -55,7 +55,8 @@ async function fetchLimits(account: string = DEFAULT_ACCOUNT): Promise<QwenUsage
   const backend = createBrowserBackend({ cdpUrl, account });
   try {
     // getUsageLimits writes the cache itself.
-    return await backend.getUsageLimits?.(AbortSignal.timeout(20_000));
+    // Not activity: a usage-bar poll must not keep an idle Chrome open.
+    return await withoutBrowserActivity(async () => backend.getUsageLimits?.(AbortSignal.timeout(20_000)));
   } finally {
     await backend.close?.().catch(() => {});
   }
@@ -81,11 +82,18 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
   };
 
   return http.createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const send = (status: number, body: unknown) => {
       res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       res.end(JSON.stringify(body));
     };
+    // A target such as "//[" is no URL; a throw here would end the daemon.
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      send(400, { error: "bad request" });
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/health") {
       send(200, { ok: true, service: `${currentProvider()}-web-quota` });
       return;
@@ -103,12 +111,12 @@ export function createQuotaServer(opts: QuotaServerOptions = {}): http.Server {
     }
     void (async () => {
       let cache = readLimitsCache(account);
-      if (!cache || Date.now() - cache.fetchedAt > REFRESH_AFTER_MS) {
+      if (!cache || cache.signedOutAt || Date.now() - cache.fetchedAt > REFRESH_AFTER_MS) {
         // Wait briefly for a refresh; T3 times out after 10 seconds.
         await Promise.race([refresh(account), new Promise((r) => setTimeout(r, 8_000))]);
         cache = readLimitsCache(account);
       }
-      if (!cache) {
+      if (!cache || cache.signedOutAt) {
         const login = cliCommand(account === DEFAULT_ACCOUNT ? "login" : `--account ${account} login`);
         send(503, { error: `No ${serviceName()} limits yet for account "${account}". Run \`${login}\` and sign in.` });
         return;

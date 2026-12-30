@@ -18,10 +18,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Interactive `login` offers a choice of services. Use `--all` to skip the menu. Sign-in output now includes a first command to try.
 - Running `chatrig` shows a short list of examples. `--help` groups options and commands by task.
 - On Linux without a desktop, Qwen Web also runs headless after sign-in.
+- A wildcard allow rule no longer covers a command that chains, redirects or substitutes, and **Always allow** saves exactly the approved command.
+- With the workspace sandbox, commands write to the session's project only, and not to `.chatrig/` or the hooks and config of an existing repository.
+- `CHATRIG_QUOTA_PORT` is now the first of four daemon ports, one for each web chat.
+- A message is no longer sent a second time when ChatGPT or Claude is slow to start a reply.
+
+### Security
+
+- Writing a file that grants permissions or runs commands, such as `.chatrig/` or a git hook, asks first, in `auto-accept-edits` too. Sandboxed commands could reach outside the project by setting their working directory; they cannot now.
+- A rule such as `bash(npm test*)` could approve a second command chained after the first.
+- One typed answer could approve two permission requests raised by parallel subagents.
+- `chatrig serve` refuses web pages of other sites and, on a loopback address, unknown host names. `CHATRIG_PROXY_HOSTS` lists extra names.
 
 ### Fixed
 
 - Status distinguishes cached sign-ins from live checks and omits CDP addresses. Qwen Web suggests remote login when verification is needed on a server.
+- Gemini Web reads replies on accounts that use `executeGraphqlStream` as well as accounts that use `processSession`.
+- Gemini Web recognises the updated model picker and tools menu when opening an existing chat.
+- Qwen Web renews the token and repeats a request that comes back `Unauthorized`, as happens right after Chrome starts. Before, the turn failed with `Authentication required` on an account that was signed in.
+- Qwen Web keeps the model list only from a signed-in session. A guest gets two models, and caching them made clients reject the others for six hours.
+- A Qwen request held by a captcha no longer waits for ever: a headless turn fails with the command to run, a turn in a window waits for you, and a turn that stays silent for five minutes is stopped.
+- `chatrig login qwen` sends one short message and deletes it, so a pending captcha appears and can be completed.
+- A refused sign-in marks the account: `chatrig accounts` and account failover stop counting it as signed in until you sign in again. `accounts` dates a reading that is more than a day old.
+- Qwen Web keeps the access token issued last, and renews a revoked one when it reads limits.
+- Gemini Web shows the page's own error, such as a region refusal, instead of a stalled reply. An account whose Google sign-in expired says so instead of answering as a guest without a word.
+- ChatGPT works on accounts without a model picker (Free). Their limit is labelled as a 30-day window, and `auto` is no longer listed as a model.
+- A signed-out Claude tab behind a browser check asks you to sign in instead of reporting a security verification.
+- The helper daemon, which serves T3 Code's usage bars, stays running after the T3 Code agent that started it exits.
+- Clicks land on controls that move while a page is still loading.
+- `chatrig status --check` exits with code 1 when parts of a web app cannot be found.
+- `/rewind` after `/clear`, `/new` or `/resume` no longer overwrites files with content of the previous conversation, and now also undoes subagents' changes.
+- Editing a file that is not UTF-8 is refused instead of damaging its text.
+- A cancelled or stalled reply no longer blocks the session, and a mistake in `permissions.json` is reported instead of dropping every rule and overwriting the file.
+- Long command output keeps the end of both streams, one very long line no longer bypasses the read limit, and search returns its results when a folder cannot be read. A file that quotes tool-call markup is written as it is.
+- `chatrig serve` survives malformed requests and `--host ::1`, and stops a reply when the client disconnects.
+- ACP clients can open Gemini and Claude chats from their list. `-m` is kept with `acp`, `--resume` and `--continue`, and `--cdp` and `--headless` work with every command.
+- Moving a session to another web chat no longer carries over its project or Qwen Web mode, and returning takes the project up again.
+- Gemini Web no longer sends a message twice after a slow upload or a restart, appends leftover composer text, or glues a retried reply to a refusal. Cancel stops uploads and Tasks, `[cite]` in code is kept, a refused video fails at once, and pinning, unsharing and schedules act on the right item.
+- ChatGPT and Claude report an error that cuts a reply short instead of returning the part as the answer. A chat that mentions Cloudflare's check is no longer taken for one, citation markers no longer flash in streamed text, a reply about ChatGPT's own tools failing is not shown before chatrig asks again, and file downloads, scheduled tasks and second deep research runs work as expected.
+- Qwen Web failover no longer skips an account that is only out of video or image credits, and cancel works during a captcha hold and a file upload.
+- A Chrome that fails to start is closed, two processes no longer launch Chrome on one profile, and polling usage bars no longer keeps an idle Chrome open.
 
 ## [0.2.2] - 2026-12-10
 

@@ -79,7 +79,7 @@ Gemini Apps limits are compute based: a 5-hour window and a weekly cap (`/usage`
 | | Qwen Web | Gemini Web |
 | --- | --- | --- |
 | Sending a turn | In-page `fetch` of the chat API | The prompt is inserted into the page's composer and the send button is clicked with CDP mouse input, so the page builds its own request with its attestation |
-| Reading the reply | The API's event stream | Read passively from the network: the WebChannel downstream of `processSession`, decoded from protobuf |
+| Reading the reply | The API's event stream | WebChannel downstream read passively from the network. Depending on the account, `processSession` carries protobuf and `executeGraphqlStream` carries GraphQL JSON. |
 | Chat list, history, delete, notebooks, limits | REST API | The web app's own `batchexecute` and GraphQL calls from a Gemini tab |
 | Concurrency | Requests in one tab | A tab per concurrent turn (up to `GEMINI_MAX_TABS`, default 3, per process), claimed by one process at a time, so several ACP clients and the proxy can share an account and subagents run in parallel |
 | Chrome window | Visible or headless | Gemini runs headless by default with the same user agent and screen dimensions as a visible browser. With `CHATRIG_HEADLESS=0` the window appears briefly before minimizing. Interactive login opens a window on the local or temporary display. |
@@ -99,7 +99,9 @@ Gemini Apps limits are compute based: a 5-hour window and a weekly cap (`/usage`
 
 **A stock reply such as "I'm having a hard time fulfilling your request".** Gemini sometimes answers automated-looking requests this way. When that happens, chatrig sends the message once more, then shows the reply as a notice and checks whether a usage window ran out.
 
-**The reply stalls.** chatrig stops it and sends the message again once.
+**The reply stalls.** chatrig stops it and sends the message again once, unless part of the reply has already been shown. If the page shows an error of its own in place of the reply, such as `Gemini isn't available in your region yet. (1060)`, the turn fails with that text.
+
+**A notice says the Google sign-in has expired.** Gemini still answers, but as a guest, with fewer models and lower limits. Run `chatrig login gemini` (with `--account <name>` for another account).
 
 **You need to see the page.** `GEMINI_SHOW_WINDOW=1` runs Chrome with a window and keeps it on screen. `chatrig login gemini` opens one too.
 

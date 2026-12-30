@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { GeminiBackend } from "../gemini/backend.js";
 import { formatLimits } from "../qwen/limits.js";
+import { SCHEDULE_DAYS } from "../gemini/rpc.js";
 import * as api from "../qwen/workspace-api.js";
 import { parseFrontmatter } from "./extensions.js";
 import type { ToolExecutionContext, ToolExecutionResult, ToolSpec } from "./tools.js";
@@ -118,7 +119,9 @@ export const GEMINI_ACCOUNT_TOOL_SPECS: ToolSpec[] = [
 
 function chatIdArg(args: Record<string, unknown>, context?: ToolExecutionContext): string {
   const raw = typeof args.chat_id === "string" ? args.chat_id.trim() : "";
-  const id = raw === "current" || !raw ? context?.chatId ?? "" : raw;
+  // Replies and tool results name chats by link, so a link stands for its id.
+  const given = raw.match(/^(?:https?:\/\/)?gemini\.google\.com\/(?:u\/\d+\/)?app\/([A-Za-z0-9_]+)/)?.[1] ?? raw;
+  const id = given === "current" || !given ? context?.chatId ?? "" : given;
   if (!id) throw new Error("chat_id is required.");
   return id.startsWith("c_") ? id : `c_${id}`;
 }
@@ -275,7 +278,10 @@ async function notebooksTool(
     const key = text(args.source);
     if (!key) return { ok: false, output: "source (id or title) is required." };
     const sources = await backend.notebookSources(target, signal);
-    const found = sources.find((s) => s.id === key || s.ref === key || s.title === key);
+    const titled = sources.filter((s) => s.title === key);
+    const byId = sources.find((s) => s.id === key || s.ref === key);
+    if (!byId && titled.length > 1) return { ok: false, output: `${titled.length} sources are titled "${key}"; name one by id:\n${sourceLines(titled)}` };
+    const found = byId ?? titled[0];
     if (!found) return { ok: false, output: `No source "${key}". Sources:\n${sourceLines(sources)}` };
     await backend.removeNotebookSource(found.ref, signal);
     return { ok: true, output: `Removed the source ${found.title}.` };
@@ -411,11 +417,17 @@ async function scheduledTool(args: Record<string, unknown>, backend: GeminiBacke
     return { ok: true, output: `Started ${s.name}; its result is posted to https://gemini.google.com/app/${(s.chatId ?? "").replace(/^c_/, "")}.` };
   }
   if (action === "update") {
+    // A value left out quietly would change the schedule in another way: no valid day means "daily".
+    const unknown = Array.isArray(args.days) ? args.days.filter((d) => !(SCHEDULE_DAYS as readonly unknown[]).includes(d)) : [];
+    if (unknown.length) return { ok: false, output: `days must be from ${SCHEDULE_DAYS.join(", ")}; not ${unknown.join(", ")}.` };
+    if (args.hour != null && !(typeof args.hour === "number" && args.hour >= 0 && args.hour <= 23)) {
+      return { ok: false, output: "hour must be a number from 0 to 23." };
+    }
     const change = {
       ...(typeof args.name === "string" && args.name.trim() ? { name: args.name.trim() } : {}),
       ...(typeof args.plan === "string" && args.plan.trim() ? { plan: args.plan.trim() } : {}),
-      ...(typeof args.hour === "number" && args.hour >= 0 && args.hour <= 23 ? { hour: Math.floor(args.hour) } : {}),
-      ...(Array.isArray(args.days) ? { days: args.days.filter((d): d is "mon" => typeof d === "string" && ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].includes(d)) } : {}),
+      ...(typeof args.hour === "number" ? { hour: Math.floor(args.hour) } : {}),
+      ...(Array.isArray(args.days) ? { days: args.days as Array<(typeof SCHEDULE_DAYS)[number]> } : {}),
     };
     if (!Object.keys(change).length) return { ok: false, output: "update needs name, plan, hour or days." };
     const s = await backend.updateSchedule(key, change, signal);

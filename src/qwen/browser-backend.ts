@@ -50,7 +50,7 @@ import {
 } from "./protocol.js";
 import { QwenMediaJobStore } from "./media-jobs.js";
 import { BrowserTabRegistry, findSessionTab, openSessionTab, runBrowserAction, type BrowserActionResult } from "./browser-tool.js";
-import { buildUsageLimits, modelLimitReached, readLimitsCache, saveLimitsCache, type QwenUsageLimits } from "./limits.js";
+import { buildUsageLimits, clearSignedOut, modelLimitReached, readLimitsCache, saveLimitsCache, type QwenUsageLimits } from "./limits.js";
 import { touchBrowserActivity } from "../browser/activity.js";
 import { ensureHelperDaemon } from "../browser/daemon.js";
 import {
@@ -62,12 +62,15 @@ import {
   readSessionSnapshot,
   USAGE_LIMIT_REQUESTS,
   writeSessionSnapshot,
+  jwtIssuedAt,
   type AccountServiceRequest,
   type JsonResponse,
+  type SessionCookie,
 } from "./direct-client.js";
 import { parseBilling, UsageLedger, type QwenBilling, type UsageRecord } from "./usage-ledger.js";
 
 import { putObjectWithSts, type OssStsCredentials } from "./oss.js";
+import { deleteChat } from "./workspace-api.js";
 
 const MODELS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
@@ -292,8 +295,12 @@ export class BrowserQwenBackend implements QwenBackend {
     if (!(err instanceof VerificationRequiredError || err instanceof AuthRequiredError)) return err;
     if (this.cdpUrl || !this.acquired?.headless) return err;
     if (needsRemoteDisplay()) {
+      const what = err instanceof VerificationRequiredError
+        ? "chat.qwen.ai asks for a verification."
+        : "Authentication required for chat.qwen.ai.";
       return new (err.constructor as new (message: string) => Error)(
-        `${err.message} Run \`chatrig login qwen --remote --account ${this.account}\` on this server, then retry.`,
+        `${what} This server has no screen: run \`chatrig login qwen --remote --account ${this.account}\` here ` +
+          "(from your computer: `chatrig login qwen --ssh user@host`), complete it in the viewer, then retry.",
       );
     }
     try {
@@ -321,11 +328,16 @@ export class BrowserQwenBackend implements QwenBackend {
     }));
     const previous = readSessionSnapshot(this.account);
     const pageExpiry = token ? jwtExpiry(token) ?? 0 : 0;
-    // Keep whichever access token lives longer: the page's or one renewed from Node.
-    const keepPrevious = Boolean(previous?.token) && (previous?.tokenExpiresAt ?? 0) > pageExpiry;
+    // Keep whichever access token was issued last: the page's or one renewed from Node. Not the one that lives
+    // longer, since Qwen revokes older tokens well before they expire.
+    const keepPrevious = Boolean(previous?.token) && (!token || (jwtIssuedAt(previous!.token!) ?? 0) > (jwtIssuedAt(token) ?? 0));
+    // A guest page keeps the dead refresh token. A newer savedAt would count the account as signed in again.
+    const refreshToken = (list: SessionCookie[]) => list.find((c) => c.name === "refresh_token")?.value;
+    const stillDead = previous !== undefined && Boolean(readLimitsCache(this.account)?.signedOutAt) &&
+      refreshToken(previous.cookies) === refreshToken(cookies);
     writeSessionSnapshot({
       version: 1,
-      savedAt: Date.now(),
+      savedAt: stillDead ? previous.savedAt : Date.now(),
       userAgent,
       cookies,
       ...(keepPrevious
@@ -370,7 +382,14 @@ export class BrowserQwenBackend implements QwenBackend {
       );
     }
 
-    const challengeDetected = await page
+    if (await this.challengeVisible(page)) {
+      throw new VerificationRequiredError();
+    }
+  }
+
+  /** Whether Qwen's captcha is on the page. It holds the page's requests until a person solves it. */
+  private challengeVisible(page: Page): Promise<boolean> {
+    return page
       .evaluate(() => {
         const href = window.location.href.toLowerCase();
         if (href.includes("punish") || href.includes("captcha") || href.includes("baxia")) {
@@ -385,11 +404,8 @@ export class BrowserQwenBackend implements QwenBackend {
         const rect = el.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0;
       })
+      .then(Boolean)
       .catch(() => false);
-
-    if (challengeDetected) {
-      throw new VerificationRequiredError();
-    }
   }
 
   /**
@@ -402,7 +418,12 @@ export class BrowserQwenBackend implements QwenBackend {
     reqId: string,
     isEvaluateSettled: () => boolean,
     fail: (err: Error) => void,
+    stall: (err: Error) => void,
+    notify?: (text: string) => void,
   ): Promise<void> {
+    let heardAt = Date.now();
+    let checkedAt = heardAt;
+    let asked = false;
     try {
       while (this.streamListeners.has(reqId)) {
         touchBrowserActivity(Date.now(), this.account);
@@ -424,12 +445,36 @@ export class BrowserQwenBackend implements QwenBackend {
           if (!raw || typeof raw !== "object") continue;
           this.streamListeners.get(reqId)?.(raw as StreamBridgeEvent);
         }
-        if (events.length > 0) continue;
+        if (events.length > 0) {
+          heardAt = Date.now();
+          continue;
+        }
         if (settledBeforeDrain) {
           if (this.streamListeners.has(reqId)) fail(new QwenApiError("Qwen Web stream ended unexpectedly."));
           return;
         }
-        await delay(60);
+        const now = Date.now();
+        if (now - heardAt >= this.stallCheckMs && now - checkedAt >= this.stallCheckMs) {
+          checkedAt = now;
+          if (await this.challengeVisible(page)) {
+            // In a window someone can see, the person completes the check and the request goes on.
+            // A Chrome reached over CDP does not say whether it has one; at sign-in the person is at it.
+            const headless = this.acquired?.headless;
+            if (headless === true || (headless === undefined && !this.signingIn)) {
+              stall(new VerificationRequiredError());
+              return;
+            }
+            if (!asked) {
+              asked = true;
+              notify?.("Qwen Web asks for a verification. Complete it in the Chrome window.");
+            }
+          }
+          if (now - heardAt >= this.streamStallTimeoutMs) {
+            stall(new QwenApiError(`Qwen Web sent nothing for ${Math.round(this.streamStallTimeoutMs / 1000)} s, so the request was stopped. Send it again.`));
+            return;
+          }
+        }
+        await delay(Math.min(60, this.stallCheckMs));
       }
     } finally {
       await page.evaluate((id) => {
@@ -471,6 +516,7 @@ export class BrowserQwenBackend implements QwenBackend {
         retryRequestId: reqId2,
         refreshRequestId: refreshReqId,
         clientVersion,
+        authRetryDelayMs,
       }) => {
         const w = window as unknown as { __qwenAborts?: Map<string, AbortController> };
         const controller = new AbortController();
@@ -620,17 +666,24 @@ export class BrowserQwenBackend implements QwenBackend {
 
             const contentType = res.headers.get("content-type") ?? "";
             const text = await res.text();
-            if (attempt === 0 && text.toLowerCase().includes("token has expired")) {
-              forceRefresh = true;
-              continue;
-            }
-
             let json: unknown;
             try {
               json = JSON.parse(text);
             } catch {
               json = undefined;
             }
+
+            // A tab that has just loaded may not hold a usable token yet: Qwen's own app
+            // gets "Unauthorized" there and renews it. Do the same before calling it signed out.
+            const answer = json as { success?: unknown; data?: { code?: unknown } } | undefined;
+            const rejected = res.status === 401 ||
+              (answer?.success === false && String(answer.data?.code).toLowerCase() === "unauthorized");
+            if (attempt === 0 && (rejected || text.toLowerCase().includes("token has expired"))) {
+              if (rejected) await new Promise((resolve) => setTimeout(resolve, authRetryDelayMs));
+              forceRefresh = true;
+              continue;
+            }
+
             return {
               status: res.status,
               contentType,
@@ -653,13 +706,55 @@ export class BrowserQwenBackend implements QwenBackend {
         retryRequestId,
         refreshRequestId,
         clientVersion: QWEN_WEB_CLIENT_VERSION,
+        authRetryDelayMs: this.authRetryDelayMs,
       },
     );
     signal?.addEventListener("abort", onAbort, { once: true });
+    // The page's own 30 s timeout does not reach a request that Qwen's captcha is holding.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const unanswered = new Promise<"unanswered">((resolve) => {
+      deadline = setTimeout(() => resolve("unanswered"), this.requestDeadlineMs);
+    });
     try {
-      return await result;
+      const answer = await Promise.race([result, unanswered]);
+      if (answer !== "unanswered") return answer;
+      result.catch(() => {});
+      onAbort();
+      if (await this.challengeVisible(page)) {
+        throw await this.showWindowForUser(new VerificationRequiredError(), page.url());
+      }
+      throw new QwenApiError(`Qwen Web did not answer ${apiPath.split("?")[0]} within ${Math.round(this.requestDeadlineMs / 1000)} s.`);
     } finally {
+      clearTimeout(deadline);
       signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  private signingIn = false;
+
+  /**
+   * Qwen shows its captcha only when a message is sent, so a sign-in that stops at the
+   * saved session leaves nothing to complete. Sends one short message in the window,
+   * waits while the person answers the check, then deletes the chat.
+   */
+  async completePendingCheck(timeoutMs: number, notify: (text: string) => void): Promise<void> {
+    const limits = [this.requestDeadlineMs, this.streamStallTimeoutMs] as const;
+    this.requestDeadlineMs = this.streamStallTimeoutMs = timeoutMs;
+    this.signingIn = true;
+    try {
+      const model = (await this.listModels(false))[0]!.id;
+      const chatId = await this.createChat(model);
+      try {
+        await this.streamTurn(
+          { chatId, parentId: null, model, content: "Reply with OK", thinking: "disabled", autoSearch: false },
+          { onNotice: notify },
+        );
+      } finally {
+        await deleteChat(this, chatId).catch(() => {});
+      }
+    } finally {
+      this.signingIn = false;
+      [this.requestDeadlineMs, this.streamStallTimeoutMs] = limits;
     }
   }
 
@@ -736,6 +831,7 @@ export class BrowserQwenBackend implements QwenBackend {
       if (chatsRes.status === 200 && chatsRes.json && typeof chatsRes.json === "object") {
         const data = chatsRes.json as Record<string, unknown>;
         if (data.success === true) {
+          clearSignedOut(this.account);
           const list = Array.isArray(data.data) ? data.data : [];
           return {
             authenticated: true,
@@ -775,6 +871,7 @@ export class BrowserQwenBackend implements QwenBackend {
             ? ((obj.data as Record<string, unknown>).id as string)
             : undefined);
         if (userId) {
+          clearSignedOut(this.account);
           return { authenticated: true, userId };
         }
       }
@@ -799,6 +896,14 @@ export class BrowserQwenBackend implements QwenBackend {
 
     try {
       const { page } = await this.ensureQwenContextAndPage({ createIfOnlyAuthPage: true });
+      // A guest gets HTTP 200 and two models, so ask who is signed in before keeping a list.
+      const session = await this.fetchJsonInPage(page, "/api/v2/users/user/settings");
+      if (session.status !== 200 || (session.json as { success?: unknown } | undefined)?.success !== true) {
+        if (forceRefresh) {
+          throw classifyHttpFailure(session.status, session.contentType, session.text, session.url);
+        }
+        return cached.models;
+      }
       for (const endpoint of ["/api/models", "/api/v2/models"]) {
         const res = await this.fetchJsonInPage(page, endpoint);
         if (
@@ -1114,7 +1219,7 @@ export class BrowserQwenBackend implements QwenBackend {
     if (!credentials.accessKeyId || !credentials.bucket || !credentials.filePath) {
       throw new QwenApiError(`Incomplete OSS STS response: ${res.text.slice(0, 300)}`);
     }
-    await putObjectWithSts(credentials, file.data, file.mime);
+    await putObjectWithSts(credentials, file.data, file.mime, file.signal);
     file.signal?.throwIfAborted();
     if (filetype === "file") await this.parseUploadedDocument(page, credentials.fileId, file.signal);
     return {
@@ -1349,7 +1454,20 @@ export class BrowserQwenBackend implements QwenBackend {
     if (signal?.aborted) {
       return acc.result(true);
     }
-    signal?.addEventListener("abort", onAbort, { once: true });
+    // A request held by Qwen's captcha ignores the abort: after a short grace, stop waiting for it.
+    let abandoned = false;
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    const onCallerAbort = () => {
+      onAbort();
+      giveUp = setTimeout(() => {
+        abandoned = true;
+        wasAborted = true;
+        this.streamListeners.delete(reqId);
+        clearGrace();
+        resolveStreamDone();
+      }, this.abortGraceMs);
+    };
+    signal?.addEventListener("abort", onCallerAbort, { once: true });
 
     let bridgeError: Error | null = null;
     let evaluateSettled = false;
@@ -1429,6 +1547,7 @@ export class BrowserQwenBackend implements QwenBackend {
           chatId,
           payload,
           clientVersion,
+          authRetryDelayMs,
         }) => {
           const w = window as unknown as Record<string, unknown> & {
             __qwenAborts?: Map<string, AbortController>;
@@ -1605,6 +1724,11 @@ export class BrowserQwenBackend implements QwenBackend {
               );
 
               contentType = res.headers.get("content-type") ?? "";
+              if (attempt === 0 && res.status === 401) {
+                await new Promise((resolve) => setTimeout(resolve, authRetryDelayMs));
+                forceRefresh = true;
+                continue;
+              }
               if (!res.ok || contentType.includes("text/html")) {
                 const text = await res.text();
                 await emit({
@@ -1628,6 +1752,12 @@ export class BrowserQwenBackend implements QwenBackend {
                   parsed = JSON.parse(text) as Record<string, unknown>;
                 } catch {
                   parsed = undefined;
+                }
+                const code = (parsed?.data as { code?: unknown } | undefined)?.code;
+                if (attempt === 0 && parsed?.success === false && String(code).toLowerCase() === "unauthorized") {
+                  await new Promise((resolve) => setTimeout(resolve, authRetryDelayMs));
+                  forceRefresh = true;
+                  continue;
                 }
                 if (!parsed || parsed.success === false || parsed.error || parsed.code) {
                   await emit({
@@ -1702,6 +1832,7 @@ export class BrowserQwenBackend implements QwenBackend {
           chatId: params.chatId,
           payload: body,
           clientVersion: QWEN_WEB_CLIENT_VERSION,
+          authRetryDelayMs: this.authRetryDelayMs,
         },
       )
       .catch((err: Error) => {
@@ -1715,16 +1846,25 @@ export class BrowserQwenBackend implements QwenBackend {
       .finally(() => {
         evaluateSettled = true;
       });
-    const pump = this.pumpStreamQueue(page, reqId, () => evaluateSettled, (err) => {
+    let stalled = false;
+    const fail = (err: Error) => {
       bridgeError = err;
       this.streamListeners.delete(reqId);
       clearGrace();
       resolveStreamDone();
-    });
+    };
+    const pump = this.pumpStreamQueue(page, reqId, () => evaluateSettled, fail, (err) => {
+      stalled = true;
+      onAbort();
+      fail(err);
+    }, callbacks.onNotice);
 
-    await Promise.all([streamDone, evalPromise, pump]);
+    await Promise.all([streamDone, pump]);
+    // A held request may ignore the abort, so a stalled or abandoned turn does not wait for it.
+    if (!stalled && !abandoned) await evalPromise;
     clearGrace();
-    signal?.removeEventListener("abort", onAbort);
+    clearTimeout(giveUp);
+    signal?.removeEventListener("abort", onCallerAbort);
 
     if (acc.stoppedForNativeCall && acc.responseId && !wasAborted && !signal?.aborted) {
       // The model would keep generating after the server rejects its call.
@@ -1757,7 +1897,7 @@ export class BrowserQwenBackend implements QwenBackend {
       return acc.result(true);
     }
     if (bridgeError) {
-      throw bridgeError;
+      throw stalled ? await this.showWindowForUser(bridgeError, page.url()) : bridgeError;
     }
     if (acc.error) {
       throw new QwenApiError(`Qwen stream error: ${acc.error}`);
@@ -1786,6 +1926,16 @@ export class BrowserQwenBackend implements QwenBackend {
       await delay(this.responseClosePollMs);
     }
   }
+
+  /** Pause before renewing a rejected token, so the page's own renewal can land first. */
+  authRetryDelayMs = 1_500;
+  /** A read or setup request unanswered this long is given up. */
+  requestDeadlineMs = 45_000;
+  /** How long after a cancel the page may take to end its request. */
+  abortGraceMs = 2_000;
+  /** How often a silent turn is checked for a captcha, and how long silence is allowed. */
+  stallCheckMs = 5_000;
+  streamStallTimeoutMs = 5 * 60_000;
 
   /** How long to wait for Qwen to close a reply after a rejected native call. */
   responseCloseTimeoutMs = 8_000;

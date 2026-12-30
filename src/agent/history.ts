@@ -24,12 +24,17 @@ export const conversationState = position.extend({
   imageModel: z.string(),
   imageSize: z.string(),
   projectId: z.string().optional(),
+  parkedProjects: z.partialRecord(z.enum(["qwen", "gemini", "chatgpt", "claude"]), z.object({ account: z.string(), id: z.string() })).optional(),
   sandbox: z.enum(["off", "workspace", "workspace-offline"]).optional(),
   lastInputTokens: z.number().int().nonnegative().optional(),
   usageTotals: z.object({
     requests: z.number(), input: z.number(), output: z.number(), cached: z.number(), reasoning: z.number(),
   }).optional(),
   pendingPrompt: z.string().optional(),
+  /** The reply the pending prompt was sent after. */
+  pendingParentId: z.string().nullable().optional(),
+  /** Recovery already found the reply empty once and asked the user to wait. */
+  pendingWaited: z.boolean().optional(),
   contextSummary: z.string().optional(),
   plan: z.array(z.object({ content: z.string(), status: z.enum(["pending", "in_progress", "completed"]) })).optional(),
   turnCounter: z.number().int().nonnegative(),

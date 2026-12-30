@@ -83,6 +83,8 @@ interface Turn {
   replies: ChatGptMessage[];
   /** The last message of the turn: the parent the next turn continues from. */
   lastId: string;
+  /** `lastId` is more than a thinking block or a system message. */
+  named?: boolean;
 }
 
 /** The messages on the path from the root to `current_node` of a conversation's mapping. */
@@ -120,7 +122,10 @@ function turnsOf(path: ChatGptMessage[]): Turn[] {
     const turn = turns.at(-1);
     if (!turn) continue;
     turn.replies.push(m);
-    if (m.id) turn.lastId = m.id;
+    // As the reply stream names it: a thinking block (which a stopped turn may not keep) only while there is nothing else.
+    const passing = m.content?.content_type === "thoughts" || m.author?.role === "system";
+    if (m.id && (!passing || !turn.named)) turn.lastId = m.id;
+    if (m.id && !passing) turn.named = true;
   }
   return turns;
 }
@@ -188,7 +193,7 @@ export function parseChatGptHistory(
     }
     parent = turn.replies.length ? replyId : userId;
   }
-  const current = str(root.current_node) || all.at(-1)?.lastId || null;
+  const current = all.at(-1)?.lastId || str(root.current_node) || null;
   const defaultModel = str(root.default_model_slug);
   if (models.size === 0 && defaultModel) models.add(chatgptModelId(defaultModel));
   const olderCursor = start > 0 ? turns[0]?.user.id : undefined;
@@ -244,12 +249,22 @@ export interface DeepResearchState {
  * The state of the newest deep research run in a conversation. The Deep
  * Research app keeps it in the metadata of its tool message
  * (chatgpt_sdk.widget_state, a JSON string): the plan, the status and, once
- * finished, the report message.
+ * finished, the report message. With `after` (the turn's user message), only
+ * a run of that turn counts, not an earlier one of the chat.
  */
-export function deepResearchState(response: unknown): DeepResearchState {
+export function deepResearchState(response: unknown, after?: string): DeepResearchState {
   const mapping = obj(obj(response).mapping);
+  const follows = (from: string) => {
+    const seen = new Set<string>();
+    for (let id = from; id && !seen.has(id); id = str(obj(mapping[id]).parent)) {
+      if (id === after) return true;
+      seen.add(id);
+    }
+    return false;
+  };
   let newest: { time: number; state: Record<string, unknown> } | undefined;
-  for (const node of Object.values(mapping)) {
+  for (const [key, node] of Object.entries(mapping)) {
+    if (after && !follows(key)) continue;
     const message = obj(obj(node).message);
     const sdk = obj(obj(message.metadata).chatgpt_sdk);
     const app = `${str(sdk.attribution_id)} ${str(sdk.resource_name)}`;

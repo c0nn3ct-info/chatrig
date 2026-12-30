@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -40,7 +41,8 @@ function readTracked(absPath: string): string | null | undefined {
   if (!stat) return null;
   if (!stat.isFile() || stat.size > MAX_TRACKED_BYTES) return undefined;
   const buf = fs.readFileSync(absPath);
-  if (buf.subarray(0, 8192).includes(0)) return undefined;
+  // Text in another encoding would not survive being stored and written back as UTF-8.
+  if (buf.subarray(0, 8192).includes(0) || !isUtf8(buf)) return undefined;
   return buf.toString("utf8");
 }
 
@@ -69,7 +71,7 @@ interface TurnRecord {
   turn: number;
   /** Original content before the turn first touched the file; null = did not exist. */
   files: Record<string, string | null>;
-  /** Files that could not be tracked (too large or binary). */
+  /** Files that could not be tracked (too large, binary or not UTF-8). */
   untracked: string[];
 }
 

@@ -15,7 +15,7 @@ import {
 import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, isHeadlessMode, showsWindow } from "../config.js";
 import { AuthRequiredError } from "../errors.js";
 import { LIMIT_REACHED_PREFIX, WebChatError } from "../backend/types.js";
-import { readLimitsCache, saveLimitsCache } from "../qwen/limits.js";
+import { markSignedOut, readLimitsCache, saveLimitsCache } from "../qwen/limits.js";
 import { UsageLedger, type UsageRecord } from "../qwen/usage-ledger.js";
 import { geminiLimitReached, parseGeminiUsage, usageQueryPath } from "./limits.js";
 import type {
@@ -34,7 +34,7 @@ import type {
   UploadedFile,
   UsageLimits,
 } from "../backend/types.js";
-import { cleanReplyText, GeminiReplyStream, isCannedReply, originalImageUrl, stripImagePlaceholders, type GeminiReplyFrame } from "./frames.js";
+import { cleanReplyText, couldBeCannedReply, GeminiReplyStream, isCannedReply, originalImageUrl, streamableReplyText, stripImagePlaceholders, type GeminiReplyFrame } from "./frames.js";
 import { GEMINI_DEFAULT_MODEL, GEMINI_MODELS, geminiModelId, geminiModelInfos } from "./models.js";
 import {
   batchRequestBody,
@@ -84,12 +84,23 @@ const SELECTORS = {
 const FIND = {
   send: `(document.querySelector('button.send-button:not([disabled])') || [...document.querySelectorAll('button')].find(b => /^(send message|отправить)/i.test(b.getAttribute('aria-label') || '')))`,
   stop: `[...document.querySelectorAll('button')].find(b => /^(stop response|остановить)/i.test(b.getAttribute('aria-label') || ''))`,
-  picker: `[...document.querySelectorAll('button')].find(b => /mode picker|выбор режима/i.test(b.getAttribute('aria-label') || ''))`,
+  picker: `[...document.querySelectorAll('button')].find(b => b.offsetWidth > 0 && (b.dataset.testId === 'bard-mode-menu-button' || /mode picker|selected model:|выбор режима/i.test(b.getAttribute('aria-label') || '')))`,
   // A dialog, not the picker menu: on paid plans the menu itself carries an upgrade banner.
   upsell: `[...document.querySelectorAll('[role="dialog"], mat-dialog-container')].find(d => d.offsetWidth > 0 && !d.closest('[role="menu"]') && /unlock more models|\\/month/i.test(d.innerText || ''))`,
-  tools: `[...document.querySelectorAll('button')].find(b => /^upload (&|and) tools|^загрузка/i.test(b.getAttribute('aria-label') || ''))`,
+  tools: `[...document.querySelectorAll('button')].find(b => b.offsetWidth > 0 && /^(upload (&|and) tools|open input menu to select tools|загрузка)/i.test(b.getAttribute('aria-label') || ''))`,
   uploadItem: `[...document.querySelectorAll('[role="menuitem"]')].find(el => /^(upload files|загрузить файлы)/i.test((el.innerText || el.getAttribute('aria-label') || '').trim()))`,
 } as const;
+
+/** A running task's stop control: the composer's, or one on the task's own reply. */
+const TASK_STOP = `(${FIND.stop}) || [...([...document.querySelectorAll('model-response')].at(-1)?.querySelectorAll('button') ?? [])].find(b => b.offsetWidth > 0 && /^(stop|остановить)/i.test((b.getAttribute('aria-label') || b.innerText || '').trim()))`;
+
+/** How far down the chat list a chat is looked for (30 chats a page). */
+const CHAT_LIST_PAGES = 20;
+
+/** Gemini saying it is making the video. */
+const VIDEO_STARTED = /\bi(?:'|’)?m (?:now |currently )?(?:generating|creating|working on|rendering|making)\b|^(?:generating|creating)\b|\byour video is being\b|\btakes? (?:just )?(?:a )?(?:few|couple of) minutes\b|\bi(?:'|’)?ll (?:let you know|notify you)\b|(?:^|[.!]\s*)(?:генерирую|создаю)|займ[её]т несколько минут/i;
+/** Gemini's text in place of a video: a refusal or a used-up limit. */
+const VIDEO_REFUSED = /\b(?:can(?:'|’)?t|couldn(?:'|’)?t|cannot|can not|unable to|not able to|won(?:'|’)t|will not)\b[^.!?\n]{0,80}\b(?:generat|creat|mak|produc|help|fulfil|complet|assist)\w*|\b(?:reached|hit|exceeded|used up|run out of)\b[^.!?\n]{0,60}\b(?:limit|quota)\b|\b(?:limit|quota)\b[^.!?\n]{0,60}\b(?:reached|exceeded|resets?)\b|\b(?:isn(?:'|’)t|is not|not yet|aren(?:'|’)t) available\b|(?:не (?:могу|смогу|удастся|получится)|не удалось)[^.!?\n]{0,80}(?:созда|генер|сгенер|сдела|помочь|выполн)|(?:достигли?|достигнут|исчерпа|превыс)[^.!?\n]{0,60}лимит|лимит[^.!?\n]{0,60}(?:достигнут|исчерпан|превышен)|пока недоступн/i;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -101,6 +112,14 @@ const LONG_STALL_MS = 15 * 60_000;
 const RESEARCH_MS = 65 * 60_000;
 /** How long to wait for a generated video. */
 const VIDEO_MS = 20 * 60_000;
+
+/** Gemini's page without an account: no account link, and a link to Google's sign-in. */
+const GUEST_PAGE_JS = `!document.querySelector('a[aria-label^="Google Account"], a[aria-label^="Аккаунт Google"]') && !!document.querySelector('a[href*="accounts.google.com/ServiceLogin"]')`;
+
+/** The error the page shows in place of a reply: one short line ending in Google's error number (1013, 1060 and so on). */
+export function pageRefusal(shown: unknown): string | undefined {
+  return String(shown ?? "").split("\n").map((l) => l.trim()).find((l) => l.length <= 200 && /\(1[01]\d{2}\)$/.test(l));
+}
 
 /** Reply text without the placeholder links of generated videos. */
 function stripVideoPlaceholders(text: string): string {
@@ -208,6 +227,8 @@ interface TurnState {
   started: boolean;
   frames: GeminiReplyFrame[];
   onFrames: () => void;
+  /** Replies on the page before this message was sent. */
+  repliesBefore?: number;
 }
 
 /** A WebChannel downstream being read. */
@@ -269,13 +290,18 @@ export class GeminiBackend implements ChatBackend {
   private connecting?: Promise<AcquiredBrowser>;
   private readonly lanes: Lane[] = [];
   private readonly laneByPage = new WeakMap<Page, Lane>();
-  private readonly laneWaiters: Array<(lane: Lane) => void> = [];
+  /** Turns waiting for a tab; each looks again when woken. */
+  private readonly laneWaiters: Array<() => void> = [];
+  /** Tabs being opened, which count towards MAX_LANES before they are lanes. */
+  private openingLanes = 0;
   private laneSeq = 0;
   /** Responses already returned; their late frames (title and so on) are ignored. */
   private readonly finishedResponses = new Set<string>();
   private readonly sessionTabs = new Map<string, Page>();
   /** The thinking level last set in the picker. */
   private thinkingLevel?: "Low" | "High";
+  /** Whether an expired sign-in was already reported. */
+  private expiredSignInReported = false;
   /** The model Gemini last reported, to mention it only when it changes. */
   private lastModel?: string;
   /** Files handed to uploadFile, attached in the composer when their turn is sent. */
@@ -312,8 +338,10 @@ export class GeminiBackend implements ChatBackend {
       acquired.browser.on("disconnected", () => {
         this.acquired = null;
         this.lanes.length = 0;
+        this.wakeLaneWaiters();
       });
-      if (acquired.launchedNew && !opts?.visible && !showWindow()) {
+      // Headless has no window to hide, and Chrome draws a minimized page once a second.
+      if (acquired.launchedNew && !opts?.visible && !showWindow() && !this.headless) {
         await this.setWindowState(acquired, "minimized").catch(() => {});
       }
       if (acquired.launchedNew && !this.cdpUrl) void ensureHelperDaemon().catch(() => {});
@@ -392,10 +420,21 @@ export class GeminiBackend implements ChatBackend {
   }
 
   /** Claims a free gemini.google.com tab for this process, or opens a new one. */
-  private async openLane(): Promise<Lane> {
+  private async openLane(busy = false): Promise<Lane> {
+    this.openingLanes++;
+    try {
+      return await this.claimLane(busy);
+    } finally {
+      this.openingLanes--;
+      this.wakeLaneWaiters();
+    }
+  }
+
+  private async claimLane(busy: boolean): Promise<Lane> {
     const acquired = await this.ensureBrowser();
     const context = acquired.browser.contexts()[0] ?? await acquired.browser.newContext();
     const name = `gemini-lane:${process.pid}:${++this.laneSeq}`;
+    let claimed = false;
     const page = await this.withClaimLock(async () => {
       for (const candidate of context.pages()) {
         if (candidate.isClosed() || !candidate.url().startsWith(GEMINI_ORIGIN) || this.laneByPage.has(candidate)) continue;
@@ -404,6 +443,7 @@ export class GeminiBackend implements ChatBackend {
         // Tabs of live processes (and this one) are taken; tabs of ended ones are free.
         if (owner && (owner === process.pid || processAlive(owner))) continue;
         await candidate.evaluate((n) => { window.name = n; }, name);
+        claimed = true;
         return candidate;
       }
       const fresh = await this.newTab(acquired);
@@ -424,7 +464,7 @@ export class GeminiBackend implements ChatBackend {
     }).catch(() => {});
     await cdp.send("Network.enable", { maxTotalBufferSize: 64_000_000, maxResourceBufferSize: 32_000_000 });
     const lane: Lane = {
-      page, cdp, busy: false, downstreams: new Map(),
+      page, cdp, busy, downstreams: new Map(),
       mouse: { x: 420 + Math.random() * 200, y: 320 + Math.random() * 120 },
     };
     cdp.on("Network.requestWillBeSent", (event) => this.onRequest(lane, event));
@@ -435,33 +475,48 @@ export class GeminiBackend implements ChatBackend {
     page.on("close", () => {
       const i = this.lanes.indexOf(lane);
       if (i >= 0) this.lanes.splice(i, 1);
+      this.wakeLaneWaiters();
     });
+    // A claimed tab opened its downstream before Network.enable: a reply arriving there would go unseen.
+    if (claimed) await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {});
     this.lanes.push(lane);
     this.laneByPage.set(page, lane);
     return lane;
   }
 
   /** A tab for one turn; waits for one when this process already uses MAX_LANES. */
-  private async acquireLane(): Promise<Lane> {
+  private async acquireLane(signal?: AbortSignal): Promise<Lane> {
     touchBrowserActivity(Date.now(), this.account);
-    const free = this.lanes.find((l) => !l.busy && !l.page.isClosed());
-    if (free) {
-      free.busy = true;
-      return free;
+    for (;;) {
+      signal?.throwIfAborted();
+      const open = this.lanes.filter((l) => !l.page.isClosed());
+      const free = open.find((l) => !l.busy);
+      if (free) {
+        free.busy = true;
+        return free;
+      }
+      if (open.length + this.openingLanes < MAX_LANES) return this.openLane(true);
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          signal?.removeEventListener("abort", wake);
+          const i = this.laneWaiters.indexOf(wake);
+          if (i >= 0) this.laneWaiters.splice(i, 1);
+          resolve();
+        };
+        this.laneWaiters.push(wake);
+        signal?.addEventListener("abort", wake, { once: true });
+      });
     }
-    if (this.lanes.length < MAX_LANES) {
-      const lane = await this.openLane();
-      lane.busy = true;
-      return lane;
-    }
-    return new Promise((resolve) => this.laneWaiters.push(resolve));
   }
 
   private releaseLane(lane: Lane): void {
     lane.turn = undefined;
-    const next = this.laneWaiters.shift();
-    if (next && !lane.page.isClosed()) next(lane);
-    else lane.busy = false;
+    lane.busy = false;
+    this.wakeLaneWaiters();
+  }
+
+  private wakeLaneWaiters(): void {
+    for (const wake of [...this.laneWaiters]) wake();
   }
 
   /** The lane a page belongs to (for its pointer position and current turn). */
@@ -477,11 +532,15 @@ export class GeminiBackend implements ChatBackend {
    */
   private async ensurePage(): Promise<{ page: Page }> {
     touchBrowserActivity(Date.now(), this.account);
-    const mine = this.lanes.find((l) => !l.page.isClosed());
+    // A tab left elsewhere (on Google's sign-in, on about:blank) cannot call the app's RPCs.
+    const onGemini = (p: Page) => !p.isClosed() && p.url().startsWith(GEMINI_ORIGIN);
+    const mine = this.lanes.find((l) => onGemini(l.page));
     if (mine) return { page: mine.page };
     const acquired = await this.ensureBrowser();
-    const any = acquired.browser.contexts()[0]?.pages().find((p) => !p.isClosed() && p.url().startsWith(GEMINI_ORIGIN));
+    const any = acquired.browser.contexts()[0]?.pages().find(onGemini);
     if (any) return { page: any };
+    const left = this.lanes.find((l) => !l.page.isClosed());
+    if (left) return { page: left.page };
     return { page: (await this.openLane()).page };
   }
 
@@ -490,7 +549,9 @@ export class GeminiBackend implements ChatBackend {
   private onRequest(lane: Lane, event: { requestId: string; request: { url: string; method: string } }): void {
     const { url, method } = event.request;
     // The downstream of the WebChannel session carries the reply.
-    if (method === "GET" && url.includes("/v1/processSession") && url.includes("RID=rpc")) {
+    if (method !== "GET" || !url.startsWith("https://geminiweb-pa.clients6.google.com/v1/")) return;
+    const { pathname, searchParams } = new URL(url);
+    if ((pathname === "/v1/processSession" || pathname === "/v1/executeGraphqlStream") && searchParams.get("RID") === "rpc") {
       lane.downstreams.set(event.requestId, { stream: new GeminiReplyStream(), decoder: new TextDecoder() });
     }
   }
@@ -535,8 +596,15 @@ export class GeminiBackend implements ChatBackend {
 
   /** Moves the pointer along a curve and clicks, as a hand on a mouse would. */
   private async click(cdp: CDPSession, page: Page, finder: string, what: string, opts?: { sideways?: boolean }): Promise<void> {
-    const { x: tx, y: ty } = await this.moveTo(cdp, page, finder, what, opts);
+    let { x: tx, y: ty } = await this.moveTo(cdp, page, finder, what, opts);
     await sleep(60 + Math.random() * 110);
+    // A page that is still settling can slide the target away under the pointer: aim again.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const r = await this.rect(page, finder);
+      if (!r || r.w === 0 || (tx >= r.x && tx <= r.x + r.w && ty >= r.y && ty <= r.y + r.h)) break;
+      ({ x: tx, y: ty } = await this.moveTo(cdp, page, finder, what, opts));
+      await sleep(60 + Math.random() * 110);
+    }
     await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: tx, y: ty, button: "left", clickCount: 1 });
     await sleep(45 + Math.random() * 70);
     await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: tx, y: ty, button: "left", clickCount: 1 });
@@ -594,12 +662,13 @@ export class GeminiBackend implements ChatBackend {
    * Clicks send and makes sure the message left the composer: a click that
    * lands while the app is still busy with the inserted text is ignored.
    */
-  private async send(cdp: CDPSession, page: Page): Promise<void> {
+  private async send(cdp: CDPSession, page: Page, signal?: AbortSignal): Promise<void> {
     const sent = `(() => { const c = document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}'); return !c || !(c.innerText || '').trim() || !!(${FIND.stop}); })()`;
     // A long message (the agent's instructions) takes the page a while to send.
     const patience = 4_000 + Math.min(20_000, (await this.composerText(page)).length / 2);
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt > 0 && (await this.waitFor(page, sent, 1_000))) return;
+      signal?.throwIfAborted();
       if (attempt < 2) await this.click(cdp, page, FIND.send, "the send button");
       else {
         await this.click(cdp, page, `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`, "the prompt box");
@@ -613,6 +682,23 @@ export class GeminiBackend implements ChatBackend {
 
   private async composerText(page: Page): Promise<string> {
     return page.evaluate((sel) => (document.querySelector(sel) as HTMLElement | null)?.innerText ?? "", SELECTORS.composer).catch(() => "");
+  }
+
+  /** Types into the prompt box, first clearing what a failed or cancelled send left there. */
+  private async typePrompt(cdp: CDPSession, page: Page, text: string): Promise<void> {
+    await this.click(cdp, page, `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`, "the prompt box");
+    await sleep(150);
+    if ((await this.composerText(page)).trim()) {
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.press("Backspace");
+      if ((await this.composerText(page)).trim()) throw new WebChatError("Gemini Web: the prompt box could not be cleared.");
+    }
+    await cdp.send("Input.insertText", { text });
+  }
+
+  /** Clicks the control that stops a running reply or task, when the page shows one. */
+  private async stopReply(page: Page, finder: string = FIND.stop): Promise<void> {
+    await page.evaluate(`(() => { const b = ${finder}; b && b.click(); })()`).catch(() => {});
   }
 
   /**
@@ -688,9 +774,24 @@ export class GeminiBackend implements ChatBackend {
     await this.dismissDialogs(page);
   }
 
+  /**
+   * Gemini also answers without an account. An account that had one before and now gets that page has lost its
+   * sign-in: records it, so the cached plan is not shown as current.
+   */
+  private async signInExpired(page: Page): Promise<boolean> {
+    if (!readLimitsCache(this.account)?.fetchedAt) return false;
+    const guest = (await page.evaluate(GUEST_PAGE_JS).catch(() => false)) === true;
+    if (guest) markSignedOut(this.account);
+    return guest;
+  }
+
   private async currentModelLabel(page: Page): Promise<string | undefined> {
-    const label = await page.evaluate(`(() => { const b = ${FIND.picker}; return b ? b.getAttribute('aria-label') : null; })()`).catch(() => null) as string | null;
-    return label?.match(/currently\s+(.+)$/i)?.[1]?.trim();
+    return page.evaluate<string | undefined>(`(() => {
+      const b = ${FIND.picker};
+      if (!b) return;
+      const label = b.getAttribute('aria-label') || '';
+      return label.match(/(?:currently\\s+|^selected model:\\s*)(.+)$/i)?.[1].trim() || b.innerText.split('\\n')[0].trim();
+    })()`).catch(() => undefined);
   }
 
   /** Picks the model in the composer's model picker when another one is selected. */
@@ -775,6 +876,7 @@ export class GeminiBackend implements ChatBackend {
     }
     const { page } = await this.ensurePage();
     if (/accounts\.google\.com/.test(page.url())) return { authenticated: false, reason: signInMessage() };
+    await this.signInExpired(page);
     const state = await page.evaluate(() => ({
       signedIn: Boolean(document.querySelector('a[aria-label^="Google Account"], a[aria-label^="Аккаунт Google"]')),
       composer: Boolean(document.querySelector('rich-textarea, [role="textbox"]')),
@@ -955,7 +1057,7 @@ export class GeminiBackend implements ChatBackend {
   async streamTurn(params: TurnParams, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
     // Each turn works in a tab of its own, so parallel sessions and sub-agents
     // run side by side (up to MAX_LANES tabs per process).
-    const lane = await this.acquireLane();
+    const lane = await this.acquireLane(signal);
     try {
       const result = await this.streamTurnOnce(lane, params, callbacks, signal);
       if (!result.aborted && result.chatId) {
@@ -1027,14 +1129,28 @@ export class GeminiBackend implements ChatBackend {
     }
     const { page, cdp } = lane;
     let chatId = params.chatId;
+    let shown = false;
+    const relay: TurnCallbacks = {
+      ...callbacks,
+      onTextDelta: (delta) => {
+        shown = true;
+        callbacks.onTextDelta?.(delta);
+      },
+    };
     // Gemini Web sometimes stalls on a reply, which its own page recovers from
     // when the message is sent again; do that once.
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.sendAndCollect(page, cdp, { ...params, chatId, retriedCanned: attempt > 1 }, callbacks, signal);
+        return await this.sendAndCollect(page, cdp, { ...params, chatId, retriedCanned: attempt > 1 }, relay, signal);
       } catch (err) {
-        if (!(err instanceof GeminiStallError) || attempt >= 2 || signal?.aborted) throw err;
-        await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
+        if (!(err instanceof GeminiStallError) || (attempt >= 2 && !shown) || signal?.aborted) throw err;
+        // A task acts on the account: the same message would start a second one.
+        if (params.webTool === "task") {
+          throw new WebChatError(`${err.message} The message was not sent again, because the task may already be running: check gemini.google.com.`);
+        }
+        await this.stopReply(page);
+        // Part of the reply is already shown: a second one would follow it.
+        if (shown) throw err;
         await sleep(1500);
         if (err.conversationId) chatId = err.conversationId;
         callbacks.onNotice?.(err.canned
@@ -1054,6 +1170,10 @@ export class GeminiBackend implements ChatBackend {
     if (params.webTool === "task" && params.taskAnswer !== undefined) return this.answerTask(page, cdp, params, callbacks, signal);
     // Task mode is offered only on a new chat: a task runs in a chat of its own.
     await this.openChat(page, params.webTool === "task" ? `${NEW_CHAT_PREFIX}task` : params.chatId);
+    if (await this.signInExpired(page) && !this.expiredSignInReported) {
+      this.expiredSignInReported = true;
+      callbacks.onNotice?.(`The Google sign-in of account "${this.account}" has expired: Gemini answers without an account, with fewer models and lower limits. Run \`chatrig login gemini --account ${this.account}\` to sign in again.`);
+    }
     if (params.temporary && params.chatId.startsWith(NEW_CHAT_PREFIX)) await this.useTemporaryChat(cdp, page);
     await this.selectModel(cdp, page, params.model);
     await this.selectThinking(cdp, page, params.thinking);
@@ -1069,28 +1189,38 @@ export class GeminiBackend implements ChatBackend {
     };
 
     const attachments = this.takeFiles(params);
-    if (attachments.length) await this.attachFiles(cdp, page, attachments);
+    // Until the message is sent, a failure or a cancel leaves the files in the prompt box for the next one.
+    const dropFiles = async (err: unknown): Promise<never> => {
+      if (attachments.length) await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {});
+      throw err;
+    };
     const imageTurn = params.chatType === "t2i" || params.chatType === "image_edit";
     const taskMode = params.webTool === "task";
     const tool = params.webTool && !taskMode ? WEB_TOOLS[params.webTool] : imageTurn ? IMAGE_TOOL : undefined;
     if (params.webTool && !taskMode && !tool) throw new WebChatError(`Unknown Gemini web tool "${params.webTool}".`);
-    if (taskMode) await this.useTaskMode(cdp, page);
-    // A tool left on from an earlier turn would change this one.
-    await this.disableTools(cdp, page, tool);
-    if (tool) await this.enableTool(cdp, page, tool);
     const content = imageTurn && params.imageSize && /^\d+:\d+$/.test(params.imageSize)
       ? `${params.content}\n\nAspect ratio: ${params.imageSize}.`
       : params.content;
 
-    // Type the prompt: click into the composer, insert the text, click send.
-    await this.click(cdp, page, `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`, "the prompt box");
-    await sleep(150);
-    await cdp.send("Input.insertText", { text: content });
-    if (!(await this.composerText(page)).trim()) {
-      throw new WebChatError("Gemini Web: the prompt did not reach the composer.");
+    try {
+      if (attachments.length) await this.attachFiles(cdp, page, attachments, signal);
+      if (taskMode) await this.useTaskMode(cdp, page);
+      // A tool left on from an earlier turn would change this one.
+      await this.disableTools(cdp, page, tool);
+      if (tool) await this.enableTool(cdp, page, tool);
+
+      // Type the prompt: click into the composer, insert the text, click send.
+      await this.typePrompt(cdp, page, content);
+      if (!(await this.composerText(page)).trim()) {
+        throw new WebChatError("Gemini Web: the prompt did not reach the composer.");
+      }
+      if (!(await this.waitFor(page, FIND.send, 5_000))) throw new WebChatError("Gemini Web: the send button did not appear.");
+      await sleep(250 + Math.random() * 350);
+      // What the page shows now is not this turn's: an error is read only from a reply added after it.
+      turn.repliesBefore = Number(await page.evaluate(`document.querySelectorAll('model-response').length`).catch(() => Number.MAX_SAFE_INTEGER));
+    } catch (err) {
+      return dropFiles(err);
     }
-    if (!(await this.waitFor(page, FIND.send, 5_000))) throw new WebChatError("Gemini Web: the send button did not appear.");
-    await sleep(250 + Math.random() * 350);
     const stallMs = params.webTool && ["deep_research", "video", "music", "task"].includes(params.webTool) ? LONG_STALL_MS : STALL_MS;
     const lane = this.laneOf(page);
     lane.turn = turn;
@@ -1100,16 +1230,20 @@ export class GeminiBackend implements ChatBackend {
         throw new WebChatError("Gemini Tasks asks for a separate sign-in or setup on this account. Open the harness Chrome (chatrig login gemini), switch the composer to Task and finish it there; the harness does not do that for you.");
       }
       try {
-        await this.send(cdp, page);
+        signal?.throwIfAborted();
+        await this.send(cdp, page, signal);
       } catch (err) {
+        if (signal?.aborted) return await dropFiles(err);
         if (taskMode) {
           // Without its one-time setup, Tasks sends the page to a sign-in step instead.
           await sleep(2_000);
           await page.goto(`${GEMINI_ORIGIN}/app`).catch(() => {});
           throw new WebChatError("Gemini did not start the task: Tasks needs a one-time sign-in or consent on this account. Open the harness Chrome (chatrig login gemini), switch the composer to Task and finish it there; the harness does not do that for you.");
         }
-        throw err;
+        return await dropFiles(err);
       }
+      // The wait for the reply starts now, however long attaching and sending took.
+      if (!turn.started) turn.lastDataAt = Date.now();
       if (params.webTool === "video") return await this.followVideo(turn, (fn) => { wake = fn; }, params, callbacks, signal);
       const first = await this.collectReply(page, turn, params, callbacks, signal, (fn) => { wake = fn; }, stallMs);
       if (taskMode && !first.aborted) return await this.followTask(page, first, undefined, signal);
@@ -1139,7 +1273,11 @@ export class GeminiBackend implements ChatBackend {
     const quietUntil = Date.now() + 30_000;
     let state = await this.taskState(page);
     while (Date.now() < deadline) {
-      signal?.throwIfAborted();
+      if (signal?.aborted) {
+        // Gemini's agent keeps acting on the account until it is stopped.
+        await this.stopReply(page, TASK_STOP);
+        signal.throwIfAborted();
+      }
       // After an answer, only a later reply or another question counts.
       const moved = !answered || state.responses > answered.responses || state.question !== answered.question || !state.waiting;
       if (moved && (state.waiting || state.ended)) break;
@@ -1177,16 +1315,15 @@ export class GeminiBackend implements ChatBackend {
     }
     const answer = (params.taskAnswer ?? "").trim();
     const option = before.options.find((o) => o.toLowerCase() === answer.toLowerCase());
+    signal?.throwIfAborted();
     if (option) {
       const button = `[...(document.querySelectorAll('model-response')[document.querySelectorAll('model-response').length - 1] || document).querySelectorAll('button')].find(b => (b.innerText || '').trim() === ${JSON.stringify(option)} && b.offsetWidth > 0)`;
       await this.click(cdp, page, button, option);
     } else {
       if (!answer) throw new WebChatError(`Answer with one of: ${before.options.join(", ")}.`);
-      await this.click(cdp, page, `document.querySelector('${SELECTORS.composer.replace(/'/g, "\\'")}')`, "the prompt box");
-      await sleep(150);
-      await cdp.send("Input.insertText", { text: answer });
+      await this.typePrompt(cdp, page, answer);
       if (!(await this.waitFor(page, FIND.send, 5_000))) throw new WebChatError("Gemini Web: the send button did not appear.");
-      await this.send(cdp, page);
+      await this.send(cdp, page, signal);
     }
     callbacks.onNotice?.(`Answered the task: ${option ?? answer.slice(0, 80)}`);
     const base: TurnResult = { chatId: before.chatId || (chatId.startsWith("c_") ? chatId : `c_${chatId}`), thought: "", answer: "" };
@@ -1195,18 +1332,24 @@ export class GeminiBackend implements ChatBackend {
 
   /**
    * Waits for the first frames of a reply that keeps working in the background
-   * (Deep Research, video): its ids and the acknowledgement text.
+   * (Deep Research, video): its ids and the acknowledgement text. With `whole`,
+   * waits for the text to be complete (or to stop growing).
    */
   private async waitForAck(
     turn: TurnState,
     setWake: (fn: () => void) => void,
     chatId: string,
     signal?: AbortSignal,
-  ): Promise<{ chatId: string; responseId: string; ack: string }> {
+    whole = false,
+  ): Promise<{ chatId: string; responseId: string; ack: string; raw: string; media: boolean }> {
     let responseId: string | undefined;
     let ack = "";
+    let raw = "";
+    let media = false;
+    let done = false;
     const deadline = Date.now() + 90_000;
-    while (Date.now() < deadline && !(responseId && ack)) {
+    const enough = () => Boolean(responseId) && (whole ? done || (ack !== "" && Date.now() - turn.lastDataAt > 5_000) : ack !== "");
+    while (Date.now() < deadline && !enough()) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, 500);
         setWake(() => { clearTimeout(timer); resolve(); });
@@ -1214,13 +1357,18 @@ export class GeminiBackend implements ChatBackend {
       for (const frame of turn.frames.splice(0)) {
         chatId = frame.conversationId ?? chatId;
         responseId = frame.responseId ?? responseId;
-        if (frame.text) ack = cleanReplyText(frame.text);
+        if (frame.text) {
+          raw = frame.text;
+          ack = cleanReplyText(frame.text);
+        }
+        if (frame.media?.length) media = true;
+        if (frame.done) done = true;
       }
       signal?.throwIfAborted();
     }
     if (!responseId) throw new GeminiStallError("Gemini Web did not start the reply.", chatId.startsWith("c_") ? chatId : undefined);
     this.finishedResponses.add(responseId);
-    return { chatId, responseId, ack };
+    return { chatId, responseId, ack, raw, media };
   }
 
   /** Reads the chat every `everyMs` until `ready` gives a result or time runs out. */
@@ -1267,6 +1415,7 @@ export class GeminiBackend implements ChatBackend {
   ): Promise<TurnResult> {
     const start = `[...document.querySelectorAll('button')].filter(b => /start research|начать исследование/i.test(b.innerText || b.getAttribute('aria-label') || '')).pop()`;
     if (!(await this.waitFor(page, start, 15_000))) return plan;
+    signal?.throwIfAborted();
     let wake: () => void = () => {};
     const turn: TurnState = { startedAt: Date.now(), lastDataAt: Date.now(), started: false, frames: [], onFrames: () => wake() };
     const lane = this.laneOf(page);
@@ -1315,8 +1464,21 @@ export class GeminiBackend implements ChatBackend {
     callbacks: TurnCallbacks,
     signal?: AbortSignal,
   ): Promise<TurnResult> {
-    const { chatId, responseId, ack } = await this.waitForAck(turn, setWake, params.chatId, signal);
+    const { chatId, responseId, ack, raw, media } = await this.waitForAck(turn, setWake, params.chatId, signal, true);
     callbacks.onResponseCreated?.({ chatId, responseId });
+    const started = media || raw.includes("generated_video_content") || VIDEO_STARTED.test(ack);
+    if (!started) {
+      // A refusal or a used-up limit in words: no video will come.
+      const refused = isCannedReply(ack) || VIDEO_REFUSED.test(ack);
+      if (refused || !ack) {
+        const limit = await this.limitError();
+        if (limit) throw limit;
+      }
+      if (refused) {
+        callbacks.onTextDelta?.(ack);
+        return { chatId, responseId, thought: "", answer: ack };
+      }
+    }
     callbacks.onNotice?.("Gemini is generating the video; this takes a few minutes.");
     const done = await this.followTurn(
       chatId, VIDEO_MS, 15_000,
@@ -1354,6 +1516,16 @@ export class GeminiBackend implements ChatBackend {
     let done = false;
     let announced = false;
     let lastTitle: string | undefined;
+    // What has gone out through onTextDelta; it trails `text` while the end of the reply may still change.
+    let shown = "";
+    const show = (next: string) => {
+      if (next.startsWith(shown)) {
+        if (next.length > shown.length) callbacks.onTextDelta?.(next.slice(shown.length));
+        shown = next;
+      } else if (!shown.startsWith(next)) {
+        shown = next; // Gemini rewrote earlier text: go on from the new one.
+      }
+    };
 
     const consume = () => {
       for (const frame of turn.frames.splice(0)) {
@@ -1370,11 +1542,11 @@ export class GeminiBackend implements ChatBackend {
           thought += line;
           callbacks.onThoughtDelta?.(line);
         }
-        const next = frame.text === undefined ? undefined : cleanReplyText(frame.text);
-        if (next !== undefined && next !== text) {
-          // Each frame repeats the whole reply; pass on what is new.
-          if (next.startsWith(text)) callbacks.onTextDelta?.(next.slice(text.length));
-          text = next;
+        if (frame.text !== undefined) {
+          // Each frame repeats the whole reply; pass on what is new. A reply that may
+          // still be a stock refusal waits, as the message is then sent again.
+          text = cleanReplyText(frame.text);
+          if (!couldBeCannedReply(text)) show(streamableReplyText(frame.text));
         }
         if (frame.images?.length) images = frame.images;
         if (frame.media?.length) media = frame.media;
@@ -1393,8 +1565,8 @@ export class GeminiBackend implements ChatBackend {
         });
         consume();
         if (signal?.aborted) {
-          await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
-          if (responseId) this.finishedResponses.add(responseId);
+          await this.stopReply(page, params.webTool === "task" ? TASK_STOP : FIND.stop);
+          show(text);
           return { chatId: conversationId ?? params.chatId, responseId, thought, answer: text, aborted: true };
         }
         if (done) break;
@@ -1402,9 +1574,12 @@ export class GeminiBackend implements ChatBackend {
         if (!turn.started && quiet > NO_START_MS) {
           const limit = await this.limitError();
           if (limit) throw limit;
+          // A refusal the page shows without a reply stream ("Gemini isn't available in your region yet. (1060)").
+          const refusal = await page.evaluate(`[...document.querySelectorAll('model-response')].slice(${turn.repliesBefore}).at(-1)?.innerText ?? ''`).then(pageRefusal, () => undefined);
+          if (refusal) throw new WebChatError(`Gemini Web: ${refusal}`);
           throw new GeminiStallError(`Gemini Web did not start a reply within ${NO_START_MS / 1000}s. If it keeps happening, look at the page: run \`chatrig login gemini\`.`);
         }
-        if (turn.started && quiet > 3_000 && text) {
+        if (turn.started && quiet > 3_000 && (text || images.length || media.length)) {
           // No completion marker, but the page shows the reply as finished.
           const busy = await page.evaluate(`!!(${FIND.stop})`).catch(() => true);
           if (!busy) break;
@@ -1416,14 +1591,15 @@ export class GeminiBackend implements ChatBackend {
       }
     } finally {
       signal?.removeEventListener("abort", onAbort);
+      // Late frames of this reply (the chat title, the end of a stalled one) are not the next one's.
+      if (responseId) this.finishedResponses.add(responseId);
     }
-    // The chat title and other trailing frames follow the reply; they are not needed.
-    if (responseId) this.finishedResponses.add(responseId);
-    if (!text.trim() || isCannedReply(text)) {
+    if ((!text.trim() && !images.length && !media.length) || isCannedReply(text)) {
       const limit = await this.limitError();
       if (limit) throw limit;
     }
-    if (isCannedReply(text) && !params.retriedCanned) {
+    // Not sent again: a task, or a reply Gemini turned into a refusal after part of it was shown.
+    if (isCannedReply(text) && !params.retriedCanned && !shown && params.webTool !== "task") {
       // A stock refusal often goes away when the message is sent once more.
       throw new GeminiStallError("Gemini Web answered with a stock refusal.", conversationId, true);
     }
@@ -1433,6 +1609,7 @@ export class GeminiBackend implements ChatBackend {
           "It sometimes does this for automated-looking requests; sending again or starting a new chat usually helps.",
       );
     }
+    show(text);
     this.lastModel = model ?? this.lastModel;
     const answer = images.length ? stripImagePlaceholders(text) : text;
     return {
@@ -1521,6 +1698,7 @@ export class GeminiBackend implements ChatBackend {
       if (p < page && this.listCursors.has(p + 1)) continue;
       const result = parseChatList(await this.rpc(RPC.listChats, chatListRequest(pageSize, cursor), opts?.signal));
       if (result.next) this.listCursors.set(p + 1, result.next);
+      else this.listCursors.delete(p + 1);
       chats = result.chats;
     }
     for (const chat of chats) this.chatTitles.set(chat.id, chat.title);
@@ -1544,17 +1722,24 @@ export class GeminiBackend implements ChatBackend {
     return history;
   }
 
+  /** The chat list as it is now, page by page. */
+  private async allChats(signal?: AbortSignal, until?: string): Promise<ChatSummary[]> {
+    const all: ChatSummary[] = [];
+    for (let page = 1; page <= CHAT_LIST_PAGES; page++) {
+      const chats = await this.listChats({ page, signal });
+      all.push(...chats);
+      if (chats.length === 0 || chats.some((c) => c.id === until)) break;
+    }
+    return all;
+  }
+
   /** Renames a chat, or pins or unpins it (keeping its title). */
   async updateChat(chatId: string, change: { title?: string; pinned?: boolean }, signal?: AbortSignal): Promise<void> {
     if (!chatId.startsWith("c_")) throw new WebChatError(`Not a Gemini chat id: ${chatId}.`);
-    let title = change.title ?? this.chatTitles.get(chatId);
-    if (title === undefined) {
-      for (let page = 1; page <= 5 && title === undefined; page++) {
-        const chats = await this.listChats({ page, signal });
-        if (chats.length === 0) break;
-        title = this.chatTitles.get(chatId);
-      }
-    }
+    // Read the title again: pinning sends it back, and a cached one would undo a rename made in the web app.
+    const title = change.title
+      ?? (await this.allChats(signal, chatId)).find((c) => c.id === chatId)?.title
+      ?? this.chatTitles.get(chatId);
     if (title === undefined) throw new WebChatError(`Gemini chat ${chatId} was not found in the chat list.`);
     await this.rpc(RPC.updateChat, chatUpdateRequest(chatId, title, change.pinned), signal);
     this.chatTitles.set(chatId, title);
@@ -1566,7 +1751,7 @@ export class GeminiBackend implements ChatBackend {
    */
   async shareChat(chatId: string, signal?: AbortSignal): Promise<string> {
     if (!chatId.startsWith("c_")) throw new WebChatError(`Not a Gemini chat id: ${chatId}.`);
-    const lane = await this.acquireLane();
+    const lane = await this.acquireLane(signal);
     try {
       const { page, cdp } = lane;
       await this.openChat(page, chatId);
@@ -1587,15 +1772,21 @@ export class GeminiBackend implements ChatBackend {
 
   /** Deletes the public link of a chat (on the "Your public links" page). Returns false when it has none. */
   async unshareChat(chatId: string, signal?: AbortSignal): Promise<boolean> {
-    if (!this.chatTitles.has(chatId)) await this.listChats({ signal }).catch(() => []);
-    const title = this.chatTitles.get(chatId);
+    // The sharing page names links by title only: read every title to know whether this one is unique.
+    const chats = await this.allChats(signal);
+    const title = chats.find((c) => c.id === chatId)?.title;
     if (!title) throw new WebChatError(`Gemini chat ${chatId} was not found in the chat list.`);
-    const lane = await this.acquireLane();
+    const lane = await this.acquireLane(signal);
     try {
       const { page, cdp } = lane;
       await page.goto(`${GEMINI_ORIGIN}/sharing`, { waitUntil: "domcontentloaded", timeout: 30_000 });
       const button = `[...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || '') === ${JSON.stringify(`Delete public link: ${title}`)})`;
       if (!(await this.waitFor(page, button, 8_000))) return false;
+      const links = Number(await page.evaluate(`[...document.querySelectorAll('button')].filter(b => (b.getAttribute('aria-label') || '') === ${JSON.stringify(`Delete public link: ${title}`)}).length`));
+      if (links > 1 || chats.some((c) => c.id !== chatId && c.title === title)) {
+        throw new WebChatError(`Gemini Web: more than one chat or link is titled "${title}", so the link of ${chatId} cannot be told apart. Nothing was deleted; delete it at ${GEMINI_ORIGIN}/sharing.`);
+      }
+      signal?.throwIfAborted();
       await this.click(cdp, page, button, "Delete public link");
       const confirm = `[...document.querySelectorAll('mat-dialog-container button, [role="dialog"] button')].find(b => /^(delete|удалить)$/i.test((b.innerText || '').trim()))`;
       if (!(await this.waitFor(page, confirm, 4_000))) throw new WebChatError("Gemini Web did not ask to confirm deleting the link.");
@@ -1715,7 +1906,12 @@ export class GeminiBackend implements ChatBackend {
 
   private async findSchedule(key: string, signal?: AbortSignal): Promise<GeminiSchedule> {
     const schedules = await this.listSchedules(signal);
-    const found = schedules.find((s) => s.id === key || s.name.toLowerCase() === key.toLowerCase());
+    const named = schedules.filter((s) => s.name.toLowerCase() === key.toLowerCase());
+    const byId = schedules.find((s) => s.id === key);
+    if (!byId && named.length > 1) {
+      throw new WebChatError(`${named.length} scheduled tasks are named "${key}"; name one by id: ${named.map((s) => s.id).join(", ")}.`);
+    }
+    const found = byId ?? named[0];
     if (!found) throw new WebChatError(`No scheduled task "${key}". Scheduled tasks: ${schedules.map((s) => s.name).join(", ") || "none"}.`);
     return found;
   }
@@ -1775,7 +1971,7 @@ export class GeminiBackend implements ChatBackend {
    */
   async addNotebookFileSources(notebookId: string, files: string[], signal?: AbortSignal): Promise<GeminiNotebookSource[]> {
     const before = new Set((await this.notebookSources(notebookId, signal)).map((s) => s.ref));
-    const lane = await this.acquireLane();
+    const lane = await this.acquireLane(signal);
     const { page, cdp } = lane;
     try {
       await page.goto(`${GEMINI_ORIGIN}/notebook/${notebookId}`, { waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -1786,6 +1982,8 @@ export class GeminiBackend implements ChatBackend {
       const upload = `[...document.querySelectorAll('.cdk-overlay-container button')].find(b => /^upload files/i.test(b.getAttribute('aria-label') || b.innerText || '') && b.offsetWidth > 0)`;
       if (!(await this.waitFor(page, upload, 10_000))) throw new WebChatError("Gemini Web: the notebook's Upload files button did not appear.");
       const chooser = page.waitForEvent("filechooser", { timeout: 15_000 });
+      // A failed click leaves this to time out unawaited, which would end the process.
+      chooser.catch(() => {});
       await this.click(cdp, page, upload, "Upload files");
       await (await chooser).setFiles(files);
       const deadline = Date.now() + 180_000;
@@ -1817,7 +2015,10 @@ export class GeminiBackend implements ChatBackend {
   async addSkill(slugOrName: string, signal?: AbortSignal): Promise<GeminiSkill | undefined> {
     const slug = slugOrName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const recent = this.addedSkills.get(slug);
-    if (recent) return recent;
+    if (recent) {
+      if (!recent.enabled) await this.setSkillEnabled(recent.id, true, signal);
+      return { ...recent, enabled: true };
+    }
     // Installed before (and maybe turned off): turn it on rather than add a second copy.
     const existing = (await this.listSkills(signal)).find((s) => s.name === slug);
     if (existing) {
@@ -1833,6 +2034,7 @@ export class GeminiBackend implements ChatBackend {
   /** Turns a skill on or off ("Uninstall" in the web app keeps it listed, off). */
   async setSkillEnabled(id: string, enabled: boolean, signal?: AbortSignal): Promise<void> {
     await this.rpc(RPC.setSkill, ["", id, 2, enabled ? 1 : 0], signal);
+    for (const [slug, skill] of this.addedSkills) if (skill.id === id) this.addedSkills.set(slug, { ...skill, enabled });
   }
 
   async deleteSkill(id: string, signal?: AbortSignal): Promise<void> {
@@ -1850,7 +2052,9 @@ export class GeminiBackend implements ChatBackend {
    * the skill itself), and returns it once it is listed.
    */
   async createSkill(skill: { name: string; description: string; instructions: string }, signal?: AbortSignal): Promise<GeminiSkill> {
-    const lane = await this.acquireLane();
+    // A skill of this name that is already there does not mean this one was saved.
+    const before = new Map((await this.listSkills(signal).catch(() => [])).map((s) => [s.id, s.skillMd]));
+    const lane = await this.acquireLane(signal);
     const { page, cdp } = lane;
     try {
       await page.goto(`${GEMINI_ORIGIN}/gems/create`, { waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -1872,7 +2076,7 @@ export class GeminiBackend implements ChatBackend {
       while (Date.now() < deadline) {
         signal?.throwIfAborted();
         await sleep(1_500);
-        const found = (await this.listSkills(signal).catch(() => [])).find((s) => s.name === skill.name);
+        const found = (await this.listSkills(signal).catch(() => [])).find((s) => s.name === skill.name && before.get(s.id) !== s.skillMd);
         if (found) return found;
       }
       const problem = await page.evaluate(`(() => { const e = document.querySelector('skill-editor [role="alert"], skill-editor .error, mat-error'); return e ? e.innerText.trim() : ""; })()`).catch(() => "");
@@ -1918,7 +2122,7 @@ export class GeminiBackend implements ChatBackend {
    * Attaches files to the composer through the app's own hidden upload input
    * (what its upload menu fills from the file picker) and waits for the uploads.
    */
-  private async attachFiles(cdp: CDPSession, page: Page, files: Array<{ name: string; mime: string; data: Buffer }>): Promise<void> {
+  private async attachFiles(cdp: CDPSession, page: Page, files: Array<{ name: string; mime: string; data: Buffer }>, signal?: AbortSignal): Promise<void> {
     const inputs = page.locator("images-files-uploader input[type=file], uploader input[type=file]");
     const present = `!!document.querySelector('images-files-uploader input[type=file], uploader input[type=file]')`;
     if (!(await this.waitFor(page, present, 2_000))) {
@@ -1941,7 +2145,8 @@ export class GeminiBackend implements ChatBackend {
     const busy = `!!document.querySelector('uploader-file-preview [role="progressbar"], uploader-file-preview mat-progress-spinner, .file-preview-container [role="progressbar"], [data-test-id="file-upload-progress"]')`;
     const deadline = Date.now() + 120_000;
     await sleep(500);
-    while (Date.now() < deadline && await page.evaluate(busy).catch(() => false)) await sleep(400);
+    while (Date.now() < deadline && !signal?.aborted && await page.evaluate(busy).catch(() => false)) await sleep(400);
+    signal?.throwIfAborted();
   }
 
   /** Turns off composer tools that are on, except `keep`. */

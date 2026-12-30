@@ -13,6 +13,8 @@ chatrig status claude --account work --check
 chatrig accounts
 ```
 
+`chatrig accounts` shows what was last read. A share read more than a day ago carries its date, such as `92% left (as of 2026-12-25)`. Once a service refuses a saved sign-in, the account shows `SIGNED IN no` and account failover skips it until you sign in again.
+
 To sign in to a profile named `work` on a Linux server, run `chatrig login claude --ssh user@host --account work` on your computer. [Check the profile on the server](/docs/browser#verify-the-server-profile). The two machines store their sessions independently.
 
 Use 1 to 32 lowercase letters, digits, hyphens or underscores. Start with a letter or digit. Pass `--account` anywhere on the command line, or set `CHATRIG_ACCOUNT` in your environment.

@@ -722,6 +722,8 @@ async function configureSession(
       break;
     }
     case "chat": {
+      // Attaching the current chat again would post its history again and renumber the rewind points.
+      if (val && val === record.session.chatId) break;
       if (val.startsWith("new:")) {
         // A stored T3 selection may be sent again when a session reconnects.
         if (record.session.chatId && val === `new:${record.session.chatId}`) record.session.resetConversation();
@@ -903,7 +905,7 @@ async function runSlashCommand(
         return [
           `Rewound before: ${prompt}`,
           restored.length ? `Restored files:\n${restored.map((f) => `- ${f}`).join("\n")}` : "No files were changed by the agent since then.",
-          skipped.length ? `Not restored (too large, binary or unwritable):\n${skipped.map((f) => `- ${f}`).join("\n")}` : "",
+          skipped.length ? `Not restored (too large, binary, not UTF-8 or unwritable):\n${skipped.map((f) => `- ${f}`).join("\n")}` : "",
           "Changes made through shell commands are not tracked.",
         ].filter(Boolean).join("\n");
       }
@@ -957,7 +959,10 @@ async function runSlashCommand(
 
 export function createAcpAgentApp(opts: {
   backend: QwenBackend;
+  /** The model asked for: new sessions start on it even when the cached list does not know it. */
   defaultModel?: string;
+  /** The model new sessions start on when none was asked for (default: CHATRIG_DEFAULT_MODEL, else Qwen Web's). */
+  startModel?: string;
   mode?: AgentPermissionMode;
   thinking?: ThinkingSetting;
   autoSearch?: boolean;
@@ -984,7 +989,8 @@ export function createAcpAgentApp(opts: {
 }): acp.AgentApp {
   const { backend } = opts;
   const accounts = opts.accounts ?? new AccountPool(backend);
-  const defaultModel = opts.defaultModel ?? getDefaultModelId();
+  const defaultModel = opts.defaultModel ?? opts.startModel ?? getDefaultModelId();
+  const namedModel = opts.defaultModel !== undefined || defaultModel === envValue("CHATRIG_DEFAULT_MODEL");
   const sessions = new Map<string, AcpSessionRecord>();
   const mcp = opts.mcp ?? new McpTools();
   const store = opts.store ?? new SessionStore();
@@ -999,7 +1005,10 @@ export function createAcpAgentApp(opts: {
     initial?: ReturnType<AgentSession["snapshot"]>,
   ): Promise<AcpSessionRecord> {
     const models = backend.kind === "mock" ? await backend.listModels(false) : allModels(accounts, initial ? serviceOfModel(initial.model) : backend.provider ?? "qwen");
-    const model = initial?.model ?? (models.some((item) => item.id === defaultModel) ? defaultModel : models[0]?.id ?? defaultModel);
+    // A built-in default that is gone from the list gives way to another model of its own service only.
+    const model = initial?.model ?? (namedModel || models.some((item) => item.id === defaultModel)
+      ? defaultModel
+      : models.find((item) => serviceOfModel(item.id) === serviceOfModel(defaultModel))?.id ?? defaultModel);
     try {
       const tools = await mcp.discover([...requestedServers, ...(opts.mcpServers ?? [])], cwd, signal, id);
       signal.throwIfAborted();
@@ -1060,7 +1069,10 @@ export function createAcpAgentApp(opts: {
     if (saved && saved.cwd !== cwd) {
       throw acp.RequestError.invalidParams(undefined, "This session belongs to a different working directory.");
     }
-    if (!saved && !/^[a-zA-Z0-9-]{1,80}$/.test(sessionId)) throw acp.RequestError.sessionNotFound(sessionId);
+    // Not saved here, so a web chat of session/list: Gemini's ids are "c_<hex>", Claude's "cl_<uuid>".
+    if (!saved && !/^([a-zA-Z0-9-]{1,80}|c_[0-9a-f]{1,78}|cl_[0-9a-f-]{36})$/i.test(sessionId)) {
+      throw acp.RequestError.sessionNotFound(sessionId);
+    }
     loading.add(sessionId);
     if (live) live.configuring = true;
     try {
@@ -1141,8 +1153,11 @@ export function createAcpAgentApp(opts: {
       let resume = opts.resume;
       try {
         if (!resume && opts.continueLatest) resume = (await backend.listChats?.())?.[0]?.id;
-        if (resume) await record.session.attachChat(resume, opts.webMode);
-        else if (opts.continueLatest) throw acp.RequestError.invalidParams(undefined, `No existing ${serviceName(record.session.service)} chats found.`);
+        if (resume) {
+          await record.session.attachChat(resume, opts.webMode);
+          // Attaching takes the chat's model.
+          if (opts.defaultModel) record.session.setModel(opts.defaultModel);
+        } else if (opts.continueLatest) throw acp.RequestError.invalidParams(undefined, `No existing ${serviceName(record.session.service)} chats found.`);
         await loadWorkspaceChoices(record, signal);
         signal.throwIfAborted();
         save(record);
@@ -1533,7 +1548,12 @@ export function createAcpAgentApp(opts: {
             sessionUpdate: "agent_message_chunk",
             content: {
               type: "text",
-              text: `\n\n**${serviceName(record.session.service)} Login / Verification Required**\n\n${err.message}\n\nRun \`${cliCommand(`login ${record.session.service}`)}\` in your terminal (or complete sign-in/verification directly in the Chrome window), then retry your message.\n`,
+              text: `\n\n**${serviceName(record.session.service)} Login / Verification Required**\n\n${err.message}\n${
+                // Most of these errors already say what to run.
+                err.message.includes("chatrig login")
+                  ? ""
+                  : `\nRun \`${cliCommand(`login ${record.session.service}`)}\` in your terminal (or complete sign-in/verification directly in the Chrome window), then retry your message.\n`
+              }`,
             },
           });
           await record.notifyChain;
@@ -1583,11 +1603,11 @@ export async function runAcpServer(
   // Feed T3 Code's usage bars and close idle Chrome, one daemon per service; never block startup.
   for (const service of SERVICES) void inService(service, () => ensureHelperDaemon()).catch(() => {});
 
-  // Sessions start on the default model, or on another service when only that one is signed in.
-  const defaultModel = isMockBackendEnabled() ? opts?.defaultModel : startingModel(opts?.defaultModel ?? getDefaultModelId());
+  // Without -m, sessions start on the default model, or on another service when only that one is signed in.
+  const startModel = opts?.defaultModel ?? (isMockBackendEnabled() ? getDefaultModelId() : startingModel(getDefaultModelId()));
   const backend: QwenBackend = isMockBackendEnabled()
     ? new MockQwenBackend()
-    : createBrowserBackend({ service: serviceOfModel(defaultModel ?? getDefaultModelId()), cdpUrl: opts?.cdpUrl, headless: opts?.headless });
+    : createBrowserBackend({ service: serviceOfModel(startModel), cdpUrl: opts?.cdpUrl, headless: opts?.headless });
 
   const accounts = new AccountPool(backend, backend.kind === "browser"
     ? { create: (account, service) => createBrowserBackend({ service, account, headless: opts?.headless }) }
@@ -1598,7 +1618,7 @@ export async function runAcpServer(
   const trace = persistent ? makeFileTracer(path.join(getHarnessPaths().logsDir, "acp-trace.ndjson")) : undefined;
   const checkpointRoot = persistent ? path.join(getHarnessPaths().home, "checkpoints") : undefined;
   const jobsDir = persistent ? path.join(getHarnessPaths().home, "jobs") : undefined;
-  const app = createAcpAgentApp({ ...opts, defaultModel: defaultModel ?? opts?.defaultModel, backend, accounts, mcp, store, trace, checkpointRoot, jobsDir, cleanupDeletedT3Threads: backend.kind === "browser" });
+  const app = createAcpAgentApp({ ...opts, startModel, backend, accounts, mcp, store, trace, checkpointRoot, jobsDir, cleanupDeletedT3Threads: backend.kind === "browser" });
 
   const stdoutWeb = Writable.toWeb(process.stdout) as unknown as WritableStream<Uint8Array>;
   const stdinWeb = Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>;

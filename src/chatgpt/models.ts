@@ -100,14 +100,15 @@ export function parseChatGptModels(response: unknown): ChatGptModel[] {
     if (!isObj(v) || v.enabled === false) continue;
     const slugs = Array.isArray(v.slugs) ? v.slugs.filter((s): s is string => typeof s === "string") : [];
     const base = slugs.map((s) => s.replace(/-(instant|thinking|t-mini|mini)$/, "")).sort((a, b) => a.length - b.length)[0];
-    if (!base) continue;
+    // "auto" is the automatic router, not a version (the Free account's "Legacy" entry).
+    if (!base || base === "auto") continue;
     const label = String(v.display_text_for_intelligence ?? v.display_text ?? base);
     const id = chatgptModelId(base);
     const known = CHATGPT_MODELS.find((m) => m.id === id);
     const legacy = /legacy/i.test(String(v.display_text_full ?? ""));
     out.push({
       id,
-      name: label,
+      name: known?.name ?? label,
       label: known?.label ?? label,
       slug: base,
       description: legacy ? `ChatGPT ${label} (legacy)` : known?.description ?? `ChatGPT ${label}`,

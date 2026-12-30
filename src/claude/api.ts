@@ -6,7 +6,7 @@
 import type { ChatHistory, ChatMessage, ChatSummary } from "../backend/types.js";
 import type { QwenProject } from "../qwen/workspace-api.js";
 import { claudeModelId } from "./models.js";
-import { appendCitationSources, extractInlineArtifacts, type ClaudeArtifact, type ClaudeCitation } from "./stream.js";
+import { appendCitationSources, claudeOutputPaths, extractInlineArtifacts, wholePaths, type ClaudeArtifact, type ClaudeCitation } from "./stream.js";
 
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -120,7 +120,6 @@ export interface ClaudeRawMessage {
 }
 
 const ROOT_PARENT = "00000000-0000-4000-8000-000000000000";
-const WIGGLE_PATH_RE = /\/mnt\/user-data\/outputs\/[^\s"'`<>|]+/g;
 
 /** Active message branch from root to `current_leaf_message_uuid`. */
 export function conversationPath(response: unknown): ClaudeRawMessage[] {
@@ -163,10 +162,6 @@ export function extractMessageParts(msg: ClaudeRawMessage): {
   const seenUrls = new Set<string>();
   const artifacts: ClaudeArtifact[] = [];
   const wiggleFiles: string[] = [];
-  const addFile = (p: string) => {
-    if (p && !wiggleFiles.includes(p)) wiggleFiles.push(p);
-  };
-
   if (Array.isArray(msg.content) && msg.content.length > 0) {
     for (const rawBlock of msg.content) {
       const b = obj(rawBlock);
@@ -192,8 +187,7 @@ export function extractMessageParts(msg: ClaudeRawMessage): {
         });
       }
       if (bType === "tool_use" || bType === "tool_result") {
-        const raw = JSON.stringify(b.input ?? b.content ?? b.display_content ?? "");
-        for (const m of raw.matchAll(WIGGLE_PATH_RE)) addFile(m[0]);
+        wiggleFiles.push(...claudeOutputPaths(b.input ?? b.content ?? b.display_content));
       }
     }
   }
@@ -202,11 +196,11 @@ export function extractMessageParts(msg: ClaudeRawMessage): {
   for (const a of extractInlineArtifacts(text)) {
     if (!artifacts.some((x) => x.id === a.id)) artifacts.push(a);
   }
-  for (const m of text.matchAll(WIGGLE_PATH_RE)) addFile(m[0]);
+  wiggleFiles.push(...claudeOutputPaths(text));
   if (citations.length > 0 && msg.sender === "assistant") {
     text = appendCitationSources(text, citations);
   }
-  return { text, citations, artifacts, wiggleFiles };
+  return { text, citations, artifacts, wiggleFiles: wholePaths(wiggleFiles) };
 }
 
 function isObjPlain(v: unknown): v is Record<string, unknown> {
@@ -312,7 +306,7 @@ export function latestClaudeOutputs(
 ): { text: string; wiggleFiles: string[]; artifacts: ClaudeArtifact[]; lastId?: string } {
   for (const turn of turnsOf(conversationPath(response)).slice(-turns).reverse()) {
     const parts = turn.replies.map(extractMessageParts);
-    const wiggleFiles = [...new Set(parts.flatMap((p) => p.wiggleFiles))];
+    const wiggleFiles = wholePaths(parts.flatMap((p) => p.wiggleFiles));
     const artifacts = parts.flatMap((p) => p.artifacts);
     const text = parts.map((p) => p.text).filter(Boolean).join("\n\n");
     if (wiggleFiles.length || artifacts.length) {
@@ -324,7 +318,7 @@ export function latestClaudeOutputs(
   const parts = last.replies.map(extractMessageParts);
   return {
     text: parts.map((p) => p.text).filter(Boolean).join("\n\n"),
-    wiggleFiles: [...new Set(parts.flatMap((p) => p.wiggleFiles))],
+    wiggleFiles: wholePaths(parts.flatMap((p) => p.wiggleFiles)),
     artifacts: parts.flatMap((p) => p.artifacts),
     lastId: last.lastId,
   };

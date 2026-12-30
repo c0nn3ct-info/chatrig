@@ -1,14 +1,12 @@
 // Decoder for the Gemini Web reply stream.
 //
-// Since the web build of 2026-11-12, gemini.google.com sends chat turns over a
-// WebChannel session (geminiweb-pa.clients6.google.com/v1/processSession). The
-// reply arrives on the session's downstream GET as length-prefixed chunks:
+// Gemini Web sends replies on the downstream GET of a WebChannel session as
+// length-prefixed chunks. processSession carries protobuf payloads:
 //
 //   <length>\n[[<seq>,["<base64 protobuf>"]],...]
 //
-// Each protobuf message is a full snapshot of the response so far (not a
-// delta). The field numbers below were read from live traffic; nothing here is
-// documented by Google.
+// executeGraphqlStream carries objects whose event.payloadJson contains a
+// GraphQL response. Both transports send snapshots of the response so far.
 
 /** One protobuf field value: a varint, or the raw bytes of anything else. */
 type ProtoValue = bigint | Uint8Array;
@@ -152,8 +150,8 @@ export function stripImagePlaceholders(text: string): string {
   return text.replace(IMAGE_PLACEHOLDER, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-/** Source markers Gemini puts into replies about attached files ("[cite: 1]", "[cite_start]"). */
-const CITATION_MARKER = /\s?\[cite(?:_start|_end)?(?::\s*[\d,\s]+)?\]/g;
+/** Source markers Gemini puts into replies about attached files ("[cite: 1]", "[cite_start]"). A bare "[cite]" is the writer's. */
+const CITATION_MARKER = /[ \t]?\[(?:cite:\s*\d[\d,\s-]*|cite_(?:start|end)(?::\s*\d[\d,\s-]*)?)\]/g;
 
 /** Links the web app replaces with a card, image, video or other rich content. */
 const CONTENT_PLACEHOLDER = /\n?https?:\/\/googleusercontent\.com\/[a-z_]+_content\/\d+[^\s]*/g;
@@ -169,14 +167,65 @@ const TEXTBOX_WIDGET = /<TextBox\s+text="([^"]*)"\s*\/>/g;
 const IMAGE_WIDGET = /<Image\s+alt="([^"]*)"[^>]*\/>/g;
 const unquote = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
-/** Reply text as the model wrote it: no citation markers, rich-content placeholders, autolinks or layout widgets. */
-export function cleanReplyText(text: string): string {
+/**
+ * What is not prose (the first group): a tool call or a fenced code block, open ones running to the end, and inline
+ * code. Widgets are matched after it, so that a backtick inside one does not start a code span.
+ */
+const SPANS = /(<(local_tool_call|tool_call)>[\s\S]*?(?:<\/\2>|(?![\s\S]))|^[ \t]*(?:>[ \t]*|(?:[-*+]|\d+[.)])[ \t]+)*(`{3,}(?=[^`\n]*$)|~{3,})[\s\S]*?(?:\n[ \t]*(?:>[ \t]*)*\3[`~]*[ \t]*$|(?![\s\S]))|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n|<(?:local_)?tool_call>[ \t]*\n)[\s\S])*?(?<!`)\4(?!`))|<(?:TextBox|Image)\s(?:[^>"]|"[^"]*")*\/>/gm;
+
+function cleanProse(text: string): string {
   return text
     .replace(CITATION_MARKER, "")
     .replace(CONTENT_PLACEHOLDER, "")
-    .replace(AUTOLINK, "$1")
     .replace(TEXTBOX_WIDGET, (_m, inner: string) => unquote(inner))
     .replace(IMAGE_WIDGET, (_m, alt: string) => `[image: ${unquote(alt)}]`);
+}
+
+/**
+ * Reply text as the model wrote it: no citation markers, rich-content placeholders, autolinks or layout widgets.
+ * Code and tool calls keep all but the autolinks: a marker or a widget there is part of what was written.
+ */
+export function cleanReplyText(text: string): string {
+  const linked = text.replace(AUTOLINK, "$1");
+  let out = "";
+  let from = 0;
+  for (const match of linked.matchAll(SPANS)) {
+    const kept = match[1];
+    if (kept === undefined) continue; // a widget is prose
+    out += cleanProse(linked.slice(from, match.index)) + kept;
+    from = match.index + kept.length;
+  }
+  return out + cleanProse(linked.slice(from));
+}
+
+/** Where the end of an unfinished reply starts that cleaning may treat differently once more of it is there. */
+function unstableFrom(text: string): number {
+  let cut = text.length;
+  const hold = (i: number) => {
+    if (i >= 0 && i < cut) cut = i;
+  };
+  // A citation marker or an autolink still arriving.
+  hold(text.search(/\[(?:c(?:i(?:t(?:e[\w:, \t-]*)?)?)?|h(?:t(?:t(?:ps?)?)?)?|m(?:a(?:i(?:l(?:to?)?)?)?)?)?$/));
+  hold(text.search(/\[(?:https?|mailto):(?:[^\]\s]*|[^\]\s]*\](?:\([^\s]*)?)$/));
+  // A placeholder link ends only at the next space.
+  const word = text.search(/(?<!\S)\S*$/);
+  const last = text.slice(word);
+  if (last && ["https://googleusercontent.com/", "http://googleusercontent.com/"].some((link) => link.startsWith(last) || last.startsWith(link))) hold(word);
+  // A widget.
+  const tag = text.lastIndexOf("<");
+  if (tag >= 0 && ["<TextBox ", "<Image "].some((name) => name.startsWith(text.slice(tag)))) hold(tag);
+  hold(text.search(/<(?:TextBox|Image)\s(?:[^>"]|"[^"]*(?:"|$))*$/));
+  // Inline code still open: what is in it stays once the closing backtick arrives.
+  const prose = text.replace(SPANS, (match, kept) => (kept ? " ".repeat(match.length) : match));
+  const tick = prose.indexOf("`", prose.lastIndexOf("\n\n") + 1);
+  if (tick >= 0 && /\[cite|<TextBox|<Image|googleusercontent/.test(prose.slice(tick))) hold(tick);
+  return cut;
+}
+
+/** The cleaned part of a reply still being written that later text will not take back. */
+export function streamableReplyText(partial: string): string {
+  // Trailing space goes with a marker or placeholder that may follow it.
+  return cleanReplyText(partial.slice(0, unstableFrom(partial))).trimEnd();
 }
 
 /** Decodes one base64 reply payload, or returns undefined for other messages. */
@@ -217,6 +266,68 @@ export function decodeReplyPayload(seq: number, base64: string): GeminiReplyFram
   return frame;
 }
 
+function object(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+/** Finds generated media links in the selected reply's structured content. */
+function readGraphqlMedia(frame: GeminiReplyFrame, ...content: unknown[]): void {
+  const images = new Set<string>();
+  const media = new Set<string>();
+  while (content.length) {
+    const value = content.pop();
+    if (typeof value !== "string") {
+      const children = Array.isArray(value) ? value : Object.values(object(value));
+      for (let i = children.length - 1; i >= 0; i--) content.push(children[i]);
+    } else if (IMAGE_LINK.test(value)) {
+      images.add(value);
+    } else if (MEDIA_LINK.test(value)) {
+      media.add(value);
+    }
+  }
+  const downloads = [...images].filter((url) => url.includes("/gg-dl/"));
+  if (images.size) frame.images = downloads.length ? downloads : [...images];
+  if (media.size) frame.media = [...media];
+}
+
+/** Reads a generate snapshot from an executeGraphqlStream packet. */
+function decodeGraphqlReply(seq: number, packet: unknown): GeminiReplyFrame | undefined {
+  const payload = object(object(packet).event).payloadJson;
+  if (typeof payload !== "string") return undefined;
+  let body: unknown;
+  try {
+    body = JSON.parse(payload);
+  } catch {
+    return undefined;
+  }
+  const generate = object(object(object(body).data).generate);
+  const conversationId = stringValue(generate.conversationId);
+  const responseId = stringValue(generate.requestId);
+  if (!conversationId || !responseId) return undefined;
+
+  const response = object(object(generate.turn).response);
+  const candidateId = stringValue(response.selectedResponseId);
+  const candidates = Array.isArray(response.modelResponses) ? response.modelResponses.map(object) : [];
+  const candidate = candidates.find((item) => candidateId ? item.responseId === candidateId : candidates.length === 1);
+  const frame: GeminiReplyFrame = { seq, conversationId, responseId };
+  frame.candidateId = candidateId ?? stringValue(candidate?.responseId);
+  frame.text = stringValue(object(candidate?.textResponse).text);
+  const steps = object(candidate?.thoughts).thoughtSteps;
+  if (Array.isArray(steps)) frame.thoughtTitle = stringValue(object(steps.at(-1)).thoughtHeader);
+  frame.model = stringValue(response.modelAttributionName);
+  frame.modelId = stringValue(response.responseBardModeId);
+  frame.title = stringValue(object(generate.conversation).title);
+  if (response.finalResponse === true) frame.done = true;
+  readGraphqlMedia(frame, response.selectedParsedResponse, candidate);
+  return frame;
+}
+
 /**
  * Splits the downstream into frames as bytes arrive. Feed it every chunk in
  * order; it returns the reply frames each chunk completed.
@@ -233,7 +344,7 @@ export class GeminiReplyStream {
       const newline = this.buffer.indexOf("\n");
       if (newline < 0) break;
       const size = Number(this.buffer.slice(0, newline));
-      if (!Number.isInteger(size)) {
+      if (!Number.isSafeInteger(size) || size < 0) {
         // Not a length prefix: drop the line rather than stall the stream.
         this.buffer = this.buffer.slice(newline + 1);
         continue;
@@ -252,16 +363,19 @@ export class GeminiReplyStream {
       if (!Array.isArray(messages)) continue;
       for (const message of messages) {
         if (!Array.isArray(message)) continue;
-        const [seq, payload] = message as [number, unknown];
-        if (!Array.isArray(payload) || typeof payload[0] !== "string") continue;
-        const data = payload[0];
-        if (data === "noop" || data.length < 8) {
-          // "IgA=" (field 4, empty) closes the channel.
-          if (data === "IgA=") this.ended = true;
-          continue;
+        const [seq, payload] = message;
+        if (typeof seq !== "number" || !Array.isArray(payload)) continue;
+        for (const data of payload) {
+          if (data === "IgA=") {
+            this.ended = true; // An empty protobuf field 4 closes the channel.
+            continue;
+          }
+          if (data === "noop") continue;
+          const frame = typeof data === "string"
+            ? decodeReplyPayload(seq, data)
+            : decodeGraphqlReply(seq, data);
+          if (frame) frames.push(frame);
         }
-        const frame = decodeReplyPayload(seq, data);
-        if (frame) frames.push(frame);
       }
     }
     return frames;
@@ -270,16 +384,22 @@ export class GeminiReplyStream {
 
 /** Replies Gemini sends instead of an answer when it turns a request away. */
 const CANNED_REPLIES = [
-  /^I'm having a hard time fulfilling your request/i,
-  /^I seem to be encountering an error/i,
-  /^Sorry, something went wrong/i,
-  /^I'm just a language model/i,
-  /^Я просто языковая модель/i,
-  /^Something went wrong/i,
+  "i'm having a hard time fulfilling your request",
+  "i seem to be encountering an error",
+  "sorry, something went wrong",
+  "i'm just a language model",
+  "я просто языковая модель",
+  "something went wrong",
 ];
 
 /** Whether a short reply is one of Gemini's stock refusals or error notes. */
 export function isCannedReply(reply: string): boolean {
-  const trimmed = reply.trim();
-  return trimmed.length < 200 && CANNED_REPLIES.some((re) => re.test(trimmed));
+  const trimmed = reply.trim().toLowerCase();
+  return trimmed.length < 200 && CANNED_REPLIES.some((start) => trimmed.startsWith(start));
+}
+
+/** Whether a reply still being written may turn out to be a stock refusal. */
+export function couldBeCannedReply(reply: string): boolean {
+  const trimmed = reply.trim().toLowerCase();
+  return trimmed.length < 200 && CANNED_REPLIES.some((start) => start.startsWith(trimmed) || trimmed.startsWith(start));
 }

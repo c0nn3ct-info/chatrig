@@ -429,7 +429,10 @@ async function projectsTool(
       return { ok: true, output: "Updated the project." };
     case "delete": {
       const target = id();
-      if (target === context?.projectId) return { ok: false, output: "Refusing to delete the project this session works in." };
+      // The session's project may have been given as a link.
+      if (context?.projectId && chatgptProjectId(context.projectId).toLowerCase() === target.toLowerCase()) {
+        return { ok: false, output: "Refusing to delete the project this session works in." };
+      }
       await api.deleteProject(backend, target, signal);
       return { ok: true, output: `Deleted project ${target}.` };
     }

@@ -1,4 +1,5 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -255,53 +256,109 @@ function writeSavedBrowserState(state: BrowserState, account?: string): void {
   }
 }
 
+// Longer than a launch takes (stopping a headless Chrome, 15 s for CDP, connecting).
+const LOCK_WAIT_MS = 45_000;
+// A lock that names no process was left while it was being written.
+const LOCK_UNNAMED_MS = 10_000;
+// No launch holds the lock this long: its pid now belongs to another program.
+const LOCK_ABANDONED_MS = 5 * 60_000;
+
+/** The pid a lock names, if any, and whether nothing will ever release it. */
+function inspectLock(lockPath: string): { pid?: number; abandoned: boolean } {
+  try {
+    const age = Date.now() - fs.statSync(lockPath).mtimeMs;
+    const pid = Number(fs.readFileSync(lockPath, "utf8").split("\n")[0]);
+    if (!Number.isSafeInteger(pid) || pid < 1) return { abandoned: age > LOCK_UNNAMED_MS };
+    if (age > LOCK_ABANDONED_MS) return { pid, abandoned: true };
+    try {
+      process.kill(pid, 0);
+      return { pid, abandoned: false };
+    } catch (err) {
+      return { pid, abandoned: (err as NodeJS.ErrnoException).code === "ESRCH" };
+    }
+  } catch {
+    return { abandoned: false }; // released meanwhile
+  }
+}
+
+/** Removes an abandoned lock. One waiter at a time, so none removes the lock another has just taken. */
+function removeAbandonedLock(lockPath: string): void {
+  const guard = `${lockPath}.takeover`;
+  try {
+    fs.closeSync(fs.openSync(guard, "wx", 0o600));
+  } catch {
+    try {
+      if (Date.now() - fs.statSync(guard).mtimeMs > LOCK_UNNAMED_MS) fs.unlinkSync(guard);
+    } catch {
+      // its owner removed it
+    }
+    return;
+  }
+  try {
+    if (inspectLock(lockPath).abandoned) fs.rmSync(lockPath, { force: true });
+  } finally {
+    fs.rmSync(guard, { force: true });
+  }
+}
+
 async function withBrokerLock<T>(account: string, fn: () => Promise<T>): Promise<T> {
   const paths = ensureHarnessDirs(account);
   const lockPath = path.join(paths.accountHome, "browser.lock");
-  const deadline = Date.now() + 20_000;
+  const own = `${process.pid}\n${randomUUID()}\n`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
 
   while (true) {
     try {
-      const fd = fs.openSync(lockPath, "wx", 0o600);
-      try {
-        fs.writeFileSync(fd, `${process.pid}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
+      fs.writeFileSync(lockPath, own, { flag: "wx", mode: 0o600 });
       break;
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "EEXIST") throw err;
-      try {
-        const stat = fs.statSync(lockPath);
-        if (Date.now() - stat.mtimeMs > 20_000) {
-          fs.unlinkSync(lockPath);
-          continue;
-        }
-      } catch {
-        // retry
-      }
-      if (Date.now() > deadline) {
-        try {
-          fs.unlinkSync(lockPath);
-        } catch {
-          // ignore
-        }
-        break;
-      }
-      await sleep(150);
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
+    const held = inspectLock(lockPath);
+    if (held.abandoned) {
+      removeAbandonedLock(lockPath);
+      if (!fs.existsSync(lockPath)) continue;
+    }
+    if (Date.now() > deadline) {
+      throw new BrowserUnavailableError(
+        `Another chatrig process${held.pid ? ` (pid ${held.pid})` : ""} is still starting Chrome for this profile. ` +
+          `Try again shortly; if no chatrig is running, delete ${lockPath}.`,
+      );
+    }
+    await sleep(150);
   }
 
   try {
     return await fn();
   } finally {
     try {
-      fs.unlinkSync(lockPath);
+      if (fs.readFileSync(lockPath, "utf8") === own) fs.unlinkSync(lockPath);
     } catch {
       // ignore
     }
   }
+}
+
+/**
+ * Stops a Chrome that never became usable: with no browser.json nothing would ever close it, and it keeps the
+ * profile from the next launch. Spawned detached, it leads a group with its helpers (and, behind a wrapper
+ * script, the browser itself), so the whole group is signalled.
+ */
+async function stopUnreadyChrome(child: ChildProcess | undefined): Promise<void> {
+  const pid = child?.pid;
+  if (!pid) return;
+  const send = (signal: NodeJS.Signals | 0) => {
+    try {
+      process.kill(process.platform === "win32" ? pid : -pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!send("SIGTERM")) return;
+  const deadline = Date.now() + 2_000;
+  while (send(0) && Date.now() < deadline) await sleep(50);
+  send("SIGKILL");
 }
 
 export async function getBrokerDiagnostics(account?: string, cdpUrl?: string, offline = false): Promise<{
@@ -432,7 +489,7 @@ export async function acquireBrowser(opts?: {
     const chromeLog = path.join(paths.logsDir, account === DEFAULT_ACCOUNT ? "chrome.log" : `chrome-${account}.log`);
     display?.signal.throwIfAborted();
     const logFd = fs.openSync(chromeLog, "a", 0o600);
-    let childPid: number | undefined;
+    let launched: ChildProcess | undefined;
     let spawnFailed = false;
     try {
       const child = spawn(executablePath, args, {
@@ -441,35 +498,40 @@ export async function acquireBrowser(opts?: {
         stdio: ["ignore", logFd, logFd],
       });
       child.once("error", () => { spawnFailed = true; });
-      childPid = child.pid;
+      launched = child;
       if (display) display.chrome = child;
       else child.unref();
     } finally {
       fs.closeSync(logFd);
     }
 
-    const deadline = Date.now() + 15_000;
-    let ready = false;
-    while (Date.now() < deadline) {
-      display?.signal.throwIfAborted();
-      if (spawnFailed) throw new BrowserUnavailableError("Could not start Chrome. Check CHATRIG_CHROME_PATH and its permissions.");
-      if (await probeCdpEndpoint(cdpUrl, 1000)) {
-        ready = true;
-        break;
+    try {
+      const deadline = Date.now() + 15_000;
+      let ready = false;
+      while (Date.now() < deadline) {
+        display?.signal.throwIfAborted();
+        if (spawnFailed) throw new BrowserUnavailableError("Could not start Chrome. Check CHATRIG_CHROME_PATH and its permissions.");
+        if (await probeCdpEndpoint(cdpUrl, 1000)) {
+          ready = true;
+          break;
+        }
+        await sleep(250);
       }
-      await sleep(250);
-    }
 
-    if (!ready) {
-      throw new BrowserUnavailableError(
-        `Launched Chrome (${executablePath}) on port ${port}, but CDP did not become ready within 15s. Check ${chromeLog}.`,
-      );
+      if (!ready) {
+        throw new BrowserUnavailableError(
+          `Launched Chrome (${executablePath}) on port ${port}, but CDP did not become ready within 15s. Check ${chromeLog}.`,
+        );
+      }
+    } catch (err) {
+      await stopUnreadyChrome(launched);
+      throw err;
     }
 
     writeSavedBrowserState({
       cdpUrl,
       port,
-      pid: childPid,
+      pid: launched?.pid,
       headless,
       userDataDir: paths.chromeProfileDir,
       createdAt: new Date().toISOString(),

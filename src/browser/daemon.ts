@@ -14,18 +14,21 @@ export const CHATGPT_QUOTA_PORT = 8790;
 /** Claude's helper daemon. */
 export const CLAUDE_QUOTA_PORT = 8791;
 
+/**
+ * The port of the current service's daemon. CHATRIG_QUOTA_PORT moves the whole row: it is Qwen Web's port, and the
+ * other services keep their places after it, so each daemon has a port of its own. 0 turns the daemons off.
+ */
 export function quotaPort(): number {
+  const port = {
+    qwen: DEFAULT_QUOTA_PORT,
+    gemini: GEMINI_QUOTA_PORT,
+    chatgpt: CHATGPT_QUOTA_PORT,
+    claude: CLAUDE_QUOTA_PORT,
+  }[currentProvider()];
   const value = envValue("CHATRIG_QUOTA_PORT");
-  const raw = Number(value);
-  if (value && Number.isInteger(raw) && raw >= 0) return raw;
-  const service = currentProvider();
-  return service === "gemini"
-    ? GEMINI_QUOTA_PORT
-    : service === "chatgpt"
-      ? CHATGPT_QUOTA_PORT
-      : service === "claude"
-        ? CLAUDE_QUOTA_PORT
-        : DEFAULT_QUOTA_PORT;
+  const base = Number(value);
+  if (!value || !Number.isInteger(base) || base < 0) return port;
+  return base === 0 ? 0 : base + port - DEFAULT_QUOTA_PORT;
 }
 
 function portInUse(port: number): Promise<boolean> {
@@ -44,6 +47,15 @@ function portInUse(port: number): Promise<boolean> {
   });
 }
 
+/**
+ * The environment of a process that outlives the one starting it. T3 Code marks an agent's environment and, when
+ * the agent exits, kills every process still carrying the mark, detached ones included.
+ */
+export function outlivingEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { T3CODE_AGENT_SCOPE_UNIT: _mark, ...rest } = env;
+  return rest;
+}
+
 /** Starts a detached helper daemon unless one is already listening. */
 export async function ensureHelperDaemon(): Promise<void> {
   const port = quotaPort();
@@ -55,7 +67,7 @@ export async function ensureHelperDaemon(): Promise<void> {
   const child = spawn(process.execPath, [script, "quota-server", "--port", String(port)], {
     detached: true,
     stdio: "ignore",
-    env: { ...process.env, CHATRIG_PROVIDER: currentProvider() },
+    env: { ...outlivingEnv(), CHATRIG_PROVIDER: currentProvider() },
   });
   child.unref();
 }

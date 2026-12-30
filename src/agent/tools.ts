@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -798,6 +799,14 @@ function formatByteCap(text: string, maxBytes: number): string {
   return `${sliced}\n... [truncated to ${maxBytes} bytes]`;
 }
 
+/** The end of a command's output stream, where failures and summaries are. */
+function tailBytes(buf: Buffer, maxBytes: number): string {
+  if (buf.byteLength <= maxBytes) return buf.toString("utf8");
+  let start = buf.byteLength - maxBytes;
+  while (start < buf.byteLength && (buf[start] & 0xc0) === 0x80) start += 1;
+  return `[${start} earlier bytes skipped]\n${buf.subarray(start).toString("utf8")}`;
+}
+
 const VIEWABLE_MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -894,10 +903,16 @@ async function readFileTool(
   let bytes = 0;
   let actualEnd = startLine - 1;
   for (let ln = startLine; ln <= endLine; ln += 1) {
-    const formatted = `${ln}: ${lines[ln - 1]}`;
+    let formatted = `${ln}: ${lines[ln - 1]}`;
     const lineBytes = Buffer.byteLength(formatted, "utf8") + 1;
     if (outLines.length > 0 && bytes + lineBytes > MAX_READ_BYTES) {
       break;
+    }
+    if (lineBytes > MAX_READ_BYTES) {
+      const buf = Buffer.from(formatted, "utf8");
+      let end = MAX_READ_BYTES;
+      while ((buf[end] & 0xc0) === 0x80) end -= 1;
+      formatted = `${buf.subarray(0, end).toString("utf8")}... [line truncated: ${Buffer.byteLength(lines[ln - 1], "utf8")} bytes in full]`;
     }
     outLines.push(formatted);
     bytes += lineBytes;
@@ -948,7 +963,15 @@ function editFileTool(cwd: string, args: Record<string, unknown>): ToolExecution
     return { ok: false, output: `Error: file not found: ${absPath}` };
   }
 
-  const content = fs.readFileSync(absPath, "utf8");
+  const bytes = fs.readFileSync(absPath);
+  // Writing it back as UTF-8 would replace every byte that is not, all over the file.
+  if (!isUtf8(bytes)) {
+    return {
+      ok: false,
+      output: `Error: ${absPath} is not valid UTF-8 (CP1251, Latin-1 or another encoding), so editing it would damage its text. Change it with a shell command that keeps the encoding.`,
+    };
+  }
+  const content = bytes.toString("utf8");
   const replaceAll = args.replace_all === true;
   const edit = computeEdit(content, args.old_string, args.new_string, replaceAll);
   if (!edit.ok && edit.error === "not_found") {
@@ -1213,7 +1236,14 @@ async function grepTool(
     };
   }
   if (rg && rg.code === 2 && rg.stderr) {
-    return { ok: false, output: `Error: ${rg.stderr.trim()}` };
+    // An unreadable file or folder makes rg exit 2 after it has searched all the rest.
+    const warning = rg.stderr.trim();
+    const out = rg.stdout.trim();
+    if (out || warning.split("\n").every((line) => /\(os error \d+\)$/.test(line))) {
+      const found = out ? formatByteCap(out, MAX_GREP_BYTES) : `No matches for /${pattern}/ in ${targetDir}.`;
+      return { ok: true, output: `${found}\n\nWarning: some paths could not be searched:\n${formatByteCap(warning, 2000)}` };
+    }
+    return { ok: false, output: `Error: ${warning}` };
   }
 
   // Fallback JS regex search
@@ -1314,7 +1344,7 @@ function startBackgroundJob(cwd: string, args: Record<string, unknown>, context?
   const runCwd = resolvePathInCwd(cwd, typeof args.cwd === "string" ? args.cwd : undefined);
   if (!fs.existsSync(runCwd)) return { ok: false, output: `Error: cwd not found: ${runCwd}` };
   try {
-    const job = new JobStore(context?.jobsDir).start(command, runCwd, context?.sandbox);
+    const job = new JobStore(context?.jobsDir).start(command, runCwd, context?.sandbox, cwd);
     return { ok: true, output: `Started background job ${job.id} (pid ${job.pid}). Read its output with bash_output {"id": "${job.id}"}; stop it with bash_kill.` };
   } catch (err) {
     return { ok: false, output: `Could not start background job: ${(err as Error).message}` };
@@ -1373,7 +1403,7 @@ function bashTool(
 
   let invocation: { command: string; args: string[] };
   try {
-    invocation = shellInvocation(command, runCwd, context?.sandbox);
+    invocation = shellInvocation(command, cwd, context?.sandbox);
   } catch (err) {
     return Promise.resolve({ ok: false, output: (err as Error).message });
   }
@@ -1430,8 +1460,11 @@ function bashTool(
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
 
-      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
-      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+      const out = Buffer.concat(stdoutChunks);
+      const err = Buffer.concat(stderrChunks);
+      // Each stream has half the cap, and what one leaves unused goes to the other.
+      const stdout = tailBytes(out, Math.max(MAX_BASH_BYTES / 2, MAX_BASH_BYTES - err.byteLength));
+      const stderr = tailBytes(err, Math.max(MAX_BASH_BYTES / 2, MAX_BASH_BYTES - out.byteLength));
       const parts: string[] = [];
       if (errMsg) parts.push(`Spawn error: ${errMsg}`);
       if (timedOut) parts.push(`Command timed out after ${timeoutMs}ms.`);
@@ -1440,10 +1473,9 @@ function bashTool(
       if (stdout) parts.push(`STDOUT:\n${stdout}`);
       if (stderr) parts.push(`STDERR:\n${stderr}`);
 
-      const combined = formatByteCap(parts.join("\n\n"), MAX_BASH_BYTES);
       resolve({
         ok: !errMsg && !timedOut && !aborted && code === 0,
-        output: combined,
+        output: parts.join("\n\n"),
       });
     };
 
@@ -1876,7 +1908,7 @@ async function chatgptWebTool(
     const dir = typeof args.path === "string" && args.path.trim() ? resolvePathInCwd(cwd, args.path.trim()) : path.join(cwd, "chatgpt-files");
     // Files ChatGPT made (sandbox links in the reply) and images, saved locally.
     const download = (backend as { downloadReplyFile?: (chatId: string, messageId: string | undefined, link: string) => Promise<{ name: string; data: Buffer }> }).downloadReplyFile;
-    const links = [...new Set([...answer.matchAll(/\((sandbox:[^)\s]+)\)/g)].map((m) => m[1]))];
+    const links = [...new Set([...answer.matchAll(/\((sandbox:(?:[^()\n]|\([^()\n]*\))+)\)/g)].map((m) => m[1]))];
     if (download && links.length) {
       for (const link of links) {
         try {

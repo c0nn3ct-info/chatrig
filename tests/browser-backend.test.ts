@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AuthRequiredError, QwenApiError } from "../src/errors.js";
+import { AuthRequiredError, QwenApiError, VerificationRequiredError } from "../src/errors.js";
 
 const mockAcquireBrowser = vi.fn();
 
@@ -10,7 +10,7 @@ vi.mock("../src/browser/broker.js", () => ({
   acquireBrowser: (...args: unknown[]) => mockAcquireBrowser(...args),
 }));
 
-const { BrowserQwenBackend } = await import("../src/qwen/browser-backend.js");
+const { BrowserQwenBackend, readCachedModelsSync, writeCachedModelsSync } = await import("../src/qwen/browser-backend.js");
 
 let temporaryHarnessHome: string | undefined;
 
@@ -97,6 +97,8 @@ function makeFakeBrowserEnv(
 
   return {
     bindings,
+    fakeWindow,
+    fakeDocument,
     fakeLocation,
     fakeContext,
     fakePage,
@@ -822,5 +824,168 @@ describe("native function call rejected by the server", () => {
     );
     expect(res.responseId).toBe("r1");
     expect(order).toEqual(["completion", "stop", "poll1", "poll2", "poll3"]);
+  });
+});
+
+describe("a tab whose sign-in is not ready", () => {
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  // Qwen capitalizes the code differently from one endpoint to another.
+  const unauthorized = (code = "Unauthorized") => json({ success: false, data: { code, details: code } });
+  const refreshed = () => json({ success: true, data: { access_token: "new-token", expires_at: Math.floor(Date.now() / 1000) + 900 } });
+  const reply = 'data: {"response.created":{"chat_id":"c","response_id":"r"}}\n\ndata: {"choices":[{"delta":{"role":"assistant","content":"done","phase":"answer","status":"finished"}}],"response_id":"r"}\n\n';
+  const account = ["qwen3.7-plus", "qwen4-max", "qwen3.7-max"].map((id) => ({ id, name: id, supportsThinking: true, supportsVision: false, supportsSearch: true }));
+  const guest = { data: [{ id: "qwen3.7-plus", name: "Qwen3.7-Plus" }] };
+  const params = { chatId: "c", parentId: "p0", model: "qwen4-max", content: "hi", thinking: "disabled" as const, autoSearch: false };
+
+  /** A tab that holds no token until `auths/refresh` hands one out. */
+  function signedInTab(fetchImpl: (url: string, token: string | null, init?: RequestInit) => Promise<Response> | Response) {
+    const seen: string[] = [];
+    const env = makeFakeBrowserEnv(async (url, init) => {
+      const u = String(url);
+      seen.push(u);
+      return fetchImpl(u, new Headers(init?.headers).get("authorization"), init);
+    });
+    const storage = new Map<string, string>();
+    env.fakeWindow.localStorage = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => void storage.set(k, v) };
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+    return { env, seen };
+  }
+
+  it("renews the token and asks again when a request comes back Unauthorized", async () => {
+    const tab = signedInTab((u, token) => {
+      if (u.includes("/auths/refresh")) return refreshed();
+      return token === "Bearer new-token" ? json({ success: true, data: [] }) : unauthorized("unauthorized");
+    });
+    const backend = new BrowserQwenBackend();
+    backend.authRetryDelayMs = 1;
+    await expect(backend.apiRequest("GET", "/api/v2/projects/")).resolves.toEqual([]);
+    expect(tab.seen.filter((u) => u.includes("/auths/refresh"))).toHaveLength(1);
+  });
+
+  it("does the same for a turn", async () => {
+    signedInTab((u, token) => {
+      if (u.includes("/auths/refresh")) return refreshed();
+      if (token !== "Bearer new-token") return unauthorized();
+      return new Response(reply, { status: 200, headers: { "content-type": "text/event-stream" } });
+    });
+    const backend = new BrowserQwenBackend();
+    backend.authRetryDelayMs = 1;
+    await expect(backend.streamTurn(params, {})).resolves.toMatchObject({ answer: "done" });
+  });
+
+  it("does not cache the model list Qwen gives a guest", async () => {
+    signedInTab((u) => (u.includes("/api/models") ? json(guest) : unauthorized()));
+    const backend = new BrowserQwenBackend();
+    backend.authRetryDelayMs = 1;
+    writeCachedModelsSync(account);
+    await backend.listModels(false);
+    await expect(backend.listModels(true)).rejects.toThrow(AuthRequiredError);
+    expect(readCachedModelsSync().models.map((m) => m.id)).toEqual(account.map((m) => m.id));
+  });
+
+  it("caches the list of a signed-in account", async () => {
+    signedInTab((u) => (u.includes("/api/models") ? json(guest) : json({ success: true, data: {} })));
+    await new BrowserQwenBackend().listModels(true);
+    expect(readCachedModelsSync().models.map((m) => m.id)).toEqual(["qwen3.7-plus"]);
+  });
+});
+
+describe("a request the page never answers", () => {
+  const params = { chatId: "c", parentId: "p0", model: "qwen4-max", content: "hi", thinking: "disabled" as const, autoSearch: false };
+  const never = () => new Promise<Response>(() => {});
+
+  /** A page on which Qwen's captcha appears once a request has been sent. */
+  function captchaOnRequest() {
+    let sent = false;
+    const env = makeFakeBrowserEnv(() => {
+      sent = true;
+      return never();
+    });
+    env.fakeDocument.querySelector = () => (sent ? ({ getBoundingClientRect: () => ({ width: 300, height: 200 }) } as never) : null);
+    vi.stubGlobal("getComputedStyle", () => ({ display: "block", visibility: "visible" }));
+    mockAcquireBrowser.mockResolvedValue(env.acquired);
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("fails a turn held by a captcha instead of waiting for ever", async () => {
+    captchaOnRequest();
+    const backend = new BrowserQwenBackend();
+    backend.stallCheckMs = 5;
+    await expect(backend.streamTurn(params, {})).rejects.toThrow(VerificationRequiredError);
+  });
+
+  it("fails a read held by a captcha", async () => {
+    captchaOnRequest();
+    const backend = new BrowserQwenBackend();
+    backend.requestDeadlineMs = 20;
+    await expect(backend.apiRequest("GET", "/api/v2/projects/")).rejects.toThrow(VerificationRequiredError);
+  });
+
+  it("gives up on a turn that stays silent", async () => {
+    mockAcquireBrowser.mockResolvedValue(makeFakeBrowserEnv(never).acquired);
+    const backend = new BrowserQwenBackend();
+    backend.stallCheckMs = 5;
+    backend.streamStallTimeoutMs = 20;
+    await expect(backend.streamTurn(params, {})).rejects.toThrow("sent nothing");
+  });
+});
+
+describe("a captcha in a window someone can see", () => {
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  const reply = () => new Response(
+    'data: {"response.created":{"chat_id":"c","response_id":"r"}}\n\ndata: {"choices":[{"delta":{"role":"assistant","content":"OK","phase":"answer","status":"finished"}}],"response_id":"r"}\n\n',
+    { status: 200, headers: { "content-type": "text/event-stream" } },
+  );
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** A window where the person answers the captcha a moment after a message is sent. */
+  function solvedByPerson(seen: string[] = []) {
+    let held = false;
+    const env = makeFakeBrowserEnv(async (url, init) => {
+      const u = String(url);
+      seen.push(`${init?.method ?? "GET"} ${u}`);
+      if (u.includes("/chat/completions?")) {
+        held = true;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        held = false;
+        return reply();
+      }
+      if (u.includes("/chats/new")) return json({ success: true, data: { id: "check-chat" } });
+      if (u.includes("/api/models")) return json({ data: [{ id: "qwen3.7-plus", name: "Qwen3.7-Plus" }] });
+      return json({ success: true, data: {} });
+    });
+    env.fakeDocument.querySelector = () => (held ? ({ getBoundingClientRect: () => ({ width: 300, height: 200 }) } as never) : null);
+    vi.stubGlobal("getComputedStyle", () => ({ display: "block", visibility: "visible" }));
+    mockAcquireBrowser.mockResolvedValue({ ...env.acquired, headless: false });
+    return seen;
+  }
+
+  it("waits for the person and says so once", async () => {
+    solvedByPerson();
+    const backend = new BrowserQwenBackend();
+    backend.stallCheckMs = 5;
+    const notices: string[] = [];
+    const turn = await backend.streamTurn(
+      { chatId: "c", parentId: "p0", model: "qwen3.7-plus", content: "hi", thinking: "disabled", autoSearch: false },
+      { onNotice: (text) => notices.push(text) },
+    );
+    expect(turn.answer).toBe("OK");
+    expect(notices).toEqual([expect.stringContaining("Complete it in the Chrome window")]);
+  });
+
+  it("sends one message at sign-in so there is a captcha to complete, then deletes the chat", async () => {
+    const seen = solvedByPerson();
+    const backend = new BrowserQwenBackend();
+    backend.stallCheckMs = 5;
+    const notices: string[] = [];
+    await backend.completePendingCheck(2_000, (text) => notices.push(text));
+    expect(notices).toHaveLength(1);
+    expect(seen.some((line) => line.startsWith("DELETE ") && line.includes("/api/v2/chats/check-chat"))).toBe(true);
   });
 });

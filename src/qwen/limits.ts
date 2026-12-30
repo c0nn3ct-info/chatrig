@@ -137,6 +137,8 @@ export function formatLimits(limits: QwenUsageLimits): string {
 // the bars stay current without extra Qwen requests.
 
 export interface LimitsCache {
+  /** When the sign-in was last found to be gone. */
+  signedOutAt?: number;
   fetchedAt: number;
   limits: QwenUsageLimits;
 }
@@ -150,6 +152,33 @@ export function saveLimitsCache(limits: QwenUsageLimits, now = Date.now(), accou
     const file = limitsCachePath(account);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, JSON.stringify({ fetchedAt: now, limits } satisfies LimitsCache), { mode: 0o600 });
+  } catch {
+    // the cache is best effort
+  }
+}
+
+/**
+ * Records that an account's sign-in no longer works, so its cached plan and limits are not taken for a signed-in
+ * account. The next successful limits reading (saveLimitsCache) clears it.
+ */
+export function markSignedOut(account?: string, now = Date.now()): void {
+  const cache = readLimitsCache(account) ?? { fetchedAt: 0, limits: { pools: [], errors: [] } };
+  try {
+    const file = limitsCachePath(account);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify({ ...cache, signedOutAt: now } satisfies LimitsCache), { mode: 0o600 });
+  } catch {
+    // the cache is best effort
+  }
+}
+
+/** Drops the signed-out mark once the service has answered as signed in. */
+export function clearSignedOut(account?: string): void {
+  const cache = readLimitsCache(account);
+  if (!cache?.signedOutAt) return;
+  const { signedOutAt: _gone, ...rest } = cache;
+  try {
+    fs.writeFileSync(limitsCachePath(account), JSON.stringify(rest satisfies LimitsCache), { mode: 0o600 });
   } catch {
     // the cache is best effort
   }
@@ -257,9 +286,12 @@ export function toT3Quota(limits: QwenUsageLimits, opts: {
       push({
         id: `pool:${pool.code}`,
         // T3 has no daily kind: pools that renew within two days count as "other".
-        kind: T3_POOL_KINDS[pool.code] ?? (pool.resetAt && pool.resetAt - now > 2 * 86_400_000 ? "monthly" : "other"),
+        kind: (pool.label === "30-day usage" ? "monthly" : T3_POOL_KINDS[pool.code]) ?? (pool.resetAt && pool.resetAt - now > 2 * 86_400_000 ? "monthly" : "other"),
         // ChatGPT and Claude percentage windows are pools of 100 and show no count.
-        label: pool.code.startsWith("chatgpt_") || (pool.code.startsWith("claude_") && pool.total === 100)
+        // The Free plan's ChatGPT window is 30 days long, so its pool's own label is the right one.
+        label: pool.label === "30-day usage"
+          ? pool.label
+          : pool.code.startsWith("chatgpt_") || (pool.code.startsWith("claude_") && pool.total === 100)
           ? T3_POOL_LABELS[pool.code] ?? pool.label
           : `${T3_POOL_LABELS[pool.code] ?? pool.label} ${shortCount(pool.balance)}/${shortCount(pool.total)}`,
         usedPercent: clampPercent(((pool.total - pool.balance) / pool.total) * 100),

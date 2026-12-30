@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,12 @@ import { accountHome, currentProvider, envValue } from "../config.js";
 
 const TOUCH_EVERY_MS = 15_000;
 const lastTouch = new Map<string, number>();
+const unrecorded = new AsyncLocalStorage<true>();
+
+/** Runs `fn` without counting its browser use: the helper daemon's own reads must not keep Chrome open. */
+export function withoutBrowserActivity<T>(fn: () => T): T {
+  return unrecorded.run(true, fn);
+}
 
 /** Per account: each account has its own Chrome. */
 export function browserActivityPath(account?: string): string {
@@ -16,6 +23,7 @@ export function browserActivityPath(account?: string): string {
 
 /** Marks the browser as in use. Cheap: writes at most every 15 seconds per process and account. */
 export function touchBrowserActivity(now = Date.now(), account?: string): void {
+  if (unrecorded.getStore()) return;
   const file = browserActivityPath(account);
   if (now - (lastTouch.get(file) ?? 0) < TOUCH_EVERY_MS) return;
   lastTouch.set(file, now);

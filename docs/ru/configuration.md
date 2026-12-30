@@ -14,7 +14,8 @@
 | `CHATRIG_HEADLESS` | `0` для Qwen на рабочем столе, иначе `1` | При значении `1` задачи выполняются без окна Chrome. Для ручного входа окно откроется на рабочем столе или на временном экране. |
 | `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Модель чата по умолчанию (Gemini Web выбирает её по тарифу аккаунта, см. [Gemini Web](./gemini.md#модели-и-рассуждения)) |
 | `CHATRIG_MCP_CONFIG` | | Список MCP-серверов (то же, что `--mcp-config`) |
-| `CHATRIG_QUOTA_PORT` | `8788` (Gemini Web: `8789`, ChatGPT: `8790`, Claude: `8791`) | Порт вспомогательного демона. `0` отключает демон |
+| `CHATRIG_QUOTA_PORT` | `8788` | Первый порт вспомогательных демонов: его занимает Qwen Web, следующие три достаются Gemini Web, ChatGPT и Claude. `0` отключает демоны |
+| `CHATRIG_PROXY_HOSTS` | нет | Дополнительные имена хоста через запятую, которые принимает прокси на loopback-адресе. Нужны для обратного прокси, передающего своё внешнее имя |
 | `CHATRIG_BROWSER_IDLE_MINUTES` | `10` (Gemini Web, ChatGPT и Claude: `60`) | Через сколько минут простоя закрывать Chrome. `0` оставляет его открытым |
 | `CHATRIG_T3_STATE_DB` | `~/.t3/userdata/statev2.sqlite` | База состояния T3 Code, из которой chatrig узнаёт об удалённых тредах ([T3 Code](./t3-code.md#сессии)) |
 | `CHATRIG_TRACE_PROMPTS` | `0` | Записывать текст запросов в журнал ACP |

@@ -60,6 +60,8 @@
 
 С Gemini Web, ChatGPT и Claude chatrig работает иначе: вставляет запрос в поле сообщения, отправляет его со страницы и читает ответ из сетевого трафика, а сам запрос собирает страница ([Gemini Web](./docs/ru/gemini.md), [ChatGPT](./docs/ru/chatgpt.md), [Claude](./docs/ru/claude-web.md)). Про Chrome, сохранённую сессию и режим без окна рассказывает страница [Браузер и сессия](./docs/ru/browser.md).
 
+В зависимости от аккаунта Gemini Web передаёт ответы через `processSession` или `executeGraphqlStream`. Chatrig определяет тип потока автоматически.
+
 ## Установка
 
 ### Что понадобится
@@ -176,7 +178,7 @@ curl $OPENAI_BASE_URL/models
 | `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | С какой модели начинать новые беседы |
 | `CHATRIG_HEADLESS` | `0` для Qwen на рабочем столе, иначе `1` | Запускать задачи без окна Chrome. Для ручного входа нужен экран. |
 | `CHATRIG_BROWSER_IDLE_MINUTES` | `10` для Qwen, `60` для остальных | Через сколько минут простоя закрывать Chrome. При `0` браузер остаётся открытым. |
-| `CHATRIG_QUOTA_PORT` | `8788` для Qwen, `8789` для Gemini, `8790` для ChatGPT, `8791` для Claude | Порт вспомогательного демона. Значение `0` отключает демон. |
+| `CHATRIG_QUOTA_PORT` | `8788` для Qwen, `8789` для Gemini, `8790` для ChatGPT, `8791` для Claude | Первый порт вспомогательных демонов: его занимает Qwen, следующие три достаются Gemini, ChatGPT и Claude. Значение `0` отключает демоны. |
 | `CHATRIG_HOME` | `~/.chatrig` | Каталог профилей, сессий и журналов. Профили Gemini, ChatGPT и Claude находятся в подкаталоге `providers/`. |
 
 Инструкции проекта chatrig читает из `AGENTS.md` (и `QWEN.md`). Собственные команды и навыки он ищет в `.chatrig/` или `.agents/` внутри проекта, а также в `~/.config/chatrig/` и `~/.agents/`. Подробнее на странице [Инструменты и разрешения](./docs/ru/tools-and-permissions.md).

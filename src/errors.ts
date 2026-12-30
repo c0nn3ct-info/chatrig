@@ -43,6 +43,15 @@ export class QwenApiError extends HarnessError {
   }
 }
 
+/** Marks an error the service reported for a reply it had started. */
+export function replyFailed<T extends Error>(err: T): T {
+  return Object.assign(err, { replyFailed: true });
+}
+
+export function isReplyFailed(err: unknown): boolean {
+  return err instanceof Error && (err as { replyFailed?: boolean }).replyFailed === true;
+}
+
 /**
  * Qwen Web reports a busy model as `quota_limit` ("The service is currently
  * experiencing high demand"). It is transient: the same request usually

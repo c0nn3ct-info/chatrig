@@ -66,7 +66,8 @@ export async function status(service: HarnessProvider | undefined, opts: StatusO
   const rows = [];
   for (const one of service ? [service] : SERVICES) rows.push(await inService(one, () => inspect(opts)));
   const missing = rows[0].login === "remote" ? missingDisplayTools() : [];
-  if (opts.check && rows.some((row) => !["authenticated", "mock"].includes(row.auth))) process.exitCode = 1;
+  // A web app the harness cannot drive fails the check as a missing sign-in does.
+  if (opts.check && rows.some((row) => !["authenticated", "mock"].includes(row.auth) || row.ui?.missing.length)) process.exitCode = 1;
   if (opts.json) {
     console.log(JSON.stringify({ services: rows, missingLoginTools: missing }, null, 2));
     return;

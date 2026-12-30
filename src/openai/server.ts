@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { extractToolCalls, ToolStreamFilter } from "../agent/tool-parser.js";
-import { getDefaultModelId, serviceOfModel, SERVICES, type HarnessProvider, type ThinkingSetting } from "../config.js";
+import { getDefaultModelId, serviceOfModel, SERVICES, type HarnessProvider, type ThinkingSetting, envValue } from "../config.js";
 import { AuthRequiredError, VerificationRequiredError } from "../errors.js";
 import { asCompletionFile, type QwenBackend, type QwenCompletionFile } from "../qwen/protocol.js";
 import { deleteChat } from "../qwen/workspace-api.js";
@@ -81,6 +81,44 @@ interface OpenAiMessage {
     function?: { name?: string; arguments?: string };
   }>;
 }
+
+const isObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/** What is wrong with a request body, if anything: the code below reads these fields without looking. */
+function bodyError(body: unknown): string | undefined {
+  if (!isObject(body)) return "The request body must be a JSON object.";
+  const { messages } = body;
+  if (!Array.isArray(messages) || messages.length === 0) return "'messages' must be a non-empty array.";
+  for (const [i, message] of messages.entries()) {
+    if (!isObject(message) || typeof message.role !== "string") return `'messages[${i}]' must be an object with a string 'role'.`;
+    const calls = message.tool_calls;
+    if (calls != null && !(Array.isArray(calls) && calls.every(isObject))) return `'messages[${i}].tool_calls' must be an array of objects.`;
+  }
+  return undefined;
+}
+
+/** "localhost" and the loopback addresses, as a URL or a Host header spells them. */
+function isLoopbackName(name: string): boolean {
+  const host = name.toLowerCase().replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^(::ffff:)?127(\.\d{1,3}){3}$/.test(host);
+}
+
+/**
+ * Whether an Origin may be a page of another site. A web page sends http(s), or "null" from a sandboxed frame, which
+ * any site can make. Desktop apps and browser extensions send schemes of their own, which no site can claim.
+ */
+function isForeignPage(origin: string): boolean {
+  if (origin === "null") return true;
+  try {
+    const url = new URL(origin);
+    return (url.protocol === "http:" || url.protocol === "https:") && !isLoopbackName(url.hostname);
+  } catch {
+    return true;
+  }
+}
+
+/** A host as it goes into a URL: IPv6 addresses take brackets. */
+const urlHost = (host: string) => (host.includes(":") ? `[${host}]` : host);
 
 function extractMessageText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -216,6 +254,8 @@ export class OpenAiProxyServer {
   private readonly defaultModel: string;
   private readonly keepChats: boolean;
   private server: http.Server | null = null;
+  /** Whether only this machine can connect: the Host header is checked then. */
+  private loopback = false;
 
   constructor(opts: OpenAiServerOptions) {
     this.backend = opts.backend;
@@ -259,12 +299,16 @@ export class OpenAiProxyServer {
       return {
         host: this.host,
         port: addr.port,
-        baseUrl: `http://${this.host}:${addr.port}/v1`,
+        baseUrl: `http://${urlHost(this.host)}:${addr.port}/v1`,
       };
     }
 
     const server = http.createServer((req, res) => {
-      void this.handleRequest(req, res);
+      // A request that fails must not end the process: other clients are being served.
+      this.handleRequest(req, res).catch((err: unknown) => {
+        if (res.headersSent) res.destroy();
+        else sendJson(res, 500, { error: { message: (err as Error).message, type: "server_error" } });
+      });
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -277,10 +321,11 @@ export class OpenAiProxyServer {
 
     this.server = server;
     const addr = server.address() as AddressInfo;
+    this.loopback = isLoopbackName(addr.address);
     return {
       host: this.host,
       port: addr.port,
-      baseUrl: `http://${this.host}:${addr.port}/v1`,
+      baseUrl: `http://${urlHost(this.host)}:${addr.port}/v1`,
     };
   }
 
@@ -291,8 +336,36 @@ export class OpenAiProxyServer {
     await new Promise<void>((resolve) => s.close(() => resolve()));
   }
 
+  /**
+   * Why a request is refused, if it is: the proxy has no key, so a web page must not reach it. A page on another
+   * site sends its Origin. A DNS name rebound to this machine reads replies as same-origin, but names itself in Host.
+   */
+  private refusal(req: http.IncomingMessage): string | undefined {
+    const { origin, host } = req.headers;
+    if (origin !== undefined && isForeignPage(origin)) return "Requests from web pages of other sites are not allowed.";
+    if (host === undefined || !this.loopback) return undefined;
+    const name = host.replace(/:\d*$/, "");
+    // The name given to --host counts too: a machine name may resolve to loopback. Docker's name for the host
+    // is how a container reaches this machine, and no site can take it.
+    // CHATRIG_PROXY_HOSTS names the public hosts of a reverse proxy that forwards its own name.
+    const allowed = [urlHost(this.host), "host.docker.internal", ...(envValue("CHATRIG_PROXY_HOSTS")?.split(",") ?? [])];
+    if (isLoopbackName(name) || allowed.some((n) => n.trim().toLowerCase() === name.toLowerCase())) return undefined;
+    return "This proxy listens on a loopback address: call it by a loopback name, e.g. localhost.";
+  }
+
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? "/", `http://${this.host}`);
+    const refused = this.refusal(req);
+    if (refused) {
+      sendJson(res, 403, { error: { message: refused, type: "invalid_request_error" } });
+      return;
+    }
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      sendJson(res, 400, { error: { message: "Invalid request path.", type: "invalid_request_error" } });
+      return;
+    }
 
     if (req.method === "GET" && url.pathname === "/health") {
       sendJson(res, 200, { ok: true, backend: this.backend.kind });
@@ -342,6 +415,12 @@ export class OpenAiProxyServer {
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> {
+    // Watched from the start: once the client has gone, "close" does not come again.
+    const ac = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) ac.abort();
+    });
+
     let body: Record<string, unknown>;
     try {
       const raw = await readRequestBody(req);
@@ -353,13 +432,12 @@ export class OpenAiProxyServer {
       return;
     }
 
-    const messages = Array.isArray(body.messages) ? (body.messages as OpenAiMessage[]) : null;
-    if (!messages || messages.length === 0) {
-      sendJson(res, 400, {
-        error: { message: "'messages' must be a non-empty array.", type: "invalid_request_error" },
-      });
+    const invalid = bodyError(body);
+    if (invalid) {
+      sendJson(res, 400, { error: { message: invalid, type: "invalid_request_error" } });
       return;
     }
+    const messages = body.messages as OpenAiMessage[];
 
     const model =
       typeof body.model === "string" && body.model.trim()
@@ -372,12 +450,6 @@ export class OpenAiProxyServer {
 
     const completionId = `chatcmpl-${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
     const created = Math.floor(Date.now() / 1000);
-    const ac = new AbortController();
-    req.on("close", () => {
-      if (!res.writableEnded) {
-        ac.abort();
-      }
-    });
 
     const backend = this.serviceBackend(serviceOfModel(model));
     if (!backend) {
@@ -396,6 +468,7 @@ export class OpenAiProxyServer {
         sendJson(res, 400, { error: { message: `Image: ${(err as Error).message}`, type: "invalid_request_error" } });
         return;
       }
+      if (ac.signal.aborted) return;
 
       if (stream) {
         res.writeHead(200, {
@@ -451,6 +524,7 @@ export class OpenAiProxyServer {
           ac.signal,
         );
         landed = result.chatId || landed;
+        if (ac.signal.aborted) return;
 
         if (filter) {
           const rest = filter.flush();
@@ -508,6 +582,7 @@ export class OpenAiProxyServer {
         ac.signal,
       );
       landed = result.chatId || landed;
+      if (ac.signal.aborted) return;
 
       let visibleContent = result.answer;
       const parsedCalls =
@@ -561,6 +636,7 @@ export class OpenAiProxyServer {
           : undefined,
       });
     } catch (err) {
+      if (ac.signal.aborted) return;
       const status =
         err instanceof AuthRequiredError
           ? 401

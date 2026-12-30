@@ -48,6 +48,8 @@ export interface ChatGptReply {
   responseId?: string;
   /** The reply text (final-channel assistant messages), without citation markers. */
   text: string;
+  /** The part of `text` that is safe to stream: up to the first citation whose link has not arrived. */
+  settledText: string;
   /** Thought summaries, in order. */
   thoughts: string[];
   /** Asset pointers of generated images ("sediment://file_...", "file-service://file-..."). */
@@ -170,6 +172,8 @@ export function cleanReplyText(text: string, references?: unknown): string {
   // Markers without a reference: an entity keeps its name, anything else goes.
   out = out.replace(/\uE200entity\uE202\[\s*"[^"]*"\s*,\s*"([^"]*)"[^\uE201]*\uE201/g, "$1");
   out = out.replace(/\uE200[^\uE201]*\uE201/g, "");
+  // A marker still arriving.
+  out = out.replace(/\uE200[^\uE200\uE201\n]*$/, "");
   out = out.replace(/[\uE200-\uE206]/g, "");
   // The model wraps literal markup (tags the page would otherwise read) in <escape>; the page shows what is inside.
   out = out.replace(/<\/?escape>/g, "").replace(/<\/?e(?:s(?:c(?:a(?:p(?:e)?)?)?)?)?$/, "");
@@ -189,6 +193,14 @@ export function cleanReplyText(text: string, references?: unknown): string {
       })
       .replace(/\n{3,}/g, "\n\n"));
   return out.replace(/\?utm_source=chatgpt\.com\)/g, ")").replace(/[?&]utm_source=chatgpt\.com/g, "");
+}
+
+/** Where the first web citation without a link yet starts, or -1. */
+function unlinkedCitation(raw: string, references: unknown): number {
+  for (const m of raw.matchAll(/\uE200cite\uE202[^\uE200\uE201]*\uE201/g)) {
+    if (!cleanReplyText(m[0], references)) return m.index;
+  }
+  return -1;
 }
 
 /** Runs `fn` on the text outside fenced code blocks (a fence still open at the end counts as code). */
@@ -293,6 +305,7 @@ export class ChatGptReplyStream {
   private limitNotice?: string;
   private asyncPending = false;
   private complete = false;
+  private ended = false;
 
   /** Feeds a chunk of the response body; returns whether anything changed. */
   push(chunk: string): boolean {
@@ -312,6 +325,7 @@ export class ChatGptReplyStream {
   end(): void {
     if (this.buffer.trim()) this.event(this.buffer);
     this.buffer = "";
+    this.ended = true;
   }
 
   private event(block: string): boolean {
@@ -436,9 +450,12 @@ export class ChatGptReplyStream {
   reply(): ChatGptReply {
     const messages = this.turnMessages();
     let text = "";
+    let settledText = "";
+    let held = false;
     const thoughts: string[] = [];
     const images: string[] = [];
     let responseId: string | undefined;
+    let thinkingId: string | undefined;
     let model: string | undefined;
     let pendingAsync = this.asyncPending;
     const nativeTools: string[] = [];
@@ -452,7 +469,12 @@ export class ChatGptReplyStream {
       model = modelOf(message) ?? model;
       const content = message.content;
       const type = content?.content_type;
-      if (message.author?.role === "assistant" && message.id) responseId = message.id;
+      // History names a reply by the turn's last message, and may not keep a thinking block still open: one counts
+      // only while there is nothing else.
+      if (message.id && (message.author?.role === "assistant" || message.author?.role === "tool")) {
+        if (type === "thoughts") thinkingId = message.id;
+        else responseId = message.id;
+      }
       if (type === "thoughts") {
         for (const t of content?.thoughts ?? []) {
           const line = [t.summary, t.content].filter((s) => typeof s === "string" && s.trim()).join(": ");
@@ -469,15 +491,23 @@ export class ChatGptReplyStream {
         pendingAsync = true;
       }
       if (isReplyMessage(message)) {
-        const part = cleanReplyText(contentText(content), md.content_references);
+        const raw = contentText(content);
+        const part = cleanReplyText(raw, md.content_references);
         if (part) text = text ? `${text}\n\n${part}` : part;
+        if (held) continue;
+        const streaming = !this.complete && !this.ended && message.status === "in_progress";
+        const at = streaming ? unlinkedCitation(raw, md.content_references) : -1;
+        held = at >= 0;
+        const settled = held ? cleanReplyText(raw.slice(0, at), md.content_references) : part;
+        if (settled) settledText = settledText ? `${settledText}\n\n${settled}` : settled;
       }
     }
     return {
       conversationId: this.conversationId,
       inputMessageId: this.inputMessageId,
-      responseId,
+      responseId: responseId ?? thinkingId,
       text,
+      settledText,
       thoughts,
       images,
       model,

@@ -227,6 +227,7 @@ async function projectsTool(
     }
     case "delete": {
       const id = resolveProjectId(args.project_id, context);
+      if (id === context?.projectId) return { ok: false, output: "Refusing to delete the project this session works in." };
       await api.deleteProject(backend, id, signal);
       return { ok: true, output: `Deleted project ${id}. Its chats were kept.` };
     }

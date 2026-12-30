@@ -48,6 +48,8 @@ export interface ClaudeReply {
   error?: string;
   /** Error type (`rate_limit_error`, `overloaded_error`, ...). */
   errorType?: string;
+  /** The error came as an `error` event, which leaves the reply unfinished (not as the message limit of a whole one). */
+  failed: boolean;
   /** Warning notice when approaching a usage limit. */
   limitNotice?: string;
   /** Raw `message_limit` payload for updating the account's limits cache. */
@@ -75,7 +77,64 @@ interface ContentBlockState {
 }
 
 const SEARCH_TOOLS = new Set(["web_search", "web_fetch", "brave_search", "google_search"]);
-const WIGGLE_OUTPUT_PATH = /\/mnt\/user-data\/outputs\/[^\s"'`<>|]+/g;
+const OUTPUT_DIR = "/mnt/user-data/outputs/";
+
+/** The path starting at `at` of a text: up to the quote or bracket that opened it, else up to the next space. */
+function pathAt(text: string, at: number): string {
+  const line = text.slice(at).split(/[\r\n]/, 1)[0];
+  const scheme = /(?:computer|sandbox|file):(?:\/\/)?$/i.exec(text.slice(Math.max(0, at - 12), at))?.[0] ?? "";
+  const before = at - scheme.length - 1;
+  const opener = text[before] ?? "";
+  if (opener === "(" && text[before - 1] === "]") {
+    // A Markdown link runs to its closing bracket; encoded spaces are read back.
+    let depth = 0;
+    for (let i = 0; i < line.length; i++) {
+      if (line[i] === "(") depth++;
+      else if (line[i] === ")" && depth-- === 0) {
+        const target = line.slice(0, i).replace(/\s+"[^"]*"$/, "");
+        try {
+          return decodeURIComponent(target);
+        } catch {
+          return target;
+        }
+      }
+    }
+  }
+  const closer = opener === "<" ? ">" : /["'`]/.test(opener) ? opener : "";
+  const close = closer ? line.indexOf(closer) : -1;
+  // "\n" written out is JSON's line break inside a string, not part of a name.
+  if (close > 0) return line.slice(0, close).split(/\\[nrt]/)[0].replace(/\\+$/, "");
+  let path = /^(?:\\ |(?!\\[nrt])[^\s"'`<>|])*/.exec(line)![0].replace(/\\ /g, " ");
+  // The sentence's own punctuation, and a bracket the path did not open.
+  const unopened = () => {
+    const last = path.at(-1) ?? "";
+    const open = ({ ")": "(", "]": "[", "}": "{" } as Record<string, string>)[last];
+    return Boolean(open) && path.split(open).length < path.split(last).length;
+  };
+  while (/[.,;:!?*\\]$/.test(path) || unopened()) path = path.slice(0, -1);
+  return path;
+}
+
+/** The output files a text, or a tool's input or result, names. */
+export function claudeOutputPaths(value: unknown, key = ""): string[] {
+  if (Array.isArray(value)) return value.flatMap((v) => claudeOutputPaths(v, key));
+  if (isObj(value)) return Object.entries(value).flatMap(([k, v]) => claudeOutputPaths(v, k));
+  if (typeof value !== "string") return [];
+  // A field that names a path holds it whole, spaces and all.
+  const whole = value.trim();
+  if (/path/i.test(key) && whole.startsWith(OUTPUT_DIR) && !/[\r\n]/.test(whole)) return [whole];
+  const out: string[] = [];
+  for (let at = value.indexOf(OUTPUT_DIR); at >= 0; at = value.indexOf(OUTPUT_DIR, at + OUTPUT_DIR.length)) {
+    const path = pathAt(value, at);
+    if (path.length > OUTPUT_DIR.length) out.push(path);
+  }
+  return out;
+}
+
+/** Each file once, without a name read only up to its first space when it was also read whole. */
+export function wholePaths(paths: string[]): string[] {
+  return [...new Set(paths)].filter((p) => /\.[A-Za-z0-9]{1,8}$/.test(p) || !paths.some((q) => q.startsWith(`${p} `)));
+}
 
 function cleanCitationUrl(raw: string): string {
   return raw.trim().replace(/[?&]utm_source=claude\.ai\b/g, "");
@@ -117,6 +176,7 @@ export class ClaudeReplyStream {
   private stopReason?: string;
   private error?: string;
   private errorType?: string;
+  private failed = false;
   private limitNotice?: string;
   private messageLimit?: Json;
   private legacyText = "";
@@ -297,6 +357,7 @@ export class ClaudeReplyStream {
         const err = isObj(payload.error) ? payload.error : payload;
         this.errorType = typeof err.type === "string" ? err.type : "error";
         this.error = String(err.message ?? payload.message ?? "Claude reported a stream error.");
+        this.failed = true;
         return true;
       }
 
@@ -315,10 +376,6 @@ export class ClaudeReplyStream {
     const artifacts: ClaudeArtifact[] = [];
     const wiggleFiles: string[] = [];
     const nativeTools: string[] = [];
-
-    const addFile = (p: string) => {
-      if (p && !wiggleFiles.includes(p)) wiggleFiles.push(p);
-    };
 
     for (const block of ordered) {
       for (const c of block.citations) {
@@ -360,19 +417,12 @@ export class ClaudeReplyStream {
               content: parsed.content,
             });
           }
-          const rawJson = JSON.stringify(parsed);
-          for (const m of rawJson.matchAll(WIGGLE_OUTPUT_PATH)) addFile(m[0]);
-          if (typeof parsed.path === "string" && parsed.path.startsWith("/mnt/user-data/outputs/")) {
-            addFile(parsed.path);
-          }
+          wiggleFiles.push(...claudeOutputPaths(parsed));
         }
         continue;
       }
       if (block.type === "tool_result" && block.toolResultContent !== undefined) {
-        const raw = typeof block.toolResultContent === "string"
-          ? block.toolResultContent
-          : JSON.stringify(block.toolResultContent);
-        for (const m of raw.matchAll(WIGGLE_OUTPUT_PATH)) addFile(m[0]);
+        wiggleFiles.push(...claudeOutputPaths(block.toolResultContent));
       }
     }
 
@@ -380,7 +430,7 @@ export class ClaudeReplyStream {
     for (const inline of extractInlineArtifacts(text)) {
       if (!artifacts.some((a) => a.id === inline.id)) artifacts.push(inline);
     }
-    for (const m of text.matchAll(WIGGLE_OUTPUT_PATH)) addFile(m[0]);
+    wiggleFiles.push(...claudeOutputPaths(text));
 
     return {
       inputMessageId: this.inputMessageId,
@@ -390,11 +440,12 @@ export class ClaudeReplyStream {
       thoughts,
       citations,
       artifacts,
-      wiggleFiles,
+      wiggleFiles: wholePaths(wiggleFiles),
       model: this.model,
       stopReason: this.stopReason,
       error: this.error,
       errorType: this.errorType,
+      failed: this.failed,
       limitNotice: this.limitNotice,
       messageLimit: this.messageLimit,
       nativeTools,

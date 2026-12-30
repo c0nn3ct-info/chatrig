@@ -118,14 +118,18 @@ function cookieHeader(cookies: SessionCookie[], url: string, now = Date.now()): 
     .join("; ");
 }
 
-export function jwtExpiry(token: string): number | undefined {
+function jwtTime(token: string, claim: "exp" | "iat"): number | undefined {
   try {
-    const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { exp?: unknown };
-    return typeof payload.exp === "number" ? payload.exp * 1000 : undefined;
+    const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<string, unknown>;
+    const value = payload[claim];
+    return typeof value === "number" ? value * 1000 : undefined;
   } catch {
     return undefined;
   }
 }
+
+export const jwtExpiry = (token: string): number | undefined => jwtTime(token, "exp");
+export const jwtIssuedAt = (token: string): number | undefined => jwtTime(token, "iat");
 
 const timezoneHeader = () => new Date().toString().replace(/\s*\(.+\)$/, "");
 
@@ -169,10 +173,10 @@ export class DirectQwenClient {
   }
 
   /** A valid access token, renewed with the saved refresh_token cookie when needed. */
-  async token(signal?: AbortSignal): Promise<string> {
+  async token(signal?: AbortSignal, opts?: { renew?: boolean }): Promise<string> {
     const fresh = readSessionSnapshot(this.account);
     if (fresh) this.snap = fresh;
-    if (this.snap.token && (this.snap.tokenExpiresAt ?? 0) - Date.now() > 180_000) return this.snap.token;
+    if (!opts?.renew && this.snap.token && (this.snap.tokenExpiresAt ?? 0) - Date.now() > 180_000) return this.snap.token;
     const url = `${AUTH_ORIGIN}/api/v2/auths/refresh`;
     const res = await fetchWithRetry(this.fetchImpl, url, {
       headers: {
@@ -205,8 +209,8 @@ export class DirectQwenClient {
   }
 
   /** Account services (limits, plan, billing): the token is all they need. */
-  async accountServiceRequests(requests: AccountServiceRequest[], signal?: AbortSignal): Promise<AccountServiceResult[]> {
-    const token = await this.token(signal);
+  async accountServiceRequests(requests: AccountServiceRequest[], signal?: AbortSignal, renew = false): Promise<AccountServiceResult[]> {
+    const token = await this.token(signal, { renew });
     const base = {
       biz_id: "ai_qwen", chat_client: "h5", device: "pc", fr: "pc", pr: "qwen-i18n",
       la: "en-US", tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", wv: QWEN_WEB_CLIENT_VERSION,
@@ -233,7 +237,14 @@ export class DirectQwenClient {
         return { name, error: (err as Error).message };
       }
     }));
-    if (results.every((r) => r.unauthorized)) throw new DirectUnavailableError("Qwen account services refused the saved session.");
+    if (results.every((r) => r.unauthorized)) {
+      // Qwen may revoke an access token long before it expires: renew it once.
+      if (!renew) {
+        const renewed = await this.accountServiceRequests(requests, signal, true).catch(() => undefined);
+        if (renewed) return renewed;
+      }
+      throw new DirectUnavailableError("Qwen account services refused the saved session.");
+    }
     return results.map(({ unauthorized: _u, ...r }) => r);
   }
 

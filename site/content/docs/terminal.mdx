@@ -27,7 +27,7 @@ Use the same account name for your tasks. Omit `--account work` to use the defau
 | `chatrig status claude --offline` | Reads local files only. Use it to find the profile path and check for missing login tools. |
 | `chatrig status claude --check` | Starts Chrome if needed and asks the service whether you are signed in. |
 
-For a script that requires Claude, run `chatrig status claude --check --json`. The command exits with code 1 if any selected service cannot confirm sign-in. Gemini guest access also returns code 1. Choose either `--check` or `--offline`.
+For a script that requires Claude, run `chatrig status claude --check --json`. The command exits with code 1 if any selected service cannot confirm sign-in. Gemini guest access also returns code 1, and so does a web app in which chatrig cannot find the parts it needs (listed in `ui`). Choose either `--check` or `--offline`.
 
 The JSON object contains one entry per service in `services`. Inspect `auth` for the result. Only `authenticated` confirms a live session. With Chrome closed, `saved` means there is evidence of an earlier sign-in and `unknown` means none was found. A live check can also return `guest` or `unconfirmed`. Each entry includes `profile`, `chrome`, `login` and a model count in `models.count`. The top-level `missingLoginTools` lists missing programs for remote sign-in.
 

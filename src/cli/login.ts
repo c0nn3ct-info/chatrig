@@ -15,6 +15,7 @@ import { viewerSocket, withRemoteDisplay, type RemoteDisplay } from "../browser/
 import { backendInScope } from "../backends.js";
 import { GeminiBackend } from "../gemini/backend.js";
 import { BrowserQwenBackend } from "../qwen/browser-backend.js";
+import { pasteFromTerminal } from "./login-paste.js";
 import { askTerminal } from "./terminal.js";
 import { readLimitsCache } from "../qwen/limits.js";
 
@@ -104,6 +105,8 @@ async function waitForQwen(backend: BrowserQwenBackend, timeoutMs: number): Prom
   while (Date.now() < end) {
     if ((await backend.checkAuthStatus({ createTabIfMissing: false })).authenticated) {
       await backend.listModels(true).catch(() => {});
+      await backend.completePendingCheck(Math.max(end - Date.now(), 60_000), (text) => console.error(text))
+        .catch((err: Error) => console.error(`Signed in, but a test message failed: ${err.message}`));
       return true;
     }
     await delay(Math.min(2000, end - Date.now()));
@@ -121,13 +124,14 @@ async function signIn(opts: LoginOptions, timeoutMs: number): Promise<boolean> {
       if (!email || !password) throw new Error("The email and password files must both be non-empty.");
       const codeFile = opts.codeFile;
       await backend.signInWithPassword({ email, password, code: codeFile ? () => read(codeFile) : undefined });
+      await backend.getUsageLimits().catch(() => {});
       return true;
     }
     await backend.openLoginWindow();
     const signedIn = backend instanceof BrowserQwenBackend
       ? await waitForQwen(backend, timeoutMs) : await backend.waitForSignIn(timeoutMs);
-    // The other web chats cache limits on login. Gemini needs that marker too.
-    if (signedIn && backend instanceof GeminiBackend) await backend.getUsageLimits().catch(() => {});
+    // A fresh limits reading records the account as signed in (again); Qwen Web's saved session does that itself.
+    if (signedIn && !(backend instanceof BrowserQwenBackend)) await backend.getUsageLimits?.().catch(() => {});
     return signedIn;
   } finally {
     await backend.close();
@@ -200,6 +204,11 @@ export async function login(service: HarnessProvider | undefined, opts: LoginOpt
   const tunnel = /^([0-9a-f]{32}):(\d{1,5})$/.exec(process.env.CHATRIG_LOGIN_TUNNEL ?? "");
   await withRemoteDisplay(tunnel?.[1] ?? randomBytes(16).toString("hex"), async (display) => {
     showViewer(display, tunnel ? Number(tunnel[2]) : undefined);
-    await run(display);
+    const release = pasteFromTerminal(display.press);
+    try {
+      await run(display);
+    } finally {
+      release();
+    }
   });
 }

@@ -29,8 +29,18 @@ export function accountFailoverEnabled(): boolean {
 export function signedInAccounts(): string[] {
   // Gemini Web and ChatGPT keep no browserless session; their usage windows are only
   // readable (and cached) while the account is signed in.
-  if (currentProvider() !== "qwen") return listAccounts().filter((account) => Boolean(readLimitsCache(account)));
-  return listAccounts().filter((account) => readSessionSnapshot(account)?.cookies.some((c) => c.name === "refresh_token"));
+  if (currentProvider() !== "qwen") {
+    return listAccounts().filter((account) => {
+      const cache = readLimitsCache(account);
+      return Boolean(cache) && !cache!.signedOutAt;
+    });
+  }
+  return listAccounts().filter((account) => {
+    const snap = readSessionSnapshot(account);
+    // A session saved after the sign-out was seen is a new sign-in.
+    const signedOutAt = readLimitsCache(account)?.signedOutAt ?? 0;
+    return Boolean(snap?.cookies.some((c) => c.name === "refresh_token")) && snap!.savedAt > signedOutAt;
+  });
 }
 
 /** Signed-in accounts of a service, whichever service is in hand. */
@@ -50,6 +60,8 @@ export function startingModel(preferred: string): string {
 }
 
 const LIMITS_TRUSTED_MS = 30 * 60_000;
+/** Qwen Web pools that only its extra features spend: an empty one does not stop a text turn. */
+const FEATURE_POOLS = new Set(["video_generation", "image_generation", "task_assistant"]);
 
 /**
  * Whether an account's cached limits say it cannot serve `model` right now: the
@@ -62,6 +74,7 @@ export function knownExhausted(account: string, model: string, now = Date.now())
   if (currentProvider() === "claude") return Boolean(claudeLimitReached(cache.limits, model, now));
   const id = model.toLowerCase().replace(/[^a-z0-9]/g, "");
   for (const pool of cache.limits.pools) {
+    if (FEATURE_POOLS.has(pool.code)) continue;
     if (pool.total > 0 && pool.balance <= 0 && (!pool.resetAt || pool.resetAt > now)) return true;
     for (const m of pool.perModel) {
       const code = m.model.toLowerCase().replace(/[^a-z0-9]/g, "");

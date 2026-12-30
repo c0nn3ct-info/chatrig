@@ -55,6 +55,7 @@ export async function putObjectWithSts(
   credentials: OssStsCredentials,
   data: Buffer,
   contentType: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const { authorization, date, url } = buildOssV1Authorization({
     method: "PUT",
@@ -71,17 +72,20 @@ export async function putObjectWithSts(
 
   let lastError: Error | null = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    signal?.throwIfAborted();
     try {
+      const timeout = AbortSignal.timeout(120_000);
       const res = await fetch(url, {
         method: "PUT",
         headers,
         body: new Uint8Array(data),
-        signal: AbortSignal.timeout(120_000),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       if (res.ok) return;
       const text = await res.text().catch(() => "");
       throw new Error(`OSS upload failed: HTTP ${res.status} ${text.slice(0, 400)}`);
     } catch (err) {
+      signal?.throwIfAborted();
       lastError = err as Error;
       // HTTP-level failures are deterministic; only retry network/connect errors.
       if (lastError.message.startsWith("OSS upload failed: HTTP")) throw lastError;

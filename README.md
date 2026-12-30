@@ -60,6 +60,8 @@ Start a [terminal chat](./docs/terminal.md), compare several models on the same 
 
 Gemini Web, ChatGPT and Claude work differently: chatrig puts the prompt into the page's composer, sends it from the page and reads the reply from the network, so the page builds each request itself ([Gemini Web](./docs/gemini.md), [ChatGPT](./docs/chatgpt.md), [Claude](./docs/claude-web.md)). For Chrome, the saved session and headless mode, see [Browser and session](./docs/browser.md).
 
+Gemini Web can use either `processSession` or `executeGraphqlStream` for replies, depending on the account. Chatrig detects the stream automatically.
+
 ## Install
 
 ### Requirements
@@ -172,7 +174,7 @@ See [Configuration](./docs/configuration.md) for the full list of environment va
 | `CHATRIG_DEFAULT_MODEL` | `qwen3.7-plus` | Preferred model for new sessions |
 | `CHATRIG_HEADLESS` | `0` for Qwen on a desktop, `1` otherwise | Set to `1` to run tasks without a Chrome window. Interactive sign-in still needs a screen. |
 | `CHATRIG_BROWSER_IDLE_MINUTES` | `10` for Qwen, `60` otherwise | Minutes before idle Chrome closes. Set to `0` to keep Chrome open. |
-| `CHATRIG_QUOTA_PORT` | `8788` for Qwen, `8789` for Gemini, `8790` for ChatGPT, `8791` for Claude | Helper daemon port. Set to `0` to disable the daemon. |
+| `CHATRIG_QUOTA_PORT` | `8788` for Qwen, `8789` for Gemini, `8790` for ChatGPT, `8791` for Claude | First helper daemon port: Qwen takes it, Gemini, ChatGPT and Claude the next three. Set to `0` to disable the daemons. |
 | `CHATRIG_HOME` | `~/.chatrig` | Data directory for profiles, sessions and logs. Gemini, ChatGPT and Claude store their profiles under `providers/`. |
 
 Project instructions come from `AGENTS.md` (and `QWEN.md`). Custom commands and skills are looked up in `.chatrig/` or `.agents/` in the project and in `~/.config/chatrig/` or `~/.agents/`. See [Tools and permissions](./docs/tools-and-permissions.md).

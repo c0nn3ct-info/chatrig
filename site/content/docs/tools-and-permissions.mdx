@@ -34,7 +34,7 @@ Instructions come from `AGENTS.md` and `QWEN.md` in every directory from the rep
 
 ### Shell sandbox
 
-`--sandbox workspace`, the **Sandbox** option or `/sandbox workspace` let shell commands write only to the project, temporary directories and tool caches. `workspace-offline` also cuts shell commands off the network: on macOS (Seatbelt, `sandbox-exec`) loopback stays reachable, on Linux (bubblewrap, `bwrap`) the command gets a network namespace of its own. The sandbox covers the `bash` tool only, not hooks, MCP servers or the agent's other tools.
+`--sandbox workspace`, the **Sandbox** option or `/sandbox workspace` let shell commands write only to the project, temporary directories and tool caches. `workspace-offline` also cuts shell commands off the network: on macOS (Seatbelt, `sandbox-exec`) loopback stays reachable, on Linux (bubblewrap, `bwrap`) the command gets a network namespace of its own. The sandbox covers the `bash` tool only, not hooks, MCP servers or the agent's other tools. The writable project is the one the session works in, wherever a command starts. Inside it, sandboxed commands cannot change `.chatrig/`, or the hooks and config of a repository that already exists, so `git remote add` or `git push -u` need the sandbox off.
 
 ### `web_fetch`
 
@@ -85,7 +85,9 @@ Set the initial mode with `--mode`, for example `chatrig chat --mode plan`. Duri
 { "allow": ["bash(npm test*)", "web_fetch(docs.python.org)"], "deny": ["bash(rm -rf*)"] }
 ```
 
-A rule is a tool name, optionally with a pattern: the command for `bash`, the path for file tools, the domain for `web_fetch`. Deny rules apply in every mode, including `full-access`, and win over allow rules.
+A rule is a tool name, optionally with a pattern: the command for `bash`, the path for file tools, the domain for `web_fetch`. Deny rules apply in every mode, including `full-access`, and win over allow rules. An allow rule with `*` does not cover a command that chains, redirects or substitutes (`;`, `&&`, `|`, `>`, `$(...)`); `2>&1` and `>/dev/null` are fine. **Always allow** saves exactly the command you approved. If a permissions file cannot be read, chatrig says so, applies none of its rules and leaves it unchanged.
+
+Files that grant permissions or run commands are asked about before every write by the file tools, whatever the mode and the saved rules say: `.chatrig/`, `.claude/`, `.git/`, `.husky/`, `.vscode/tasks.json`, `.envrc`, `.mcp.json` and `~/.config/chatrig/`. The one exception is `full-access` with the sandbox off, where commands are unrestricted anyway.
 
 ## How a tool call is decided
 
@@ -95,7 +97,7 @@ The first step that settles a call decides it:
 2. `agent` and `update_plan` run.
 3. A matching deny rule refuses the call, in every mode.
 4. In `plan`, reading and searching inside the project run, `web_fetch` goes on to the steps below, and everything else is refused.
-5. In `full-access`, the call runs.
+5. In `full-access`, the call runs. A write to one of the files listed under [Saved rules](#saved-rules) skips this step and the next two while the sandbox is on, and the next two in every other mode.
 6. Reading and searching inside the project run; so do edits inside the project in `auto-accept-edits`.
 7. A matching allow rule runs the call.
 8. Otherwise chatrig asks you. **Always allow** and **Always reject** also save the answer as a rule.

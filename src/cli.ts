@@ -3,13 +3,13 @@ import { startQuotaServer } from "./qwen/quota-server.js";
 import { quotaPort } from "./browser/daemon.js";
 import { login, type LoginOptions } from "./cli/login.js";
 import path from "node:path";
-import { askTerminal, chat, compare, comparisonModels, readPrompt } from "./cli/terminal.js";
+import { chat, compare, comparisonModels, promptPermission, readPrompt } from "./cli/terminal.js";
 import { status } from "./cli/status.js";
 import { Command } from "commander";
 import pc from "picocolors";
 import { runAcpServer } from "./acp/server.js";
 import { McpTools, readMcpConfig } from "./acp/mcp.js";
-import { AgentSession, type PermissionDecision } from "./agent/session.js";
+import { AgentSession } from "./agent/session.js";
 import {
   currentAccount,
   currentProvider,
@@ -201,8 +201,10 @@ async function resolveResumeTarget(
   return undefined;
 }
 
-async function attachAndReport(session: AgentSession, chatId: string, webMode?: WebMode): Promise<void> {
+async function attachAndReport(session: AgentSession, chatId: string, webMode?: WebMode, model?: string): Promise<void> {
   const history = await session.attachChat(chatId, webMode);
+  // Attaching takes the chat's model.
+  if (model) session.setModel(model);
   process.stderr.write(
     pc.cyan(
       `Resumed chat ${history.chatId} ("${history.title}", type=${history.chatType}, model=${session.model}, ${history.hasMoreOlder ? "latest " : ""}${history.messages.length} messages)\n`,
@@ -225,26 +227,6 @@ function parseMode(raw?: string): AgentPermissionMode {
   throw new Error(
     `Invalid mode '${raw}'. Use plan, ask (approval-required), auto-edit (auto-accept-edits), or yolo (full-access).`,
   );
-}
-
-async function promptCliPermission(
-  controller: AbortController,
-  title: string,
-  kind: string,
-  args: Record<string, unknown>,
-  cwd: string,
-): Promise<PermissionDecision> {
-  if (!process.stdin.isTTY) {
-    return "reject_once";
-  }
-  process.stderr.write(pc.yellow(`\n[permission] ${kind}: ${title}\n`));
-  process.stderr.write(`${JSON.stringify({ cwd, arguments: args }, null, 2)}\n`);
-  const reply = await askTerminal(pc.yellow("Allow? [y]es / [a]lways / [n]o (default n): "));
-  if (reply === undefined) controller.abort();
-  const ans = reply?.trim().toLowerCase();
-  if (ans === "a" || ans === "always") return "allow_always";
-  if (ans === "y" || ans === "yes") return "allow_once";
-  return "reject_once";
 }
 
 type OutputFormat = "text" | "json" | "stream-json";
@@ -313,7 +295,7 @@ async function runSingleTurnCli(
           }
           process.stdout.write(delta);
         },
-        requestPermission: (ev) => promptCliPermission(ac, ev.title, ev.kind, ev.rawInput, session.cwd),
+        requestPermission: (ev) => promptPermission(ac, ev.title, ev.kind, ev.rawInput, session.cwd),
       },
       ac.signal,
     );
@@ -363,7 +345,7 @@ async function runSingleTurnJson(session: AgentSession, prompt: string, format: 
         usage = u;
         emit({ type: "usage", usage: u });
       },
-      requestPermission: (ev) => promptCliPermission(ac, ev.title, ev.kind, ev.rawInput, session.cwd),
+      requestPermission: (ev) => promptPermission(ac, ev.title, ev.kind, ev.rawInput, session.cwd),
     }, ac.signal);
     const final = {
       type: "result",
@@ -449,7 +431,7 @@ async function runTask(opts: TaskOptions, prompt?: string): Promise<void> {
       tools: await mcp.discover(readMcpConfig(opts.mcpConfig), opts.cwd),
     });
     const target = await resolveResumeTarget(backend, { resume: opts.resume, continueLatest: opts.continue });
-    if (target) await attachAndReport(session, target, opts.webMode ? session.webMode : undefined);
+    if (target) await attachAndReport(session, target, opts.webMode ? session.webMode : undefined, opts.model);
     if (prompt === undefined) await chat(session, (text) => runSingleTurnCli(session, text));
     else await runSingleTurnCli(session, prompt, format);
   } finally {
@@ -499,6 +481,12 @@ async function main(): Promise<void> {
     .addHelpText("before", quickStart() + "\n")
     .commandsGroup("Sign in and check setup:");
 
+  // The root command takes --cdp and --headless wherever they appear, so a command's own options may lack them.
+  const browserOptions = (own: { cdp?: string; headless?: boolean }) => ({
+    cdp: own.cdp ?? (program.opts().cdp as string | undefined),
+    headless: Boolean(own.headless || program.opts().headless),
+  });
+
   program
     .command("login [service]")
     .description("Sign in to qwen, gemini, chatgpt or claude. Omit the name to choose")
@@ -541,7 +529,7 @@ async function main(): Promise<void> {
       // Without --refresh the lists come from the caches, so no Chrome starts.
       const list = async (service: HarnessProvider): Promise<QwenModelInfo[]> => {
         if (cmdOpts.refresh && !cmdOpts.offline) {
-          const backend = createBackend({ service, cdp: cmdOpts.cdp });
+          const backend = createBackend({ service, ...browserOptions(cmdOpts) });
           try {
             return await backend.listModels(cmdOpts.refresh);
           } finally {
@@ -562,7 +550,7 @@ async function main(): Promise<void> {
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (service: string | undefined, cmdOpts: { page: string; limit: string; json: boolean; cdp?: string }) => {
       await eachService(servicesFor(service), cmdOpts.json, async (one) => {
-        const backend = createBackend({ service: one, cdp: cmdOpts.cdp });
+        const backend = createBackend({ service: one, ...browserOptions(cmdOpts) });
         try {
           if (!backend.listChats) throw new Error("This backend does not support listing chats.");
           const chats = await backend.listChats({ page: Number(cmdOpts.page) || 1 });
@@ -591,7 +579,8 @@ async function main(): Promise<void> {
             chrome,
             plan: cache?.limits.plan?.name,
             sharedPoolLeft: shared ? Math.round((shared.balance / shared.total) * 100) : undefined,
-            limitsAt: cache ? new Date(cache.fetchedAt).toISOString() : undefined,
+            limitsAt: cache?.fetchedAt ? new Date(cache.fetchedAt).toISOString() : undefined,
+            signedOutAt: cache?.signedOutAt ? new Date(cache.signedOutAt).toISOString() : undefined,
           };
         }));
       };
@@ -607,7 +596,9 @@ async function main(): Promise<void> {
             (r.signedIn ? "yes" : "no").padEnd(9),
             (r.chrome ? "running" : "-").padEnd(7),
             (r.plan ?? "-").padEnd(planW),
-            r.sharedPoolLeft === undefined ? "-" : `${r.sharedPoolLeft}% left`,
+            // A reading older than a day says when it was taken: the plan and share may have changed since.
+            (r.sharedPoolLeft === undefined ? "-" : `${r.sharedPoolLeft}% left`) +
+              (r.limitsAt && Date.now() - Date.parse(r.limitsAt) > 86_400_000 ? ` (as of ${r.limitsAt.slice(0, 10)})` : ""),
           ].join("  ").replace(/^/, r.current ? "* " : "  "));
         }
       };
@@ -634,7 +625,7 @@ async function main(): Promise<void> {
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (service: string | undefined, cmdOpts: { json: boolean; cdp?: string }) => {
       await eachService(servicesFor(service), cmdOpts.json, async (one) => {
-        const backend = createBackend({ service: one, cdp: cmdOpts.cdp });
+        const backend = createBackend({ service: one, ...browserOptions(cmdOpts) });
         try {
           if (!backend.getUsageLimits) throw new Error(`This backend cannot read ${serviceName(one)} limits.`);
           return await backend.getUsageLimits();
@@ -652,7 +643,7 @@ async function main(): Promise<void> {
     .action(async (service: string | undefined, cmdOpts: { days: string; json: boolean; cdp?: string }) => {
       const days = Math.min(365, Math.max(1, Number(cmdOpts.days) || 7));
       await eachService(servicesFor(service), cmdOpts.json, async (one) => {
-        const backend = createBackend({ service: one, cdp: cmdOpts.cdp });
+        const backend = createBackend({ service: one, ...browserOptions(cmdOpts) });
         try {
           const records = backend.readUsage?.(Date.now() - days * 86_400_000) ?? [];
           const billing = await backend.getBilling?.().catch((err: Error) => ({ creditHistory: [], errors: [err.message] }));
@@ -669,7 +660,7 @@ async function main(): Promise<void> {
     .option("--cdp <url>", "Existing Chrome CDP URL")
     .action(async (service: string | undefined, cmdOpts: { json: boolean; cdp?: string }) => {
       await eachService(servicesFor(service), cmdOpts.json, async (one) => {
-        const backend = createBackend({ service: one, cdp: cmdOpts.cdp });
+        const backend = createBackend({ service: one, ...browserOptions(cmdOpts) });
         try {
           return await listProjects(backend);
         } finally {
@@ -787,13 +778,10 @@ async function main(): Promise<void> {
       }) => {
         // `-m` before or after `serve` (the root command has an option of the same name).
         const model = runModel(cmdOpts.model ?? program.opts().model);
-        const backend = createBackend({
-          service: serviceOfModel(model),
-          cdp: cmdOpts.cdp,
-          headless: cmdOpts.headless,
-        });
+        const browser = browserOptions(cmdOpts);
+        const backend = createBackend({ service: serviceOfModel(model), ...browser });
         // A request's model picks the web chat; the other one's backend starts on first use.
-        const pool = createAccountPool(backend, cmdOpts.headless);
+        const pool = createAccountPool(backend, browser.headless);
         const server = new OpenAiProxyServer({
           backend,
           backendFor: (service) => (pool.canCreate ? pool.get(currentAccount(), service) : undefined),

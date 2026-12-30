@@ -48,7 +48,7 @@ function replyFrame(seq: number, response: Field[], final = false): string {
   return msg.toString("base64");
 }
 
-function chunk(messages: Array<[number, string[]]>): string {
+function chunk(messages: Array<[number, unknown[]]>): string {
   const body = JSON.stringify(messages);
   return `${body.length}\n${body}`;
 }
@@ -96,6 +96,59 @@ it("reassembles frames split across network chunks and notices the end of the ch
   expect(frames.map((f) => f.text)).toEqual([undefined, "Hi", "Hi there"]);
   expect(frames.at(-1)?.done).toBe(true);
   expect(stream.ended).toBe(true);
+});
+
+it("reads selected Gemini replies from GraphQL snapshots on the WebChannel downstream", () => {
+  const stream = new GeminiReplyStream();
+  const snapshot = (text: string, finalResponse: boolean) => ({
+    subscriptionId: "1",
+    event: { payloadJson: JSON.stringify({ data: { generate: {
+      conversationId: "c_abc123",
+      requestId: "r_def456",
+      conversation: { title: finalResponse ? "Greetings" : null },
+      turn: { response: {
+        finalResponse,
+        modelAttributionName: "4 Hydrogen",
+        selectedResponseId: "rc_selected",
+        modelResponses: [
+          { responseId: "rc_other", textResponse: { text: "Other candidate" } },
+          {
+            responseId: "rc_selected",
+            textResponse: { text },
+            thoughts: { thoughtSteps: [{ thoughtHeader: "Greeting the reader" }] },
+          },
+        ],
+        selectedParsedResponse: finalResponse ? { constrainedChildren: [{
+          preview: "https://lh3.googleusercontent.com/gg/preview",
+          original: "https://lh3.googleusercontent.com/gg-dl/original",
+        }] } : null,
+      } },
+    } } }) },
+  });
+  const data = chunk([
+    [1, ["noop"]],
+    [2, [{ sessionResponse: { initialResponse: {} } }]],
+    [3, [{ event: { payloadJson: '{"data":' } }]],
+    [4, [{ event: { payloadJson: '{"data":{"otherQuery":{}}}' } }]],
+    [5, [snapshot("Привет", false)]],
+    [6, [snapshot("Привет, мир!", true)]],
+    [7, [{ subscriptionId: "1", complete: {} }]],
+  ]);
+  const frames = [];
+  for (let i = 0; i < data.length; i += 29) frames.push(...stream.push(data.slice(i, i + 29)));
+  expect(frames.map((frame) => frame.text)).toEqual(["Привет", "Привет, мир!"]);
+  expect(frames[0]?.done).toBeUndefined();
+  expect(frames[1]).toMatchObject({
+    seq: 6,
+    conversationId: "c_abc123",
+    responseId: "r_def456",
+    candidateId: "rc_selected",
+    thoughtTitle: "Greeting the reader",
+    model: "4 Hydrogen",
+    title: "Greetings",
+    done: true,
+    images: ["https://lh3.googleusercontent.com/gg-dl/original"],
+  });
 });
 
 it("recognises Gemini's stock refusals but not ordinary short answers", () => {

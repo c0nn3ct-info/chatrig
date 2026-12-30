@@ -14,7 +14,7 @@ import {
   type BrowserActionResult,
 } from "../qwen/browser-tool.js";
 import { currentAccount, DEFAULT_ACCOUNT, getHarnessPaths, inService, isHeadlessMode, showsWindow } from "../config.js";
-import { AuthRequiredError } from "../errors.js";
+import { AuthRequiredError, replyFailed } from "../errors.js";
 import { LIMIT_REACHED_PREFIX, WebChatError } from "../backend/types.js";
 import type {
   AuthStatus,
@@ -133,6 +133,8 @@ const FIND = {
   send: `(${visible(`document.querySelectorAll('button[data-testid="send-button"]')`, "!el.disabled")} || ${visible(`document.querySelectorAll('button')`, `!el.disabled && /^(send|send prompt|send message|отправить)/i.test(el.getAttribute('aria-label') || '')`)})`,
   stop: `(${visible(`document.querySelectorAll('button[data-testid="stop-button"]')`)} || ${visible(`document.querySelectorAll('button')`, `/^(stop|stop streaming|stop generating|остановить)/i.test(el.getAttribute('aria-label') || '')`)})`,
   picker: visible(`document.querySelectorAll('button')`, `/select chatgpt model|model selector|выбрать модель/i.test(el.getAttribute('aria-label') || '') || el.getAttribute('data-composer-navigation-target') === 'reasoning'`),
+  // Accounts without a model picker (Free) get a "Think" toggle in its place.
+  think: visible(`document.querySelectorAll('button[aria-pressed]')`, `/^(think|think longer|думать|подумать)$/i.test((el.innerText || '').trim())`),
   tools: visible(`document.querySelectorAll('button')`, `/^(add files and more|add files|добавить файлы)/i.test(el.getAttribute('aria-label') || '')`),
   signedIn: `!!document.querySelector('[aria-label="Open profile menu"], [data-testid="accounts-profile-button"], [aria-label="Открыть меню профиля"]')`,
   loginButton: visible(`document.querySelectorAll('button, a')`, `/^(log in|sign up for free|войти)$/i.test((el.innerText || '').trim())`),
@@ -166,12 +168,31 @@ export const CHATGPT_WEB_TOOLS: Record<string, ComposerTool> = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** A picker must stay this long to count: a page without one shows it while the account loads. */
+const CONTROL_SETTLE_MS = 1_500;
+
+/** How the composer chooses the model: the model picker, or the "Think" toggle of an account without one. */
+export async function modelControl(page: Pick<Page, "evaluate">, timeoutMs = 8_000, settleMs = CONTROL_SETTLE_MS): Promise<"picker" | "think" | undefined> {
+  const deadline = Date.now() + timeoutMs;
+  let pickerSince = 0;
+  for (;;) {
+    const seen = await page.evaluate(`(() => (${FIND.think}) ? "think" : (${FIND.picker}) ? "picker" : "")()`).catch(() => "") as string;
+    if (seen === "think") return "think";
+    pickerSince = seen === "picker" ? pickerSince || Date.now() : 0;
+    if (pickerSince && Date.now() - pickerSince >= settleMs) return "picker";
+    if (Date.now() >= deadline) return pickerSince ? "picker" : undefined;
+    await sleep(100);
+  }
+}
+
 /** No reply data for this long while the page still shows the reply as running. */
 const STALL_MS = 120_000;
 /** Deep research, image generation and documents work quietly for longer. */
 const LONG_STALL_MS = 15 * 60_000;
 /** No reply at all for this long after sending. */
 const NO_START_MS = 45_000;
+/** How long the page may take to send a message that has left the composer. */
+const SENDING_MS = 120_000;
 /** How long to follow a reply that continues after its stream (images, deep research). */
 const FOLLOW_MS = 65 * 60_000;
 /** How long to follow a Work turn. */
@@ -201,13 +222,6 @@ function clientToolsNudge(content: string): string {
 const NATIVE_TOOLS_NUDGE =
   "Your built-in tools (python, functions.*, the code sandbox) cannot reach the tools listed in <local_tools> or the user's workspace. " +
   "Call those tools only by writing raw <local_tool_call> blocks in your reply, as the instructions above show, and stop to wait for <local_tool_response>.";
-
-/** ChatGPT stopped sending a reply it had started (or never started one). */
-class ChatGptStallError extends WebChatError {
-  constructor(message: string, readonly conversationId?: string) {
-    super(message);
-  }
-}
 
 function showWindow(): boolean {
   return showsWindow("chatgpt");
@@ -254,6 +268,9 @@ interface TurnState {
   body?: Record<string, unknown>;
   status?: number;
   stream: ChatGptReplyStream;
+  decoder: TextDecoder;
+  /** Set once the reply stream is being read; its first bytes go in before later chunks. */
+  streamReady?: Promise<void>;
   finished: boolean;
   failure?: string;
   onUpdate: () => void;
@@ -305,7 +322,8 @@ export class ChatGptBackend implements ChatBackend {
   private connecting?: Promise<AcquiredBrowser>;
   private readonly lanes: Lane[] = [];
   private readonly laneByPage = new WeakMap<Page, Lane>();
-  private readonly laneWaiters: Array<(lane: Lane) => void> = [];
+  /** Turns waiting for a tab: given a released one, or nothing when there is room to open one. */
+  private readonly laneWaiters: Array<(lane?: Lane) => void> = [];
   private laneSeq = 0;
   private readonly sessionTabs = new Map<string, Page>();
   private session?: SessionToken;
@@ -435,12 +453,15 @@ export class ChatGptBackend implements ChatBackend {
   /** Runs `fn` while holding the account's tab-claim lock (shared by all processes). */
   private async withClaimLock<T>(fn: () => Promise<T>): Promise<T> {
     const file = path.join(getHarnessPaths(this.account).accountHome, "chatgpt-tabs.lock");
-    const deadline = Date.now() + 10_000;
+    // A holder opens and loads a tab (about a minute at worst) and keeps the lock fresh meanwhile: only a dead one's
+    // goes stale.
+    const deadline = Date.now() + 180_000;
     let fd: number | undefined;
     while (fd === undefined) {
       try {
         fd = fs.openSync(file, "wx", 0o600);
-      } catch {
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") break;
         try {
           if (Date.now() - fs.statSync(file).mtimeMs > 8_000) fs.rmSync(file, { force: true });
         } catch {
@@ -450,9 +471,18 @@ export class ChatGptBackend implements ChatBackend {
         await sleep(50 + Math.random() * 50);
       }
     }
+    const beat = fd === undefined ? undefined : setInterval(() => {
+      try {
+        const now = new Date();
+        fs.utimesSync(file, now, now);
+      } catch {
+        // the lock is best effort
+      }
+    }, 2_000);
     try {
       return await fn();
     } finally {
+      clearInterval(beat);
       if (fd !== undefined) {
         fs.closeSync(fd);
         fs.rmSync(file, { force: true });
@@ -504,25 +534,58 @@ export class ChatGptBackend implements ChatBackend {
   }
 
   /** A tab for one turn; waits for one when this process already uses MAX_LANES. */
-  private async acquireLane(): Promise<Lane> {
+  private async acquireLane(signal?: AbortSignal): Promise<Lane> {
     touchBrowserActivity(Date.now(), this.account);
-    const free = this.lanes.find((l) => !l.busy && !l.page.isClosed());
-    if (free) {
-      free.busy = true;
-      return free;
+    for (;;) {
+      if (signal?.aborted) {
+        // Another waiter may take the place this one was woken for.
+        this.laneWaiters.shift()?.();
+        signal.throwIfAborted();
+      }
+      const free = this.lanes.find((l) => !l.busy && !l.page.isClosed());
+      if (free) {
+        free.busy = true;
+        return free;
+      }
+      if (this.lanes.length < MAX_LANES) {
+        try {
+          const lane = await this.openLane();
+          lane.busy = true;
+          return lane;
+        } catch (err) {
+          this.laneWaiters.shift()?.();
+          throw err;
+        }
+      }
+      const handed = await this.waitForLane(signal);
+      if (handed) return handed;
     }
-    if (this.lanes.length < MAX_LANES) {
-      const lane = await this.openLane();
-      lane.busy = true;
-      return lane;
-    }
-    return new Promise((resolve) => this.laneWaiters.push(resolve));
+  }
+
+  private waitForLane(signal?: AbortSignal): Promise<Lane | undefined> {
+    return new Promise((resolve, reject) => {
+      const wake = (lane?: Lane) => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(lane);
+      };
+      const onAbort = () => {
+        this.laneWaiters.splice(this.laneWaiters.indexOf(wake), 1);
+        reject(signal!.reason);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.laneWaiters.push(wake);
+    });
   }
 
   private releaseLane(lane: Lane): void {
     lane.turn = undefined;
     const next = this.laneWaiters.shift();
-    if (next && !lane.page.isClosed()) next(lane);
+    if (lane.page.isClosed()) {
+      lane.busy = false;
+      const i = this.lanes.indexOf(lane);
+      if (i >= 0) this.lanes.splice(i, 1);
+      next?.();
+    } else if (next) next(lane);
     else lane.busy = false;
   }
 
@@ -591,26 +654,27 @@ export class ChatGptBackend implements ChatBackend {
     turn.status = event.response.status;
     turn.lastDataAt = Date.now();
     if (event.response.status >= 400) return;
-    try {
-      const { bufferedData } = await lane.cdp.send("Network.streamResourceContent", { requestId: event.requestId });
-      if (bufferedData) this.feed(turn, Buffer.from(bufferedData, "base64").toString("utf8"));
-    } catch {
-      // The response finished before streaming could start; loadingFinished reads the body.
-    }
+    turn.streamReady = lane.cdp.send("Network.streamResourceContent", { requestId: event.requestId })
+      .then(({ bufferedData }) => {
+        if (bufferedData) this.feedBytes(turn, bufferedData);
+      })
+      .catch(() => {
+        // The response finished before streaming could start; loadingFinished reads the body.
+      });
+    await turn.streamReady;
     turn.onUpdate();
   }
 
-  private readonly decoders = new Map<string, TextDecoder>();
-
-  private onData(lane: Lane, event: { requestId: string; data?: string }): void {
+  private async onData(lane: Lane, event: { requestId: string; data?: string }): Promise<void> {
     const turn = lane.turn;
     if (!turn || event.requestId !== turn.requestId || !event.data) return;
-    let decoder = this.decoders.get(event.requestId);
-    if (!decoder) {
-      decoder = new TextDecoder();
-      this.decoders.set(event.requestId, decoder);
-    }
-    this.feed(turn, decoder.decode(Buffer.from(event.data, "base64"), { stream: true }));
+    await turn.streamReady;
+    this.feedBytes(turn, event.data);
+  }
+
+  /** A chunk may end inside a character; the turn's decoder keeps the rest for the next one. */
+  private feedBytes(turn: TurnState, base64: string): void {
+    this.feed(turn, turn.decoder.decode(Buffer.from(base64, "base64"), { stream: true }));
   }
 
   private feed(turn: TurnState, text: string): void {
@@ -622,8 +686,9 @@ export class ChatGptBackend implements ChatBackend {
 
   private async onFinished(lane: Lane, requestId: string): Promise<void> {
     const turn = lane.turn;
-    this.decoders.delete(requestId);
     if (!turn || requestId !== turn.requestId) return;
+    await turn.streamReady;
+    this.feed(turn, turn.decoder.decode());
     if ((turn.status ?? 200) >= 400) {
       const res = await lane.cdp.send("Network.getResponseBody", { requestId }).catch(() => undefined);
       const body = res ? (res.base64Encoded ? Buffer.from(res.body, "base64").toString("utf8") : res.body) : "";
@@ -640,7 +705,6 @@ export class ChatGptBackend implements ChatBackend {
 
   private onFailed(lane: Lane, requestId: string, errorText: string, canceled?: boolean): void {
     const turn = lane.turn;
-    this.decoders.delete(requestId);
     if (!turn || requestId !== turn.requestId) return;
     turn.stream.end();
     turn.finished = true;
@@ -653,14 +717,20 @@ export class ChatGptBackend implements ChatBackend {
   /** The session's access token, from the page's own /api/auth/session (kept for a few minutes). */
   private async accessToken(page: Page): Promise<string> {
     if (this.session && this.session.expiresAt > Date.now()) return this.session.token;
-    // Only an answer without a token means signed out; a page that could not answer is an error of its own.
+    // Only 401, 403 or an answer without a token mean signed out; a server error or a page that could not answer
+    // is an error of its own.
     const res = await this.evaluateStable(page, async () => {
       const r = await fetch("/api/auth/session", { credentials: "include" });
       if (!r.ok) return { status: r.status, token: "" };
       const j = await r.json().catch(() => ({})) as { accessToken?: string };
       return { status: r.status, token: j.accessToken ?? "" };
     }, undefined);
-    if (!res.token) throw new AuthRequiredError(signInMessage());
+    if (!res.token) {
+      if (![200, 401, 403].includes(res.status)) {
+        throw new WebChatError(`ChatGPT did not answer the session check (HTTP ${res.status}).`, { status: res.status });
+      }
+      throw new AuthRequiredError(signInMessage());
+    }
     this.session = { token: res.token, expiresAt: Date.now() + 5 * 60_000 };
     return res.token;
   }
@@ -767,9 +837,12 @@ export class ChatGptBackend implements ChatBackend {
     return page.evaluate(`(() => { const c = ${FIND.composer}; return c ? (c.innerText || '') : ''; })()`).catch(() => "") as Promise<string>;
   }
 
-  /** Waits out Cloudflare's "Just a moment" check, which the page passes on its own. */
+  /**
+   * Waits out Cloudflare's "Just a moment" check, which the page passes on its own. A chat's title or text can say the
+   * same words, so they count only on a page with neither the composer nor the signed-in marker.
+   */
   private async passChallenge(page: Page): Promise<void> {
-    const challenged = () => page.evaluate(() => /just a moment|checking your browser|verify you are human/i.test(document.title + " " + (document.body?.innerText ?? "").slice(0, 400))).catch(() => false);
+    const challenged = () => page.evaluate(`(() => /just a moment|checking your browser|verify you are human/i.test(document.title + " " + (document.body?.innerText ?? "").slice(0, 400)) && !(${FIND.composer}) && !(${FIND.signedIn}))()`).catch(() => false);
     const deadline = Date.now() + 40_000;
     while (await challenged()) {
       if (Date.now() > deadline) {
@@ -822,8 +895,7 @@ export class ChatGptBackend implements ChatBackend {
       throw new WebChatError(`ChatGPT: the chat page did not load (${page.url()}).`);
     }
     // The picker and the tools button render after the composer.
-    await waitForFinder(page, FIND.picker, 8_000);
-    await sleep(400);
+    await modelControl(page);
     await this.dismissDialogs(lane);
     if (!chatId.startsWith(CHATGPT_NEW_CHAT_PREFIX) && /\/c\//.test(page.url()) === false) {
       throw new WebChatError(`ChatGPT chat ${chatId} was not found (the page went to ${page.url()}).`);
@@ -851,11 +923,23 @@ export class ChatGptBackend implements ChatBackend {
    * chats, so a turn usually finds it set already. The menu has two panes, the
    * power slider and the version list; the hidden one is inert.
    */
-  private async selectModel(lane: Lane, model: ChatGptModel, power: PowerLevel): Promise<void> {
+  private async selectModel(lane: Lane, model: ChatGptModel, power: PowerLevel): Promise<"picker" | "think"> {
     const { page, pointer } = lane;
-    if (!(await waitForFinder(page, FIND.picker, 8_000))) throw new WebChatError("ChatGPT: the model picker did not appear.");
+    const control = await modelControl(page);
+    if (!control) throw new WebChatError("ChatGPT: the model picker did not appear.");
+    if (control === "think") {
+      // No versions or power here: Think is the one choice, on for enabled thinking only.
+      const state = () => page.evaluate(`(() => { const b = ${FIND.think}; return b ? b.getAttribute('aria-pressed') : ''; })()`).catch(() => "") as Promise<string>;
+      const want = String(power === "High");
+      if (await state() !== want) {
+        await pointer.click(FIND.think, "the Think button");
+        await sleep(300);
+        if (await state() !== want) throw new WebChatError("ChatGPT: could not switch the Think button.");
+      }
+      return control;
+    }
     const before = await this.pickerState(page);
-    if (before.version === model.id && before.power === power) return;
+    if (before.version === model.id && before.power === power) return control;
     const active = (selector: string, test = "true") => visible(`document.querySelectorAll('${selector}')`, `!el.closest('[inert]') && (${test})`);
     const menu = `[...document.querySelectorAll('[role="menu"]')].find(m => m.offsetWidth > 0 && m.querySelector('[data-reasoning-slider], [role="menuitemradio"]'))`;
     const listToggle = active('[role="menuitem"]', `/^(select model|выбрать модель)$/i.test(el.getAttribute('aria-label') || '')`);
@@ -902,6 +986,7 @@ export class ChatGptBackend implements ChatBackend {
     }
     const after = await this.pickerState(page);
     if (after.version !== model.id) throw new WebChatError(`ChatGPT: could not switch the model to ${model.name}.`);
+    return control;
   }
 
   /** Removes what a draft left in the composer (text, pills, attachments). */
@@ -1030,34 +1115,39 @@ export class ChatGptBackend implements ChatBackend {
     while (Date.now() < deadline && await page.evaluate(busy).catch(() => false)) await sleep(500);
   }
 
-  /** Clicks send and makes sure the message left the composer. */
-  private async send(lane: Lane, turn: TurnState): Promise<void> {
+  /** Clicks send and waits until the page has sent the message. */
+  private async send(lane: Lane, turn: TurnState, signal?: AbortSignal): Promise<void> {
     const { page } = lane;
     if (!(await waitForFinder(page, FIND.send, 120_000, 300))) throw new WebChatError("ChatGPT: the send button did not become available.");
     await sleep(250 + Math.random() * 300);
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const taken = async () => Boolean(turn.requestId) || Boolean(await page.evaluate(`(() => { const c = ${FIND.composer}; return !c || !(c.innerText || '').trim() || !!(${FIND.stop}); })()`).catch(() => false));
+    let left = false;
+    for (let attempt = 0; attempt < 3 && !left; attempt++) {
       if (attempt < 2) await lane.pointer.click(FIND.send, "the send button");
       else {
         await lane.pointer.click(FIND.composer, "the prompt box");
         await page.keyboard.press("Enter");
       }
       const deadline = Date.now() + 8_000;
-      while (Date.now() < deadline) {
-        if (turn.requestId) return;
-        const left = await page.evaluate(`(() => { const c = ${FIND.composer}; return !c || !(c.innerText || '').trim() || !!(${FIND.stop}); })()`).catch(() => false);
-        if (left) {
-          // Wait a moment for the request itself.
-          await sleep(1_500);
-          if (turn.requestId) return;
-        }
-        await sleep(200);
+      while (!(left = await taken()) && Date.now() < deadline) await sleep(200);
+      if (!left) {
+        await this.dismissDialogs(lane);
+        left = await taken();
       }
-      await this.dismissDialogs(lane);
     }
-    if (!turn.requestId) throw new WebChatError("ChatGPT did not take the message (it stayed in the prompt box).");
+    if (!left) throw new WebChatError("ChatGPT did not take the message (it stayed in the prompt box).");
+    // The composer has emptied, so the page is sending it: another click would find no button. A cancel is left to
+    // the reply's reader, which presses stop.
+    const deadline = Date.now() + SENDING_MS;
+    while (!turn.requestId && !signal?.aborted) {
+      if (Date.now() >= deadline) throw new WebChatError("ChatGPT took the message but had not sent it after two minutes. Look in the chat before sending it again.");
+      await sleep(200);
+    }
   }
 
   // ---------- ChatBackend ----------
+
+  private toldNoPicker = false;
 
   async checkAuthStatus(): Promise<AuthStatus> {
     const acquired = await this.ensureBrowser();
@@ -1072,8 +1162,8 @@ export class ChatGptBackend implements ChatBackend {
     try {
       await this.accessToken(page);
       return { authenticated: true };
-    } catch {
-      return { authenticated: false, reason: signInMessage() };
+    } catch (err) {
+      return { authenticated: false, reason: err instanceof AuthRequiredError ? signInMessage() : (err as Error).message };
     }
   }
 
@@ -1139,21 +1229,9 @@ export class ChatGptBackend implements ChatBackend {
   }
 
   async streamTurn(params: TurnParams, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
-    const lane = await this.acquireLane();
+    const lane = await this.acquireLane(signal);
     try {
-      let result: TurnResult | undefined;
-      for (let attempt = 1; ; attempt++) {
-        try {
-          result = await this.sendAndCollect(lane, params, callbacks, signal);
-          break;
-        } catch (err) {
-          // A reply that never started is sent once more; anything else is reported.
-          if (!(err instanceof ChatGptStallError) || attempt >= 2 || signal?.aborted || err.conversationId) throw err;
-          await lane.page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
-          callbacks.onNotice?.("ChatGPT did not start the reply; sending the message again.");
-          await sleep(1_500);
-        }
-      }
+      const result = await this.sendAndCollect(lane, params, callbacks, signal);
       if (!result.aborted && result.chatId) {
         try {
           result.usage = this.estimateUsage(result.chatId, params.content, result.answer, params.chatId.startsWith(CHATGPT_NEW_CHAT_PREFIX) ? params.chatId : undefined);
@@ -1201,12 +1279,16 @@ export class ChatGptBackend implements ChatBackend {
     if (chatId.startsWith(CHATGPT_NEW_CHAT_PREFIX) && !parseBranchChatId(chatId)) await this.ensureMode(lane, work ? "work" : "chat");
     await this.clearComposer(lane);
     // Work runs on the account's own Work model and power.
-    if (!work) await this.selectModel(lane, model, power);
+    const control = work ? undefined : await this.selectModel(lane, model, power);
+    if (control === "think" && !this.toldNoPicker) {
+      this.toldNoPicker = true;
+      callbacks.onNotice?.("This ChatGPT account has no model picker: turns run on ChatGPT's automatic model, with Think for enabled thinking.");
+    }
     signal?.throwIfAborted();
 
     let wake: () => void = () => {};
     const turn: TurnState = {
-      startedAt: Date.now(), lastDataAt: Date.now(), stream: new ChatGptReplyStream(), finished: false,
+      startedAt: Date.now(), lastDataAt: Date.now(), stream: new ChatGptReplyStream(), decoder: new TextDecoder(), finished: false,
       onUpdate: () => wake(),
     };
     if (tool) await this.enableTool(lane, tool);
@@ -1219,7 +1301,7 @@ export class ChatGptBackend implements ChatBackend {
     signal?.throwIfAborted();
     lane.turn = turn;
     try {
-      await this.send(lane, turn);
+      await this.send(lane, turn, signal);
       // Research, Work, images and the file apps (documents, spreadsheets, ...) work quietly for minutes.
       const longTool = (params.webTool !== undefined && params.webTool !== "search" && params.webTool !== "study") || work || imageTurn;
       const result: ChatGptTurnResult = await this.collectReply(lane, turn, { ...params, chatId }, callbacks, signal, (fn) => { wake = fn; }, longTool ? LONG_STALL_MS : STALL_MS);
@@ -1232,16 +1314,14 @@ export class ChatGptBackend implements ChatBackend {
         const retry: ChatGptTurnParams = { ...params, chatId: result.chatId, parentId: null, content: clientToolsNudge(params.content), files: undefined, nudged: true };
         return await this.sendAndCollect(lane, retry, callbacks, signal);
       }
-      if (!work) this.checkModel(turn, model, power, callbacks);
+      if (control === "picker") this.checkModel(turn, model, power, callbacks);
       if (result.aborted) return result;
       // Work keeps working after its stream (browsing, apps, schedules): follow the chat until it settles.
-      if (work && result.chatId && isChatGptChat(result.chatId)) return await this.followWork(result, callbacks, signal);
+      if (work && result.chatId && isChatGptChat(result.chatId)) return await this.followWork(lane.page, result, callbacks, signal);
       // An agent turn the model answered with ChatGPT's own tools (its sandbox, functions.*), which cannot reach the
       // harness's tools: ask once more in the same chat for <local_tool_call> blocks.
-      const native = turn.stream.reply().nativeTools;
-      const agentTurn = /<local_tool_(call|response)>/.test(params.content);
-      if (native.length && agentTurn && !params.webTool && !imageTurn && !(params as ChatGptTurnParams).nudged && !result.answer.includes("<local_tool_call>") && result.chatId && isChatGptChat(result.chatId)) {
-        callbacks.onNotice?.(`ChatGPT used its own tools (${native.join(", ")}) instead of the harness's; asking it again.`);
+      if (result.chatId && this.asksAgain(params, turn.stream.reply())) {
+        callbacks.onNotice?.(`ChatGPT used its own tools (${turn.stream.reply().nativeTools.join(", ")}) instead of the harness's; asking it again.`);
         lane.turn = undefined;
         const retry: ChatGptTurnParams = { ...params, chatId: result.chatId, parentId: null, content: NATIVE_TOOLS_NUDGE, files: undefined, nudged: true };
         return await this.sendAndCollect(lane, retry, callbacks, signal);
@@ -1251,7 +1331,7 @@ export class ChatGptBackend implements ChatBackend {
       if (params.webTool === "deep_research" && result.chatId && isChatGptChat(result.chatId)) {
         // The Deep Research app starts with a tool call; a reply without one asks something back first.
         const started = turn.stream.turnMessages().some((m) => (m.recipient ?? "").startsWith("api_tool"));
-        if (started) return await this.followResearch(result, callbacks, signal);
+        if (started) return await this.followResearch(result, turn.stream.reply().inputMessageId, callbacks, signal);
       }
       return result;
     } finally {
@@ -1358,7 +1438,21 @@ export class ChatGptBackend implements ChatBackend {
    * (browsing, apps, setting up schedules) and the page polls the chat. Reads
    * the chat's stream status until it settles, then the turn's reply.
    */
-  private async followWork(first: TurnResult, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
+  private async followWork(page: Page, first: TurnResult, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
+    // Work runs on in ChatGPT until its stop control is pressed: a cancel presses it, not only ends the polling.
+    let stopped: Promise<unknown> | undefined;
+    const stop = () => { stopped = page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {}); };
+    signal?.addEventListener("abort", stop, { once: true });
+    if (signal?.aborted) stop();
+    try {
+      return await this.pollWork(first, callbacks, signal);
+    } finally {
+      signal?.removeEventListener("abort", stop);
+      await stopped;
+    }
+  }
+
+  private async pollWork(first: TurnResult, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
     const chatId = first.chatId;
     const deadline = Date.now() + WORK_MS;
     let lastNotice = Date.now();
@@ -1399,6 +1493,14 @@ export class ChatGptBackend implements ChatBackend {
     callbacks.onNotice?.(`ChatGPT sent this turn with ${sent}${effort ? ` (${effort} thinking)` : ""} instead of ${model.name} at ${power}.`);
   }
 
+  /** Whether the reply will be asked for again: an agent turn the model answered with ChatGPT's own tools. */
+  private asksAgain(params: TurnParams, reply: ChatGptReply): boolean {
+    const imageTurn = params.chatType === "t2i" || params.chatType === "image_edit";
+    return reply.nativeTools.length > 0 && !(params as ChatGptTurnParams).nudged && !params.webTool && !imageTurn &&
+      /<local_tool_(call|response)>/.test(params.content) && !reply.text.includes("<local_tool_call>") &&
+      isChatGptChat(reply.conversationId ?? params.chatId);
+  }
+
   private async collectReply(
     lane: Lane,
     turn: TurnState,
@@ -1412,8 +1514,14 @@ export class ChatGptBackend implements ChatBackend {
     let text = "";
     let thoughtCount = 0;
     let thought = "";
-    let announced = false;
+    let announced: string | undefined;
     let reply: ChatGptReply = turn.stream.reply();
+    const show = (full: string) => {
+      // Never back: what was shown stays, also when the settled part shrinks for a moment.
+      if (full === text || text.startsWith(full)) return;
+      if (full.startsWith(text)) callbacks.onTextDelta?.(full.slice(text.length));
+      text = full;
+    };
     const onAbort = () => setWake(() => {});
     signal?.addEventListener("abort", onAbort, { once: true });
     const hardDeadline = Date.now() + 30 * 60_000;
@@ -1433,8 +1541,9 @@ export class ChatGptBackend implements ChatBackend {
           const stopped: ChatGptTurnResult = { chatId: reply.conversationId ?? params.chatId, responseId: reply.responseId, thought, answer: "", ownTools: own };
           return stopped;
         }
-        if (!announced && reply.conversationId && reply.responseId) {
-          announced = true;
+        // Named again when the id changes: a thinking block comes first, and history names the reply by what follows it.
+        if (reply.conversationId && reply.responseId && reply.responseId !== announced) {
+          announced = reply.responseId;
           callbacks.onResponseCreated?.({ chatId: reply.conversationId, responseId: reply.responseId });
         }
         for (const line of reply.thoughts.slice(thoughtCount)) {
@@ -1442,29 +1551,35 @@ export class ChatGptBackend implements ChatBackend {
           callbacks.onThoughtDelta?.(`${line}\n`);
         }
         thoughtCount = reply.thoughts.length;
-        // What has been shown streams on; a page component still open waits until it reads as text.
-        const shown = streamableText(reply.text);
-        if (shown !== text) {
-          if (shown.startsWith(text)) callbacks.onTextDelta?.(shown.slice(text.length));
-          text = shown;
-        }
+        // A page component still open waits until it reads as text, a citation until its link is there. A reply that
+        // will be asked for again is not shown: it only says why ChatGPT's own tools did not work.
+        if (!this.asksAgain(params, reply)) show(streamableText(reply.settledText));
         if (signal?.aborted) {
+          show(streamableText(reply.text));
           await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
           return { chatId: reply.conversationId ?? params.chatId, responseId: reply.responseId, thought, answer: reply.text, aborted: true };
         }
-        if (turn.failure) throw await this.failure(turn.failure, turn.status, reply.conversationId);
-        if (reply.error && !reply.text) throw await this.failure(reply.error, turn.status, reply.conversationId);
+        // Part of a reply before an error is not an answer; what streamed stays on screen.
+        const error = turn.failure ?? reply.error;
+        if (error) {
+          show(streamableText(reply.text));
+          const failed = await this.failure(error, turn.status, reply.conversationId);
+          // A stream that dropped says nothing about the reply: that one is recovered from the history.
+          throw reply.error ? replyFailed(failed) : failed;
+        }
         if (reply.done || turn.finished) break;
         const quiet = Date.now() - turn.lastDataAt;
-        if (!turn.requestId && quiet > NO_START_MS) throw new ChatGptStallError(`ChatGPT did not send the request within ${NO_START_MS / 1000}s.`);
-        if (turn.requestId && turn.status === undefined && quiet > NO_START_MS) {
+        // send() saw the request leave, so the message is never sent again: it would be in the chat twice.
+        if (turn.status === undefined && quiet > NO_START_MS) {
           const limit = await this.limitError();
           if (limit) throw limit;
-          throw new ChatGptStallError(`ChatGPT did not start a reply within ${NO_START_MS / 1000}s.`);
+          await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
+          throw new WebChatError(`ChatGPT took the message but did not start a reply within ${NO_START_MS / 1000}s. Look in the chat before sending it again.`);
         }
         if (quiet > stallMs) {
+          show(streamableText(reply.text));
           await page.evaluate(`(() => { const b = ${FIND.stop}; b && b.click(); })()`).catch(() => {});
-          throw new ChatGptStallError(`ChatGPT stopped sending the reply (no data for ${stallMs / 1000}s).`, reply.conversationId);
+          throw new WebChatError(`ChatGPT stopped sending the reply (no data for ${stallMs / 1000}s).`);
         }
         if (Date.now() > hardDeadline) throw new WebChatError("ChatGPT's reply took longer than 30 minutes.");
       }
@@ -1472,12 +1587,11 @@ export class ChatGptBackend implements ChatBackend {
       signal?.removeEventListener("abort", onAbort);
     }
     reply = turn.stream.reply();
-    if (reply.text !== text && reply.text.startsWith(text)) callbacks.onTextDelta?.(reply.text.slice(text.length));
+    if (!this.asksAgain(params, reply) && reply.text !== text && reply.text.startsWith(text)) callbacks.onTextDelta?.(reply.text.slice(text.length));
     text = reply.text;
     if (!text.trim() && !reply.images.length) {
       const limit = await this.limitError();
       if (limit) throw limit;
-      if (reply.error) throw await this.failure(reply.error, turn.status, reply.conversationId);
     }
     if (reply.limitNotice) callbacks.onNotice?.(`ChatGPT: ${reply.limitNotice}`);
     const chatId = reply.conversationId ?? params.chatId;
@@ -1527,7 +1641,7 @@ export class ChatGptBackend implements ChatBackend {
    * the run's plan, status and report in the chat (see deepResearchState); the
    * chat is read every 15 seconds for up to an hour.
    */
-  private async followResearch(first: TurnResult, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
+  private async followResearch(first: TurnResult, userMessageId: string | undefined, callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
     const chatId = first.chatId;
     const deadline = Date.now() + FOLLOW_MS;
     let lastNotice = Date.now();
@@ -1539,7 +1653,9 @@ export class ChatGptBackend implements ChatBackend {
       touchBrowserActivity(Date.now(), this.account);
       const conversation = await this.api("GET", `/backend-api/conversation/${chatId}`, undefined, signal).catch(() => undefined);
       if (!conversation) continue;
-      const state = deepResearchState(conversation);
+      // An earlier turn's run of this chat is not this one's.
+      const known = userMessageId && (conversation as { mapping?: Record<string, unknown> }).mapping?.[userMessageId];
+      const state = deepResearchState(conversation, known ? userMessageId : latestReply(conversation).userId);
       if (!state.found) continue;
       if (state.report && !/^(running|in_progress|planning|queued)$/i.test(state.status)) {
         const report = state.sources.length
@@ -1617,7 +1733,7 @@ export class ChatGptBackend implements ChatBackend {
       await this.openChat(lane, `${CHATGPT_NEW_CHAT_PREFIX}doctor`);
       const checks: Array<[string, string]> = [
         ["prompt box", FIND.composer],
-        ["model picker", FIND.picker],
+        ["model picker", `(${FIND.picker}) || (${FIND.think})`],
         ["tools menu button", FIND.tools],
         ["file upload input", `document.querySelector('input[type="file"]')`],
         ["account menu (signed in)", FIND.signedIn],
@@ -1789,7 +1905,7 @@ export class ChatGptBackend implements ChatBackend {
   async addProjectFiles(projectId: string, files: Array<{ name: string; mime: string; data: Buffer }>, signal?: AbortSignal): Promise<ChatGptProjectFile[]> {
     const project = chatgptProjectId(projectId);
     const before = new Set((await this.projectFiles(project, signal)).map((f) => f.id));
-    const lane = await this.acquireLane();
+    const lane = await this.acquireLane(signal);
     try {
       const { page, pointer } = lane;
       await page.goto(`${CHATGPT_ORIGIN}/g/${project}/project`, { waitUntil: "domcontentloaded", timeout: 45_000 });
@@ -1894,7 +2010,13 @@ export class ChatGptBackend implements ChatBackend {
   private async findTask(key: string, signal?: AbortSignal): Promise<ChatGptTask> {
     const tasks = await this.scheduledTasks(signal);
     const k = key.trim().toLowerCase();
-    const found = tasks.find((t) => t.id.toLowerCase() === k) ?? tasks.find((t) => t.title.toLowerCase() === k);
+    const byId = tasks.find((t) => t.id.toLowerCase() === k);
+    if (byId) return byId;
+    const named = tasks.filter((t) => t.title.toLowerCase() === k);
+    if (named.length > 1) {
+      throw new WebChatError(`${named.length} scheduled tasks are called "${key}"; name one by id:\n${named.map((t) => `${t.id}  ${t.title}${t.schedule ? `  ${t.schedule}` : ""}`).join("\n")}`);
+    }
+    const found = named[0];
     if (!found) throw new WebChatError(`No scheduled task "${key}". Tasks: ${tasks.map((t) => t.title).join(", ") || "none"}.`);
     return found;
   }
@@ -1954,6 +2076,11 @@ export class ChatGptBackend implements ChatBackend {
     let timing = ({ exact_schedule: 0, flexible_schedule: 1, condition_watch: 2 } as Record<string, number>)[String(raw.timing_mode)] ?? 1;
     if (rescheduled) {
       const current = scheduleOf(task.ics);
+      // A frequency that cannot be written back (yearly, "the first Monday of a month") is not swapped for another.
+      const weekdays = current.repeat !== "weekly" && current.days !== undefined && !(current.repeat === "monthly" && given.day !== undefined);
+      if (!given.repeat && (!current.repeat || weekdays)) {
+        throw new WebChatError(`"${task.title}" repeats in a way this change cannot keep (${task.schedule || "no readable schedule"}). Give repeat (once, hourly, daily, weekly or monthly) as well, or change it on ChatGPT's Scheduled page.`);
+      }
       // A task that becomes a one-off runs on the date given (or the next time it comes), not its old first day.
       const base = given.repeat === "once" && current.repeat !== "once" ? { ...current, date: undefined } : current;
       const merged = { repeat: "daily", time: "09:00", ...base, ...given } as TaskSchedule;

@@ -6,6 +6,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { pressKeys } from "./vnc-keys.js";
 
 interface LoginDisplay {
   env: NodeJS.ProcessEnv;
@@ -16,6 +17,9 @@ interface LoginDisplay {
 // Only the Chrome launched for this sign-in gets the temporary display.
 // In particular the detached helper daemon must never inherit it.
 export const loginDisplay = new AsyncLocalStorage<LoginDisplay>();
+
+/** Enough for a viewer that signs in on a second connection, and for a reconnect. */
+const MAX_VIEWERS = 4;
 
 export function viewerSocket(id: string): string {
   if (!/^[0-9a-f]{32}$/.test(id)) throw new Error("Invalid remote login ID.");
@@ -54,6 +58,8 @@ async function displayNumber(x: ChildProcess, signal: AbortSignal): Promise<stri
 export interface RemoteDisplay {
   socket: string;
   password: string;
+  /** Presses X keysyms on the private screen, as if typed in the viewer. */
+  press(keys: number[]): Promise<void>;
   run<T>(fn: () => Promise<T>, timeoutMs: number): Promise<T>;
 }
 
@@ -69,13 +75,14 @@ export async function withRemoteDisplay(
   const dir = path.dirname(socket);
   const auth = path.join(dir, "Xauthority");
   const passwordFile = path.join(dir, "password");
+  const keyboard = path.join(dir, "keyboard");
   const password = randomBytes(6).toString("base64url"); // VNC uses exactly eight bytes.
   const controller = new AbortController();
   const cancel = () => controller.abort(new Error("Remote login cancelled."));
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   let x: ChildProcess | undefined;
-  let viewer: ChildProcess | undefined;
-  let server: net.Server | undefined;
+  const viewers = new Set<ChildProcess>();
+  const servers: net.Server[] = [];
   // Exclusive creation: never follow, reuse or remove a pre-existing path.
   fs.mkdirSync(dir, { mode: 0o700 });
   for (const signal of signals) process.on(signal, cancel);
@@ -96,25 +103,33 @@ export async function withRemoteDisplay(
     delete env.WAYLAND_DISPLAY;
 
     // inetd hands x11vnc only the accepted SSH stream. No public VNC port,
-    // no shared desktop, clipboard or file transfer. Allow reconnects.
-    server = net.createServer({ pauseOnConnect: true }, (client) => {
-      if (!viewer && !controller.signal.aborted) {
-        const child = spawn("x11vnc", [
-          "-norc", "-inetd", "-q", "-display", DISPLAY, "-passwdfile", passwordFile,
-          "-nosel", "-noremote", "-nolookup", "-noipv6", "-desktop", "chatrig login",
-        ], { env, stdio: [client, client, "ignore"] });
-        viewer = child;
-        child.once("error", () => controller.abort(new Error("Could not start x11vnc.")));
-        child.once("close", () => { viewer = undefined; });
-      }
-      client.destroy();
-    });
-    server.on("error", () => controller.abort(new Error("The private viewer socket failed.")));
-    server.listen(socket);
-    await once(server, "listening", { signal: controller.signal });
-    fs.chmodSync(socket, 0o600);
+    // no clipboard or file transfer. macOS Screen Sharing asks for the password on one
+    // connection and signs in on another, so every connection gets its own x11vnc.
+    const serve = async (address: string, access: string[]) => {
+      const listener = net.createServer({ pauseOnConnect: true }, (client) => {
+        if (viewers.size < MAX_VIEWERS && !controller.signal.aborted) {
+          const child = spawn("x11vnc", [
+            "-norc", "-inetd", "-q", "-display", DISPLAY, ...access,
+            "-nosel", "-noremote", "-nolookup", "-noipv6", "-desktop", "chatrig login",
+          ], { env, stdio: [client, client, "ignore"] });
+          viewers.add(child);
+          child.once("error", () => controller.abort(new Error("Could not start x11vnc.")));
+          child.once("close", () => { viewers.delete(child); });
+        }
+        client.destroy();
+      });
+      servers.push(listener);
+      listener.on("error", () => controller.abort(new Error("The private viewer socket failed.")));
+      listener.listen(address);
+      await once(listener, "listening", { signal: controller.signal });
+      fs.chmodSync(address, 0o600);
+    };
+    await serve(socket, ["-passwdfile", passwordFile]);
+    // For press() only. The directory is private to this user and SSH does not forward this socket.
+    await serve(keyboard, ["-nopw"]);
     await fn({
       socket, password,
+      press: (keys) => pressKeys(net.connect(keyboard), keys),
       async run(task, timeoutMs) {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
         const scope: LoginDisplay = { env, signal };
@@ -134,8 +149,8 @@ export async function withRemoteDisplay(
     throw controller.signal.reason ?? err;
   } finally {
     controller.abort();
-    server?.close();
-    await stop(viewer);
+    for (const server of servers) server.close();
+    await Promise.all([...viewers].map(stop));
     await stop(x);
     fs.rmSync(dir, { recursive: true, force: true });
     for (const signal of signals) process.off(signal, cancel);
